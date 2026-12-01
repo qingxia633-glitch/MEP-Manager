@@ -1,6 +1,7 @@
 """Bounded XY registration of two reviewed, snapshot-qualified native frames."""
 from collections import Counter
 from copy import deepcopy
+from decimal import localcontext
 import math
 import json
 
@@ -126,7 +127,7 @@ def fit(rows, scale):
 
 
 class Registration:
-    def __init__(self, source, target, selections, policy):
+    def __init__(self, source, target, selections, policy, *, axis_lines=False):
         self.frames = (source, target)
         require(source.identity['project_id'] == target.identity['project_id'], 'different_project')
         location = ('drawing_instance_id','instance_path','space')
@@ -154,19 +155,42 @@ class Registration:
             require(source.identity['unit']==target.identity['unit'], 'different_approved_units')
         require(len(box)==4 and all(map(finite,box)) and box[0]<box[2] and box[1]<box[3], 'invalid_local_window')
         self.window = tuple(box)
-        rows = measured_pairs(self.frames, selections)
+        self.axis_lines = axis_lines
+        if axis_lines:
+            from axis_lines import line_pairs, axis_domain, strings, transform, dec, D
+            with localcontext() as ctx:
+                ctx.prec = 60
+                rows, lines, polygons, corners = line_pairs(self.frames, selections)
+        else:
+            rows = measured_pairs(self.frames, selections)
         self.forward, self.inverse, angle = fit([r for r in rows if r['group']=='controls'], scale)
         for r in rows:
             p, q = r['source']['xy'], r['target']['xy']
             r['projected_target_xy'] = apply(self.forward,p)
             r['residual_target_units'] = math.dist(r['projected_target_xy'],q)
             require(r['residual_target_units'] <= tol, 'residual_exceeded:'+r['group'])
-        self.hulls = [hull([r[k]['xy'] for r in rows]) for k in ('source','target')]
-        left,bottom,right,top = box
-        effective = intersect_convex([[left,bottom],[right,bottom],[right,top],[left,top]],self.hulls[0])
-        effective = intersect_convex(effective,[apply(self.inverse,p) for p in self.hulls[1]])
-        require(len(set(map(tuple,effective)))>=3, 'empty_verified_window')
-        effective = hull(effective)
+        if axis_lines:
+            with localcontext() as ctx:
+                ctx.prec = 60
+                fw,bw,domain,residuals = axis_domain(self.forward, lines, polygons, box, tol)
+                for source_corner,target_corner in zip(*corners):
+                    projected = transform(fw,dec(source_corner['wcs_xy']))
+                    residual = sum((x-y)**2 for x,y in zip(projected,dec(target_corner['wcs_xy']))).sqrt()
+                    require(residual<=D(str(tol)), 'finite_corner_residual_exceeded')
+                    source_corner['target_corner_id'] = target_corner['id']
+                    source_corner['residual_target_units'] = str(residual)
+                self.axis_matrices = (fw,bw)
+                self.forward, self.inverse = ([list(map(float,row)) for row in matrix] for matrix in (fw,bw))
+                self.axis_domains = (domain,[transform(fw,p) for p in domain])
+            self.hulls = [[list(map(float,p)) for p in pg] for pg in polygons]
+            effective = [list(map(float,p)) for p in domain]
+        else:
+            self.hulls = [hull([r[k]['xy'] for r in rows]) for k in ('source','target')]
+            left,bottom,right,top = box
+            effective = intersect_convex([[left,bottom],[right,bottom],[right,top],[left,top]],self.hulls[0])
+            effective = intersect_convex(effective,[apply(self.inverse,p) for p in self.hulls[1]])
+            require(len(set(map(tuple,effective)))>=3, 'empty_verified_window')
+            effective = hull(effective)
         self._report = dict(LocalCrossDisciplineRegistrationVersion=1, direction='source_WCS_XY_to_target_WCS_XY',
                             source=source.identity, target=target.identity, policy=deepcopy(policy),
                             source_provenance=source.provenance,target_provenance=target.provenance,
@@ -182,6 +206,14 @@ class Registration:
                             geometric_correspondence='supported', local_registration='supported_within_coverage',
                             floor_identity='unresolved',sheet_identity='unresolved',drawing_release_applicability='unknown',
                             engineering_applicability='unresolved',quantity_eligibility='blocked')
+
+        if axis_lines:
+            self._report.update(NativeAxisLineRegistrationVersion=1,witness_kind='native_axis_lines',
+                witnesses=lines,control_line_count=len(selections['controls']),holdout_line_count=len(selections['checks']),
+                corners=dict(source=corners[0],target=corners[1]),forward_decimal=list(map(strings,fw)),
+                inverse_decimal=list(map(strings,bw)),native_max_residuals={k:str(v) for k,v in residuals.items()})
+            self._report['coverage'].update(operation='intersection_of_finite_cells_and_reviewed_window',
+                source_decimal=list(map(strings,self.axis_domains[0])),target_decimal=list(map(strings,self.axis_domains[1])))
 
     def report(self):
         return deepcopy(self._report)
@@ -206,6 +238,22 @@ class Registration:
             ends.append(dict(identity=deepcopy(ref), original_wcs_xy=xy, projected_xy=projected,
                              roundtrip_xy=back, closure_error=math.dist(xy,back),
                              coverage='inside' if inside else 'outside'))
-        return dict(input_frame=deepcopy(frame_identity), output_frame=deepcopy(self.frames[1-i].identity),
+        result = dict(input_frame=deepcopy(frame_identity), output_frame=deepcopy(self.frames[1-i].identity),
                     endpoints=ends, status='spatial_query_candidate' if all(e['coverage']=='inside' for e in ends)
                     else 'diagnostic_only_outside_coverage',quantity_eligibility='blocked')
+        if self.axis_lines:
+            from axis_lines import interval, dec, strings, transform
+            with localcontext() as ctx:
+                ctx.prec = 60
+                pts = [frame.axis_query_xy(ref) for ref in endpoints]
+                bounds = interval(pts,self.axis_domains[i])
+                for pt,entry in zip(pts,ends):
+                    entry['coverage'] = 'inside' if interval([pt],self.axis_domains[i]) is not None else 'outside'
+                    entry['original_decimal_xy'] = strings(pt)
+                    entry['projected_decimal_xy'] = strings(transform(self.axis_matrices[i],pt))
+                state = ('outside' if bounds is None else 'full' if bounds==[0,1] else
+                         'boundary_touch' if bounds[0]==bounds[1] else 'partial')
+                result.update(coverage_status=state, qualified_parameter_interval=strings(bounds) if bounds else None,
+                              status='spatial_query_candidate' if state=='full' else
+                              'bounded_interval_only' if state=='partial' else 'diagnostic_only')
+        return result

@@ -33,3 +33,5 @@ Multiply a column vector [x,y,1] by `forward` for source WCS to target WCS, or b
 Witnesses in this version must share the ordered, serialized local geometry signature. An approved scale difference can be checked when that common definition geometry is instantiated at different scales. Independently redrawn or unit-converted definition vertices need additional correspondence evidence; this version will reject the pair. Both frames use positive-normal static INSERT chains.
 
 The caller selects reviewed pins and local scope. Hashes check replay integrity against those inputs. They do not authenticate the issuer, certify a common publication date or establish survey accuracy. Recorded legacy bounds-getter failures remain visible separately from readable direct vertices. Geometry Connection supplies native vertices and INSERT transforms. Registry supplies drawing identity hashing and manifest verification. The regional inventory supplies rectangle membership. This module produces no Z transform or material quantity.
+
+For reviewed native LINE witnesses, finite grid corners and clipped path intervals, use the [axis-line extension](AXIS-LINES.md).

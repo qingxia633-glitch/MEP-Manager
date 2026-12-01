@@ -8,10 +8,13 @@ from registration import Registration, require
 
 
 def resolve(request):
-    frames = [NativeFrame(request['project_id'], request[k]) for k in ('source','target')]
+    kind = request.get('witness_kind','polyline_vertices')
+    require(kind in ('polyline_vertices','native_axis_lines'),'unknown_witness_kind')
+    axes = kind == 'native_axis_lines'
+    frames = [NativeFrame(request['project_id'], request[k], axis_lines=axes) for k in ('source','target')]
     frame_ids = [content_hash(f.identity) for f in frames]
     require(frame_ids==request['reviewed_frame_ids'], 'reviewed_frame_or_direction_mismatch')
-    reg = Registration(*frames, request['selections'], request['policy'])
+    reg = Registration(*frames, request['selections'], request['policy'], axis_lines=axes)
     result = reg.report()
     result['frame_ids'] = frame_ids
     result['projections'] = []
@@ -32,7 +35,7 @@ def main():
     args = parser.parse_args()
     try:
         result=resolve(json.loads(args.input.read_text(encoding='utf-8-sig')))
-    except (ValueError, KeyError, TypeError, IndexError, OverflowError, OSError) as exc:
+    except (ArithmeticError, ValueError, KeyError, TypeError, IndexError, OverflowError, OSError) as exc:
         result=dict(LocalCrossDisciplineRegistrationVersion=1,geometric_correspondence='unresolved',
                     local_registration='blocked',floor_identity='unresolved',sheet_identity='unresolved',
                     drawing_release_applicability='unknown',engineering_applicability='unresolved',
