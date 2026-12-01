@@ -1,4 +1,5 @@
 """Adapt pinned ModelSpace reports and ordered block probes to native WCS witnesses."""
+from decimal import Decimal, localcontext
 import hashlib
 import importlib.util
 import json
@@ -32,6 +33,13 @@ def checked_bytes(ref):
     data = Path(ref['path']).read_bytes()
     check(hashlib.sha256(data).hexdigest() == ref['sha256'], 'source_digest_mismatch')
     return data
+
+
+def decimal_point(raw):
+    check(isinstance(raw,str) and raw.startswith('(') and raw.endswith(')'), 'missing_native_point')
+    p = tuple(Decimal(v) for v in raw[1:-1].split())
+    check(len(p)==3 and all(v.is_finite() for v in p), 'invalid_native_point')
+    return p
 
 
 def vec(v):
@@ -76,7 +84,7 @@ def reference_transform(record, top):
 
 
 class NativeFrame:
-    def __init__(self, project, spec):
+    def __init__(self, project, spec, *, axis_lines=False):
         check(isinstance(project,str) and project.strip(),'missing_project')
         snap = spec['report']
         data = checked_bytes(snap)
@@ -111,6 +119,7 @@ class NativeFrame:
         chain = []
         names = []
         errors = []
+        offsets, bases = [], []
         lineage = []
         for depth,(handle,probe) in enumerate(zip(path,probes)):
             name, transform = reference_transform(members[handle], depth==0)
@@ -118,21 +127,43 @@ class NativeFrame:
             names.append(name)
             text = checked_bytes(probe).decode('utf-8-sig')
             verify_origin(text)
-            check(re.findall(r'^Block_BEGIN="([^"]+)"\r?$',text,re.M)==[name] and
-                  text.rstrip().endswith('END_OF_REPORT') and '\nBlock_END' in text, 'definition_not_complete')
-            check(geometry._field(text,'DefinitionIsDynamicBlock')==':vlax-false','definition_not_static')
-            path_status = geometry._field(text,'DefinitionPathStatus')
-            check(path_status in ('resolved','definition_only'),'unknown_definition_path')
-            if path_status=='resolved':
-                check(geometry._field(text,'ParentReferenceDXF:5')==handle,'different_probe_instance')
-                parent = re.findall(r'"([^"]+)"',geometry._field(text,'SourceDefinitionPath') or '')
-                check(parent[-3:]==[names[-2],handle,name] if depth else parent[-1:]==[name],
-                      'different_probe_parent_path')
+            if axis_lines:
+                position = geometry._field(members[handle], 'Insertion_WCS' if depth == 0 else 'DXF:10')
+                offsets.append(position)
+            batch = axis_lines and 'trace' in probe
+            if batch:
+                from axis_capture import read_batch
+                text, instances = read_batch(text, probe, path[:depth+1], names, snap['sha256'], dwg['sha256'])
+                for i, instance in enumerate(instances):
+                    raw_position = geometry._field(instance, 'InstanceDXF:10')
+                    original = decimal_point(offsets[i])
+                    observed = decimal_point(raw_position)
+                    check(all(v.quantize(o)==o and abs(v-o)<=Decimal('0.0000005')
+                              for v,o in zip(observed,original)), 'instance_position_mismatch')
+                    offsets[i] = raw_position
+                    expected = (chain+[transform])[i]
+                    check([float(geometry._field(instance,'InstanceDXF:'+str(k))) for k in (41,42,43)] == expected['scale']
+                          and float(geometry._field(instance,'InstanceDXF:50')) == expected['rotation']
+                          and geometry._point(geometry._field(instance,'InstanceDXF:210')) == expected['normal']
+                          and all(int(geometry._field(instance,'InstanceDXF:'+str(k))) in (0,1) for k in (70,71)),
+                          'batch_transform_mismatch')
+            else:
+                check(re.findall(r'^Block_BEGIN="([^"]+)"\r?$',text,re.M)==[name] and
+                      text.rstrip().endswith('END_OF_REPORT') and '\nBlock_END' in text, 'definition_not_complete')
+                check(geometry._field(text,'DefinitionIsDynamicBlock')==':vlax-false','definition_not_static')
+                path_status = geometry._field(text,'DefinitionPathStatus')
+                check(path_status in ('resolved','definition_only'),'unknown_definition_path')
+                if path_status=='resolved':
+                    check(geometry._field(text,'ParentReferenceDXF:5')==handle,'different_probe_instance')
+                    parent = re.findall(r'"([^"]+)"',geometry._field(text,'SourceDefinitionPath') or '')
+                    check(parent[-3:]==[names[-2],handle,name] if depth else parent[-1:]==[name],
+                          'different_probe_parent_path')
             transform['base']=geometry._point(geometry._field(text,'DefinitionDXF:10'))
             check(vec(transform['base']), 'missing_definition_base')
+            bases.append(geometry._field(text,'DefinitionDXF:10'))
             chain.append(transform)
             members=records(text)
-            n=int(geometry._field(text,'ReadErrorCount'))
+            n=0 if batch else int(geometry._field(text,'ReadErrorCount'))
             check(len(members)==int(geometry._field(text,'DirectEntityCount')) and
                   len(members)==len(re.findall(r'^Entity_END\r?$',text,re.M)) and
                   n==len(re.findall(r'^BoundsError=',text,re.M)) and
@@ -140,6 +171,15 @@ class NativeFrame:
                   'unaccounted_probe_gap')
             errors.append(n)
             lineage.append(dict(handle=handle,definition=name,transform=transform,probe_sha256=probe['sha256']))
+        if axis_lines:
+            from axis_lines import read_lines
+            with localcontext() as ctx:
+                ctx.prec = 60
+                self.lines = read_lines(members, chain, offsets, bases)
+            for i,step in enumerate(lineage):
+                step.update(raw_insertion=offsets[i],raw_base=bases[i],definition_probe=probes[i])
+            self.axis_texts = {h:geometry._field(v,'DXF:1') for h,v in members.items()
+                               if geometry._field(v,'DXF_Type')=='TEXT'}
         self.features={}
         for handle,record in members.items():
             if geometry._field(record,'DXF_Type')!='LWPOLYLINE':
@@ -183,6 +223,10 @@ class NativeFrame:
 
     def endpoint(self, ref):
         """Top-level carrier paths differ from the background path used to register WCS."""
+        if 'line_end' in ref:
+            check(hasattr(self,'lines') and ref['parent_path']==self.identity['instance_path'] and
+                  ref['line_end'] in ('start','end'), 'invalid_axis_endpoint_ref')
+            return list(map(float,self.lines[ref['handle']]['wcs'][int(ref['line_end']=='end')][:2]))
         if 'vertex_index' in ref:
             check(ref['parent_path']==self.identity['instance_path'], 'different_feature_instance')
             f=self.features[ref['handle']]
@@ -206,3 +250,16 @@ class NativeFrame:
         values=[geometry._point(p) for p in pts]
         check(all(vec(p) for p in values),'unresolved_native_endpoint')
         return values[int(ref['side']=='end')][:2]
+
+    def axis_query_xy(self, ref):
+        if 'line_end' in ref:
+            self.endpoint(ref)
+            return self.lines[ref['handle']]['wcs'][int(ref['line_end']=='end')][:2]
+        check('vertex_index' not in ref, 'unsupported_axis_query_carrier')
+        self.endpoint(ref)
+        block = self.top[ref['handle']]
+        if geometry._field(block,'DXF_Type')=='LINE':
+            key = 'Start_WCS' if ref['side']=='start' else 'End_WCS'
+        else:
+            key = 'FirstVertex_WCS' if ref['side']=='start' else 'LastVertex_WCS'
+        return decimal_point(geometry._field(block,key))[:2]
