@@ -374,6 +374,29 @@ class FileSources(unittest.TestCase):
         self.assertIn(response['status'], ('blocked', 'contract_violation'))
         self.assertNotIn('quantity', response)
 
+    def test_issue_cli_requires_operator_receipt_before_arithmetic_for_both_profiles(self):
+        bundle, policy = wire_bundle(self.directory)
+        for profile, plan in [('reviewed', self.export_file(bundle, policy)),
+                              ('in-memory', synthetic_contract.plan())]:
+            with self.subTest(profile=profile):
+                registry = [self.prior_entry(plan)]
+                plan_path = self.directory / (profile + '-plan.json')
+                ledger_path = self.directory / (profile + '-registry.json')
+                output = self.directory / (profile + '-result.json')
+                write_json(plan_path, plan)
+                write_json(ledger_path, registry)
+                command = ROOT / 'design-net-quantity/resolve.py'
+                argv = [str(command), 'build', str(plan_path), '--registry',
+                        str(ledger_path), '--output', str(output)]
+                with patch.object(sys, 'argv', argv), patch(
+                        'builder.localcontext', side_effect=AssertionError('unauthorized arithmetic')):
+                    self.assertEqual(runpy.run_path(str(command))['main'](), 1)
+                denial = json.loads(output.read_text(encoding='utf-8'))
+                self.assertEqual(denial['status'], 'blocked')
+                self.assertIn('authorization unavailable', denial['blocking_reasons'][0])
+                self.assertNotIn('quantity', denial)
+                self.assertEqual(json.loads(ledger_path.read_text(encoding='utf-8')), registry)
+
     def test_disk_cli_to_export_builder_and_replay(self):
         bundle, policy = wire_bundle(self.directory)
         write_json(self.path, bundle)
@@ -429,9 +452,37 @@ class FileSources(unittest.TestCase):
         plan = synthetic_contract.plan()
         plan['binding']['snapshot_sha256'] = hashlib.sha256(b'legacy test snapshot').hexdigest()
         seal(plan)
-        outcome = build(plan, [self.prior_entry(plan)])
+        registry = [self.prior_entry(plan)]
+        self.authorize_synthetic_execution(plan, registry)
+        outcome = build(plan, registry)
         self.assertEqual(outcome['status'], 'built', outcome)
-        self.assertTrue(replay_validate(plan, outcome['quantity'])['evidence_contract_match'])
+        with patch.object(multi_source, 'authority_bytes', side_effect=FileNotFoundError):
+            replay = replay_validate(plan, outcome['quantity'])
+            self.assertTrue(replay['evidence_contract_match'])
+            self.assertFalse(replay['issued'])
+            self.assertEqual(build(plan, registry)['status'], 'blocked')
+
+    def test_source_profile_classification_cannot_grant_issue(self):
+        bundle, policy = wire_bundle(self.directory)
+        plan = self.export_file(bundle, policy)
+        registry = [self.prior_entry(plan)]
+        with patch('file_sources.file_bound', return_value=False):
+            denial = build(plan, registry)
+        self.assertEqual(denial['status'], 'blocked')
+        self.assertNotIn('quantity', denial)
+
+    def test_separately_sealed_plan_needs_its_own_operator_grant(self):
+        plan = synthetic_contract.plan()
+        registry = [self.prior_entry(plan)]
+        self.authorize_synthetic_execution(plan, registry)
+        updated = copy.deepcopy(plan)
+        updated['binding']['snapshot_sha256'] = hashlib.sha256(b'synthetic revision').hexdigest()
+        seal(updated)
+        self.assertNotEqual(updated['content_hash'], plan['content_hash'])
+        validate_executable_plan_contract(updated)
+        denial = build(updated, registry)
+        self.assertEqual(denial['status'], 'blocked')
+        self.assertNotIn('quantity', denial)
 
     def test_disk_source_records_require_explicit_file_contract(self):
         bundle, policy = wire_bundle(self.directory)
@@ -443,8 +494,16 @@ class FileSources(unittest.TestCase):
         self.assertTrue(all(source['path'] and source['snapshot_sha256'] and
                             source['quantity_kind'] == 'wire' and source['evidence_refs']
                             for source in plan['source_evidence_hashes'].values()))
-        with self.assertRaises(ValueError):
-            validate_executable_plan_contract(plan)
+        for profile in (None, 'unknown-source-format'):
+            with self.subTest(profile=profile):
+                if profile is not None:
+                    plan['file_source_contract'] = profile
+                seal(plan)
+                with self.assertRaisesRegex(ValueError, 'file-source contract'):
+                    validate_executable_plan_contract(plan)
+                denial = build(plan, [self.prior_entry(plan)])
+                self.assertEqual(denial['status'], 'contract_violation')
+                self.assertNotIn('quantity', denial)
 
     def test_snapshot_observation_is_separate_from_reviewed_source_index(self):
         drawing_hash = hashlib.sha256(b'only a simulated drawing').hexdigest()

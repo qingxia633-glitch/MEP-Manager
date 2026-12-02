@@ -84,8 +84,7 @@ through its existing composite evaluator.
   `drawing_ref=dwg-sha256:<digest>`. The decision retains the original scope and
   selected values in `observed_sources`. These values support inspection and
   recalculation. They cannot supply an executable evidence record.
-* **Issue control.** A file-verified plan may be exported and replayed.
-  Issuing it through `build` additionally requires the operator's independent
+* **Issue control.** Every v0.3 submission to `build` requires the operator's independent
   receipt in the existing installation-owned `quantity-grants` directory.
   The file named `<plan.content_hash>.json` pins `plan_sha256` to that hash,
   `registry_sha256` to the canonical JSON digest of the exact issued inventory,
@@ -100,9 +99,9 @@ The loader selects reviewed sources by full native scope, snapshot and material
 kind. Extra hash-only attachments stay in `context_sources` when that object
 uses reviewed files. It writes the `ReviewedFileEvidence/1` marker into the
 reviewed index and the resulting plan. Missing profile labels on recognizably
-file-backed records fail validation. A snapshot on a historical in-memory
-binding alone retains its original behavior. Operators must still control any
-legacy issue entry points and their pre-existing approval and inventory inputs.
+file-backed records fail validation. Both in-memory and file-backed v0.3 plans
+use the same issue authorization check. For historical comparisons, use
+`replay_validate`, which returns `issued=false` for completed comparisons.
 
 The file-backed contract is exercised via the disk CLI, plan export, Builder
 and replay in `tests/test_file_sources.py`.

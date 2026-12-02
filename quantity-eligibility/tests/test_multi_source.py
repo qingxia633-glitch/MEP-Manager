@@ -354,13 +354,26 @@ class Composite(unittest.TestCase):
         self.assertNotEqual(first['quantity_id'],second['quantity']['quantity_id'])
 
     def test_single_source_consumer_rechecks_composite_registry_row(self):
+        with patch.object(sys, 'path', [str(ROOT / 'post-hardening-pass4'), *sys.path]):
+            import synthetic_contract
+            single = synthetic_contract.plan()
+        self.assertEqual(single['binding']['project_id'], 'synthetic-project')
         self.grant()
-        previous=build(self.p,[])['quantity']
-        previous['scope']=dict(previous['scope'],project_id='foreign')
-        previous.pop('content_hash')
-        previous['content_hash']=multi.digest(previous)
-        with patch('builder._execute',return_value={'status':'built','quantity':{}}):
-            self.assertNotEqual(build({'binding':{'project_id':'P'}},[previous])['status'],'built')
+        previous = build(self.p, [])['quantity']
+        altered = copy.deepcopy(previous)
+        altered['scope']['project_id'] = 'foreign'
+        altered.pop('content_hash')
+        altered['content_hash'] = multi.digest(altered)
+        for entry, expected in [(previous, 'built'), (altered, 'blocked')]:
+            with self.subTest(expected=expected):
+                registry = [entry]
+                receipt = dict(plan_sha256=single['content_hash'], registry_sha256=multi.digest(registry),
+                               source='synthetic-test-only-operator', status='approved_for_design_net')
+                (self.root / (single['content_hash'] + '.json')).write_text(json.dumps(receipt), encoding='utf8')
+                outcome = build(single, registry)
+                self.assertEqual(outcome['status'], expected, outcome)
+                if expected == 'blocked':
+                    self.assertIn('Composite component ownership requires reconciliation', outcome['blocking_reasons'])
 
     def test_registry_overlap_with_distinct_handles_and_disjoint_installation(self):
         self.grant()
