@@ -10,6 +10,7 @@ from jsonschema import Draft202012Validator
 from quantity_contract import scope_identity, validate_plan_bindings
 from unit_contract import conversion_contract
 from evidence_contracts import validate_evidence_contracts
+from file_sources import verify_plan_files
 
 SCHEMA = json.loads((Path(__file__).parent / 'schemas/quantity-build-plan-v03.schema.json').read_text(encoding='utf-8'))
 Draft202012Validator.check_schema(SCHEMA)
@@ -140,5 +141,6 @@ def validate_executable_plan_contract(plan):
     validate_plan_bindings(plan)
     validate_gate(plan)
     validate_evidence_contracts(plan)
+    verify_plan_files(plan)
     validate_geometry_conversion(plan)
     validate_assumption_registry(plan)

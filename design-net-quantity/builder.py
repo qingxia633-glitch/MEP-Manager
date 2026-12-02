@@ -12,6 +12,7 @@ from jsonschema import Draft202012Validator
 sys.path.insert(0,str(ROOT/'quantity-eligibility'))
 from quantity_contract import scope_identity
 from executable_contract import validate_executable_plan_contract
+from file_sources import file_bound
 
 VERSION='0.2'
 SCHEMA=json.loads((ROOT/'quantity-eligibility/schemas/quantity-build-plan-v03.schema.json').read_text(encoding='utf-8'))
@@ -75,7 +76,7 @@ def execution_evidence_contract(plan):
             'semantic_gate','approved_semantic_binding','height_requirement','admission_contracts')
     return {'version':'2','records':{k:deepcopy(plan.get(k)) for k in fields}}
 
-def _execute(p):
+def _execute(p, *, for_issue=False, registry=None):
     if isinstance(p,dict) and p.get('schema_version')=='0.2':
         return result('blocked','legacy_incomplete: v0.2 is not the current executable admission contract')
     errors=[{'path':'/'+ '/'.join(map(str,e.absolute_path)),'message':e.message} for e in VALIDATOR.iter_errors(p)]
@@ -90,6 +91,22 @@ def _execute(p):
     try:
         verify(p)
         validate_executable_plan_contract(p)
+        if for_issue and file_bound(p):
+            # Issue control is independent of file integrity. The operator pins
+            # this exact validated plan and the corresponding issued inventory.
+            import multi_source
+            if not isinstance(registry, list):
+                return result('blocked','Explicit complete quantity registry required')
+            try:
+                raw = multi_source.authority_bytes(multi_source.AUTHORITY_DIR / (p['content_hash'] + '.json'))
+                receipt = json.loads(raw)
+            except (OSError, ValueError):
+                return result('blocked','Independent plan and registry authorization unavailable')
+            if (not isinstance(receipt, dict) or receipt.get('status') != 'approved_for_design_net'
+                    or not multi_source.approved_role(receipt.get('source'))
+                    or receipt.get('plan_sha256') != p['content_hash']
+                    or receipt.get('registry_sha256') != multi_source.digest(registry)):
+                return result('blocked','Independent plan and registry authorization mismatch')
         policy=p['reporting_policy']; verify(policy)
         if not policy.get('provenance') or policy['status']!='approved' or policy['scope']['project_id']!=p['binding']['project_id']:
             raise ValueError('Reporting policy scope/approval mismatch')
@@ -220,7 +237,7 @@ def _build_composite(plan,registry):
 def build(plan,existing_quantities=None):
     if isinstance(plan,dict) and plan.get('schema_version')=='0.4':
         return _build_composite(plan,existing_quantities)
-    r=_execute(plan)
+    r=_execute(plan, for_issue=True, registry=existing_quantities)
     if r['status']!='built': return r
     if not isinstance(existing_quantities,list): return result('blocked','Explicit complete quantity registry required')
     try:

@@ -53,3 +53,56 @@ hash, exact target/historical binding, corrected reference and provenance.
 No historical object is rewritten. Conversion checks use a private Decimal
 context sized from operand coefficients; rounding or inexact arithmetic blocks
 eligibility rather than depending on the caller's context.
+
+## File-backed evidence for a single-edge v0.3 plan
+
+`resolve.py --input ... --output ...` reads each source once and checks its
+SHA-256 over the same bytes that it decodes. Legacy `source_id/path/sha256`
+entries retain their original integrity-only shape. A v0.4 object continues
+through its existing composite evaluator.
+
+* **Reviewed facts.** A descriptor adds `object_identity`, `snapshot_sha256`
+  and `evidence_refs`. The JSON source itself contains `source_id`,
+  `object_identity`, `snapshot_sha256`, `quantity_kind` and `records`.
+  Key each record by its v0.3 evidence path, such as `/specification`.
+  Its contents are the complete factual record, including its original binding,
+  material, conditions, review decisions and approval references. Omit the
+  self-referential transport fields `provenance` and `content_hash`.
+  A citation to that example uses `pointer=/records/~1specification`,
+  `evidence_ref=/specification` and `binding_ref=/binding`. The input binding
+  carries the drawing snapshot digest. Source and object must agree on the
+  project, drawing, snapshot, native path, edge or segment and material item kind.
+  Optional source-level `review_status`, `authorization_ref` and `applicability`
+  come from the file. The reader checks all declared records and citations.
+  The exporter and Builder re-open the pinned files and check the final policy
+  and other externally supplied records against them. Archive the source files
+  with durable locators for subsequent replay.
+* **Research observations.** A descriptor may instead request `observations`,
+  a list of JSON pointers into an existing scoped research report. The report's
+  `scope` supplies the project, drawing digest, handle, full parent path, space
+  and segment description. The descriptor addresses the native edge using
+  `drawing_ref=dwg-sha256:<digest>`. The decision retains the original scope and
+  selected values in `observed_sources`. These values support inspection and
+  recalculation. They cannot supply an executable evidence record.
+* **Issue control.** A file-verified plan may be exported and replayed.
+  Issuing it through `build` additionally requires the operator's independent
+  receipt in the existing installation-owned `quantity-grants` directory.
+  The file named `<plan.content_hash>.json` pins `plan_sha256` to that hash,
+  `registry_sha256` to the canonical JSON digest of the exact issued inventory,
+  and contains `status=approved_for_design_net` and an identifiable `source`.
+  An unavailable receipt, changed inventory or duplicate claim blocks issue.
+  The operator must authenticate the approval, control write access to that
+  directory, provide the complete inventory and serialize actual registration.
+  Technical fixtures use a separate temporary authority. The loader never
+  creates a receipt or a registry.
+
+The loader selects reviewed sources by full native scope, snapshot and material
+kind. Extra hash-only attachments stay in `context_sources` when that object
+uses reviewed files. It writes the `ReviewedFileEvidence/1` marker into the
+reviewed index and the resulting plan. Missing profile labels on recognizably
+file-backed records fail validation. A snapshot on a historical in-memory
+binding alone retains its original behavior. Operators must still control any
+legacy issue entry points and their pre-existing approval and inventory inputs.
+
+The file-backed contract is exercised via the disk CLI, plan export, Builder
+and replay in `tests/test_file_sources.py`.
