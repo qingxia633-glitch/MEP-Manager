@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT/'post-hardening-pass4'))
 from synthetic_contract import plan, cite_synthetic, previous
+from synthetic_authority import synthetic_authority
 
 PATH = '/corrections_applied/evidence'
 
@@ -54,17 +55,27 @@ class CorrectionRoot(unittest.TestCase):
     def test_ref_mismatch(self):
         p=corrected_plan();p['corrections_applied']['evidence']['provenance'][0]['evidence_ref']='/base_path';self.reject(p)
     def test_valid_build(self):
-        p=corrected_plan();before=copy.deepcopy(p);r=self.builder.build(p,[])
+        p=corrected_plan()
+        before=copy.deepcopy(p)
+        with synthetic_authority() as authorize:
+            authorize(p, [])
+            r=self.builder.build(p,[])
         self.assertEqual(r['status'],'built',r);self.assertEqual(p,before)
         self.assertEqual(r['quantity']['computed_quantity']['exact_value'],'10.5')
     def test_native_replay_changed_provenance(self):
-        p=corrected_plan();q=self.builder.build(p,[])['quantity']
+        p=corrected_plan()
+        with synthetic_authority() as authorize:
+            authorize(p, [])
+            q=self.builder.build(p,[])['quantity']
         self.assertEqual(self.builder.replay_validate(p,q)['status'],'replay_matched')
         p['corrections_applied']['evidence']['provenance'][0]['pointer']='/different-approved-record'
         r=self.builder.replay_validate(reseal(p),q)
         self.assertEqual(r['status'],'replay_mismatch',r);self.assertTrue(r['numeric_match'])
     def test_absent_correction_allowed(self):
-        p=plan();self.assertEqual(self.builder.build(p,[])['status'],'built')
+        p=plan()
+        with synthetic_authority() as authorize:
+            authorize(p, [])
+            self.assertEqual(self.builder.build(p,[])['status'],'built')
     def test_empty_correction_object_rejected(self):
         p=plan();p['corrections_applied']['evidence']={};self.reject(p)
 
