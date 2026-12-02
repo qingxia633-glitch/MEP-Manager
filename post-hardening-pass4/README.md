@@ -49,3 +49,17 @@ not a claim about all project drawings. No DAG is implemented.
 Run current-contract, original Pass 3, source-backed/private checks, Test 15 and
 historical hashes; report raw legacy failures separately. Tests never invent real
 project approvals to restore green. No commit/push or official quantity authorized.
+
+## Operator receipts in current Builder regressions
+
+The affected Builder/source-current, Pass 4 and Pass 5 cases prepare a receipt
+in a temporary test operator directory for each synthetic plan and registry
+they intend to submit. Each receipt pins the sealed plan and the exact inventory.
+Builder reads the receipt through its production authorization path. A case
+testing arithmetic or a later rejection must reach its original assertion.
+The missing-receipt and receipt-mismatch cases retain their original setup.
+
+For cases previously issuing against the private Golden fixture, project evidence
+is checked with non-issuing replay. The duplicate and tamper assertions run with
+a separate synthetic plan and registry. Production approval storage and frozen
+project outputs are outside this fixture.

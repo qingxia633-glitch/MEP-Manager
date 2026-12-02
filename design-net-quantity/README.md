@@ -9,11 +9,13 @@ Run `python -m unittest discover -s design-net-quantity/tests -v`.
 
 ## API and CLI
 
-`build(plan, existing_quantities)` requires a complete normalized issued registry.
-Omitting it blocks generation. An explicitly empty list asserts no issued objects.
-Registry entries must include scope, quantity_kind, approved_semantic_role. Duplicate
-keys block building. Caller must provide a complete registry and serialize concurrent
-builds; this library does not provide a database transaction or issue quantities itself.
+`build(plan, existing_quantities)` and CLI `build` require a complete issued registry.
+For every v0.3 plan, Builder checks an independent operator receipt before quantity
+arithmetic. The receipt must pin the exact plan and the exact registry, including
+an empty inventory. The same check applies to file and in-memory evidence.
+The installation owner must protect the approval directory, verify inventory
+completeness and serialize registration. Registry entries carry scope, quantity_kind
+and approved_semantic_role. Duplicate keys block building.
 
 `replay_validate(plan, frozen_quantity)` evaluates without issuing. Native objects
 require both numeric agreement and canonical semantic content/hash agreement,

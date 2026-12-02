@@ -75,7 +75,7 @@ def execution_evidence_contract(plan):
             'semantic_gate','approved_semantic_binding','height_requirement','admission_contracts')
     return {'version':'2','records':{k:deepcopy(plan.get(k)) for k in fields}}
 
-def _execute(p):
+def _plan_denial(p):
     if isinstance(p,dict) and p.get('schema_version')=='0.2':
         return result('blocked','legacy_incomplete: v0.2 is not the current executable admission contract')
     errors=[{'path':'/'+ '/'.join(map(str,e.absolute_path)),'message':e.message} for e in VALIDATOR.iter_errors(p)]
@@ -90,6 +90,35 @@ def _execute(p):
     try:
         verify(p)
         validate_executable_plan_contract(p)
+    except (ValueError,KeyError,TypeError,DecimalException) as e:
+        return result('contract_violation',str(e))
+    return None
+
+
+def _issue_denial(plan, registry):
+    import multi_source
+    if not isinstance(registry, list):
+        return result('blocked','Explicit complete quantity registry required')
+    plan_hash = plan['content_hash']
+    try:
+        receipt = json.loads(multi_source.authority_bytes(
+            multi_source.AUTHORITY_DIR / (plan_hash + '.json')))
+    except (OSError, ValueError):
+        return result('blocked','Independent plan and registry authorization unavailable')
+    try:
+        registry_hash = multi_source.digest(registry)
+    except (TypeError, ValueError):
+        return result('blocked','Invalid quantity registry')
+    if (not isinstance(receipt, dict) or receipt.get('status') != 'approved_for_design_net'
+            or not multi_source.approved_role(receipt.get('source'))
+            or receipt.get('plan_sha256') != plan_hash
+            or receipt.get('registry_sha256') != registry_hash):
+        return result('blocked','Independent plan and registry authorization mismatch')
+    return None
+
+
+def _calculate(p):
+    try:
         policy=p['reporting_policy']; verify(policy)
         if not policy.get('provenance') or policy['status']!='approved' or policy['scope']['project_id']!=p['binding']['project_id']:
             raise ValueError('Reporting policy scope/approval mismatch')
@@ -156,7 +185,7 @@ def _execute(p):
         q['evidence_contract_digest']=digest(evidence_content(q['evidence_contract']))
         q['quantity_id']='design-net:'+digest(key(q))
         q['content_hash']=digest(semantic_content(q))
-        return result('built',quantity=q)
+        return result('calculated',quantity=q,issued=False)
     except (ValueError,KeyError,TypeError,DecimalException) as e:
         return result('contract_violation',str(e))
 
@@ -220,9 +249,10 @@ def _build_composite(plan,registry):
 def build(plan,existing_quantities=None):
     if isinstance(plan,dict) and plan.get('schema_version')=='0.4':
         return _build_composite(plan,existing_quantities)
-    r=_execute(plan)
-    if r['status']!='built': return r
-    if not isinstance(existing_quantities,list): return result('blocked','Explicit complete quantity registry required')
+    denial = _plan_denial(plan) or _issue_denial(plan, existing_quantities)
+    if denial is not None: return denial
+    r=_calculate(plan)
+    if r['status']!='calculated': return r
     try:
         for q in existing_quantities:
             if isinstance(q,dict) and q.get('build_plan_version')=='0.4':
@@ -232,7 +262,7 @@ def build(plan,existing_quantities=None):
             elif key(q)==key(r['quantity']):
                 return result('duplicate_detected','Scope/kind/approved role already issued')
     except (KeyError,TypeError,ValueError): return result('contract_violation','Invalid registry entry')
-    return r
+    return result('built',quantity=r['quantity'])
 
 def replay_validate(plan,frozen_quantity):
     if isinstance(plan,dict) and plan.get('schema_version')=='0.4':
@@ -242,8 +272,10 @@ def replay_validate(plan,frozen_quantity):
         matched=checked['quantity']==frozen_quantity
         return result('replay_matched' if matched else 'replay_mismatch',
                       evidence_contract_match=matched,issued=False)
-    r=_execute(plan)
-    if r['status']!='built': return r
+    denial = _plan_denial(plan)
+    if denial is not None: return denial
+    r=_calculate(plan)
+    if r['status']!='calculated': return r
     q=r['quantity']
     try:
         frozen_multiplier=(frozen_quantity['multiplier'] if 'multiplier' in frozen_quantity

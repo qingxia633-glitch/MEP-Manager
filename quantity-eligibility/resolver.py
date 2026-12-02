@@ -3,6 +3,7 @@ from copy import deepcopy
 from decimal import Decimal, InvalidOperation, Context, localcontext, Inexact, Rounded, DecimalException
 from quantity_contract import approved_role, physical_adjustment_identity, scope_identity, validate_measurement_evidence
 from unit_contract import conversion_contract
+from file_sources import FILE_CONTRACT
 
 def number(value):
     try:
@@ -22,6 +23,12 @@ def resolve_eligibility(item):
          'design_net_quantity_generation_allowed':False,'quantity_generated':False,
          'blocking_reasons':[],'limiting_evidence':[],'conflicting_evidence':[],
          'provenance':deepcopy(item.get('verified_sources',{}))}
+    if item.get('observed_sources'):
+        # Keep file-verified observations visible even when the Gate stops here.
+        # They do not enter the executable source index or formula plan.
+        out['observed_sources'] = deepcopy(item['observed_sources'])
+    if item.get('context_sources'):
+        out['context_sources'] = deepcopy(item['context_sources'])
     for key in ('measurement_scope','geometry','height','height_requirement','specification','multiplier','adjustments','deduplication','assumptions'):
         out[key]=deepcopy(item.get(key))
     errors=[]
@@ -184,4 +191,8 @@ def resolve_eligibility(item):
     if 'admission_contracts' in item:
         # Transport only; the current exporter independently validates this profile.
         out['quantity_formula_plan']['admission_contracts']=deepcopy(item['admission_contracts'])
+    if isinstance(out['provenance'], dict) and any(
+            isinstance(s, dict) and s.get('file_source_contract') == FILE_CONTRACT
+            for s in out['provenance'].values()):
+        out['quantity_formula_plan']['file_source_contract'] = FILE_CONTRACT
     return out
