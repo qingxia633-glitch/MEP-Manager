@@ -1,0 +1,72 @@
+# Residential Quantity Workflow Entry v0.1
+
+## Contract
+
+Run the same internal budget entry for a selected project drawing snapshot, building, floor and dwelling locator. The input is a verified full-window native survey, a bounded spatial evidence report, a reviewed project parameter profile, and the versioned residential rule library. A locator may describe a verified window or a panel and dwelling label. A native survey must include the entire observation window, including short lines, side circuits and competing devices. No list of target routes, quantities or expected answers is a selection input.
+
+## Invariants
+
+Each route retains its source identity. A nested graphical LINE and a connection POINT have distinct evidence. A drawing contact cannot authorize an engineering port or a circuit. Competing materials, unknown finish levels, wet rooms, unbound panel dimensions and open ends remain visible. Each budget scenario is independent. The contract budget, physical procurement, and formally issued quantity are separate. The application produces internal evidence only.
+
+## Failure
+
+Reject incompatible identities, changed source files, unsupported versions, ambiguous anchors or malformed geometry. An unproven dwelling outline is reported as a candidate partition. Incomplete local evidence blocks the affected component. Use a new output path for each run.
+
+## Acceptance
+
+Use the same command and profiles for two dwellings. Compare the native inventories, conductor bindings, complete-precision lengths, open ends, budgets and exceptions against independently frozen observations. Verify the change in nested LINE contact separately from budget changes. Test transformed geometry, near misses, competing devices, incomplete geometry, file identities and the formal-quantity boundary.
+
+## Running the CLI
+
+From the repository root, run
+
+```powershell
+python -B residential-quantity-workflow/run.py --manifest project.json --dwelling unit-west --floor 4 --output review/unit-west-4.json
+```
+
+The manifest supplies the project, drawing, snapshot and building. Change the locator and floor selectors for another surveyed dwelling. File references use `{"path": "...", "sha256": "..."}` and resolve from the manifest directory. Both dwelling replays use identical source files. Pass a fresh output filename.
+
+| Manifest field | Input and validation |
+| --- | --- |
+| `version`, `rule_version` | Entry version 1 and the residential rule catalogue version 1.0. |
+| `drawing` | `project_id`, `drawing_id`, `snapshot` (SHA-256 of the DWG), `building`, `revision`, `space`, `parent_path`, `unit`, and `frame_tags` mapping the native drawing, building, revision and unit attributes. This entry supports top-level ModelSpace wires in mm. |
+| `sources` | Pinned DWG, full-window survey, rules and parameter profile. The optional spatial report is bound to the electrical snapshot. Supply its architectural and structural DWG and registration-source pins under `registration_sources` and its two transform keys under `registration_selectors`. Supporting survey pins belong in `survey_sources`. |
+| `dwellings` | A locator name maps to `floors`, a `system` profile key and a `locator`. Use a verified WCS `window` or an independently paired native `panel` and full `label_path` with `apartment` and `partition_axis`. For label/panel mode the pinned `anchors` source supplies a snapshot and a reviewed panel-to-label map via `anchor_fields` path tokens. The CLI reads this relation before discovery and rejects a swapped panel. Twin-panel partitioning yields research candidates only. |
+| `vocabulary` | Project-sourced device attribute values and layer roles. Supply `device_layers` to keep unclassified native equipment. Multiple candidate roles and unassigned components remain review items. |
+| Parameter profile | Bound to `project_id/drawing_id/snapshot`. Use `floors` for scoped levels, slab alternatives, finish and mounting sources, contract items and individual assumptions. Use `systems` for circuit, material, product basis and diagram evidence. `evidence_files` bind underlying documents. `confirmed_planar` locates source records checked against each discovered route and the selected instance. |
+| Native survey | Contains native frame ATTRIBs, ordered wire vertices, bulges, owner and XDATA, equipment and annotation INSERTs with actual ATTRIBs, definitions and transforms, and the acquisition window. The anchor mode also requires the label INSERT chain. Previous native finite-outline observations can supplement freshly recomputed LINE and POINT contacts. |
+
+Run synthetic tests with `python -B -m unittest discover -s residential-quantity-workflow/tests -v`. Each published output filename is exclusive.
+
+The inventory keeps scope dispositions, native lengths, source attributes, marker bindings, native device identities, open ends, overlaps, gap candidates and geometrical limitations. The spatial result carries valid segment intervals and wet-room evidence. The `rule_applications` index lists all 31 rules with their source status and matched route handles. A rule without a matched handle has no counted application. The budget carries per-route material and count provenance, component formulas, scenario subtotals and unresolved rows. Slab alternatives, count alternatives and gap alternatives describe separate scenarios.
+
+Project preparation supplies a checked native survey, applicable level and system profiles, source pins, a local registration if available and a verified dwelling locator. The entry accounts for source loading, inventory, projection and arithmetic separately. A run that reads pre-acquired data reports CAD host acquisition time as null. An external reviewer must establish actual project execution applicability, legal boundaries and material issue authority.
+
+The partition axis is part of the reviewed project locator. Independent source evidence must establish that direction. A component assigned solely by its side of the cut remains a candidate. An ordinary-finish scenario requires the equipment point within registered coverage and outside every supplied valid wet-room outline. Each convex outline must follow its native cyclic boundary in either winding, with distinct finite vertices. A malformed or self-intersecting outline leaves ordinary-finish use unresolved. The output identifies the offending record. A positive wet-room observation from another valid outline still applies.
+
+At each native route end, `contact_evidence` separates the count of distinct devices from the count of verified members. Repeated identical outline observations share one witness at the same device and full member path. Different member paths retain their own witnesses. Conflicting observations remain in `outline_conflicts`, with their source contents available for review. Contact describes visible geometry. Physical ports require separate evidence.
+
+A conditional gap trial additionally requires matching independent bounded-pair evidence in `conditional_gap_sources` (same drawing, snapshot, space and path). The source contains the two endpoint identities and one finite crossed edge. Discovery still enumerates all geometric gap candidates. The measured line count must qualify on both parents before the component can contribute to a scenario. Overlap between two incompletely classified material items remains a review issue.
+
+### Internal planar budget confirmation
+
+The floor profile supplies reusable project measurement rules. Native fixture roles, material fields and directly bound count marks provide object-level design evidence. A lamp-pair calculation under the CC planar rule can proceed conditionally across qualifying dwellings. The `internal_confirmed` classification additionally requires an instance-specific source record.
+
+Use `confirmed_planar[].evidence_ref` with a file path, SHA-256 and `row_handle`. The profile can list documents used only for instance confirmation in `confirmation_sources`. A missing or changed optional document leaves independently calculable amounts conditional. Files declared in `evidence_files` also serve as required project inputs, including in older profiles. Failure of a required source stops the run.
+
+In the pinned JSON document, a member of `rows` must match the discovered `project_id`, `drawing_id`, `snapshot`, `space`, full `parent_path` and `handle`, plus the selected `building`, `floor`, `dwelling` and verified `locator`. Use the same string identifiers as the drawing and dwelling profile. The record carries the following engineering decision and conditions.
+
+```json
+{
+  "decision": "internal_budget_confirmed",
+  "rule_id": "RES-E-003",
+  "conditions": {
+    "laying": "CC",
+    "path_basis": "native_planar",
+    "same_ceiling_plane": true,
+    "no_extra_rise_or_detour": true
+  }
+}
+```
+
+An optional `record_id` can locate the observation. The reader checks other rows in that instance scope for competition. Output `planar_confirmation` retains the source pin, row pointer when available, and the decision or reason. A matching file digest verifies content integrity. Formal issuance and procurement stay outside this entry.
