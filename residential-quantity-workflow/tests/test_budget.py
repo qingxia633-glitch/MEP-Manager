@@ -137,7 +137,7 @@ class BudgetTests(unittest.TestCase):
         self.p["confirmed_planar"][0]["snapshot"]=IDENTITY["snapshot"]
         self.assertEqual(self.row(self.run_case(),"alpha")["status"],"conditional")
 
-    def test_scoped_planar_record_from_disk(self):
+    def planar_example(self):
         native = dict(IDENTITY, space="ModelSpace", handle="alpha")
         self.inv["identity"]["space"] = native["space"]
         self.inv["routes"][0]["identity"] = native
@@ -147,6 +147,46 @@ class BudgetTests(unittest.TestCase):
                       "same_ceiling_plane":True, "no_extra_rise_or_detour":True}
         proof = dict(native, **scope, decision="internal_budget_confirmed",
                      rule_id="RES-E-003", conditions=conditions)
+        return native, scope, proof
+
+    def test_path_confirmation_with_competing_and_agreeing_wire_counts(self):
+        native, scope, proof = self.planar_example()
+        alpha = self.inv["routes"][0]
+        with tempfile.TemporaryDirectory() as target:
+            base = Path(target)
+            data = json.dumps({"rows":[proof]}).encode()
+            (base/"case.json").write_bytes(data)
+            pin = {"path":"case.json","sha256":hashlib.sha256(data).hexdigest()}
+            self.p["confirmed_planar"] = [dict(native,evidence_ref=dict(pin,row_handle="alpha"))]
+            # Another route keeps both household scenarios present even when alpha's counts agree.
+            for raw, status, alternative, subtotal in (
+                (3,"conditional",6,None), (4,"internal_confirmed",8,"8")
+            ):
+                with self.subTest(raw_count=raw):
+                    alpha["normalized"]["wire_size"] = f"{raw}x1.5"
+                    result = calculate_budget(self.inv,self.p,self.s,LIBRARY,confirmation_base=base,
+                                              confirmation_pins=[pin],instance_scope=scope)
+                    row = self.row(result,"alpha")
+                    self.assertEqual(row["planar_confirmation"]["status"],"instance_confirmed")
+                    self.assertEqual(row["status"],status)
+                    scenarios = {s["count_policy"]:s for s in result["scenarios"]}
+                    self.assertEqual(set(scenarios),{"design","native_alternative"})
+                    for policy, wire in (("design",8),("native_alternative",alternative)):
+                        scenario = scenarios[policy]
+                        piece, = [p for p in scenario["wire_components"] if p["handle"]=="alpha"]
+                        self.assertEqual((D(piece["path_m"]),D(piece["wire_m"])),(D(2),D(wire)))
+                        self.assertEqual(scenario["confirmed_wire_m"],subtotal)
+
+    def test_confirmed_subtotal_uses_contributors_in_each_slab_scenario(self):
+        from budget import summarize
+        row = {"status":"internal_confirmed","category":"lamp_pair","count":{"preferred":4,"alternative":None},
+               "scenarios":[{"wire_m":D(8),"path_m":D(2),"reserve_per_wire_m":D(0)},{"wire_m":None}]}
+        scenarios = summarize({"alpha":row},[],[D(100),D(200)],self.p)
+        self.assertEqual([s["confirmed_wire_m"] for s in scenarios],[D(8),None])
+
+    def test_scoped_planar_record_from_disk(self):
+        native, scope, proof = self.planar_example()
+        self.inv["routes"][0]["normalized"]["wire_size"] = "4x1.5"
         with tempfile.TemporaryDirectory() as target:
             base = Path(target)
             def replay(rows, *, target_scope=scope, claim=None, missing=False, pinned=True, record_ids=(None,)):
@@ -173,7 +213,7 @@ class BudgetTests(unittest.TestCase):
                 ("absent floor",[{k:v for k,v in proof.items() if k!="floor"}],{}),
                 ("no decision",[dict(proof,decision="candidate")],{}),
                 ("other rule",[dict(proof,rule_id="RES-E-004")],{}),
-                ("unconfirmed conditions",[dict(proof,conditions=dict(conditions,no_extra_rise_or_detour=False))],{}),
+                ("unconfirmed conditions",[dict(proof,conditions=dict(proof["conditions"],no_extra_rise_or_detour=False))],{}),
                 ("duplicate scoped source",[proof,dict(proof,decision="candidate")],{}),
             ):
                 with self.subTest(label=label):

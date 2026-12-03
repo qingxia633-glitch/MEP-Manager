@@ -52,6 +52,8 @@ A conditional gap trial additionally requires matching independent bounded-pair 
 
 The floor profile supplies reusable project measurement rules. Native fixture roles, material fields and directly bound count marks provide object-level design evidence. A lamp-pair calculation under the CC planar rule can proceed conditionally across qualifying dwellings. The `internal_confirmed` classification additionally requires an instance-specific source record.
 
+When a bound count mark and the native wire count disagree, the planar path can retain its instance confirmation. Both conductor lengths remain conditional in their respective scenarios. Each scenario sums its confirmed wire components in `confirmed_wire_m` and returns `null` when it has none.
+
 Use `confirmed_planar[].evidence_ref` with a file path, SHA-256 and `row_handle`. The profile can list documents used only for instance confirmation in `confirmation_sources`. A missing or changed optional document leaves independently calculable amounts conditional. Files declared in `evidence_files` also serve as required project inputs, including in older profiles. Failure of a required source stops the run.
 
 In the pinned JSON document, a member of `rows` must match the discovered `project_id`, `drawing_id`, `snapshot`, `space`, full `parent_path` and `handle`, plus the selected `building`, `floor`, `dwelling` and verified `locator`. Use the same string identifiers as the drawing and dwelling profile. The record carries the following engineering decision and conditions.

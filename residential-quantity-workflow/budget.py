@@ -482,15 +482,16 @@ def _calculate(inv, params, spatial, library, instance_scope, confirmation_sourc
             raise ValueError("negative native length")
         allowed=r.get("scope_status") in IN_SCOPE and length is not None
         confirmation=planar_confirmation(r,identity,instance_scope,params.get("confirmed_planar",[]),confirmation_sources)
-        actual_conditions = (category=="lamp_pair" and allowed and enabled(params,"same_slab_cc")
-                             and counts["preferred"] and counts["basis"]=="native_bound_annotation"
-                             and params.get("contract",{}).get("lamp_tail_included") is True)
-        if confirmation["status"]=="instance_confirmed" and not actual_conditions:
+        planar_conditions = category=="lamp_pair" and allowed and enabled(params,"same_slab_cc")
+        if confirmation["status"]=="instance_confirmed" and not planar_conditions:
             confirmation=dict(confirmation,status="unconfirmed",reason="design_or_rule_conditions_unmet")
-        local_confirmed=confirmation["status"]=="instance_confirmed"
+        path_confirmed=confirmation["status"]=="instance_confirmed"
+        wire_confirmed=(path_confirmed and counts["basis"]=="native_bound_annotation"
+                        and counts["alternative"] is None
+                        and params.get("contract",{}).get("lamp_tail_included") is True)
         wet=bool(area.get("wet_switch_proven") or area.get("wet_switch_boundary"))
         row={"handle":h, "category":category, "roles":roles, "ends":ends, "scope_status":r.get("scope_status"),
-             "status":"internal_confirmed" if local_confirmed else "conditional", "horizontal_m":length,
+             "status":"internal_confirmed" if wire_confirmed else "conditional", "horizontal_m":length,
              "planar_confirmation":confirmation,
              "normalized":r["normalized"],"material_candidate":system if qualified else None,"count":counts,
              "horizontal_wire_m":length*counts["preferred"] if allowed and counts["preferred"] else None,
@@ -505,7 +506,7 @@ def _calculate(inv, params, spatial, library, instance_scope, confirmation_sourc
             if row["box"] is not None:
                 steps=panel_vertical(row["box"],roles,mount_rows,slab,area,params)
                 reserve=row["box"]["reserve_per_wire_m"]
-            if local_confirmed:
+            if path_confirmed:
                 steps=dict(steps,vertical_m=D(0),basis="existing object-bound internal planar confirmation")
             vertical=steps["vertical_m"]
             path=length+vertical if allowed and vertical is not None else None
@@ -538,7 +539,8 @@ def summarize(rows,gaps,slabs,params):
     scenarios=[]
     for idx,t in enumerate(slabs):
         for policy in (["design","native_alternative"] if alt else ["design"]):
-            sums={"complete":D(0),"parents":D(0),"confirmed":D(0),"physical":D(0)}
+            sums={"complete":D(0),"parents":D(0),"physical":D(0)}
+            confirmed_components=[]
             pieces=[]
             for h,row in rows.items():
                 q=row["scenarios"][idx]
@@ -552,7 +554,7 @@ def summarize(rows,gaps,slabs,params):
                 sums["parents" if is_pair else "complete"]+=wire
                 sums["physical"]+=q["path_m"]
                 if row["status"]=="internal_confirmed" and n==row["count"]["preferred"]:
-                    sums["confirmed"]+=wire
+                    confirmed_components.append(wire)
                 pieces.append({"handle":h,"path_m":q["path_m"],"count":n,"wire_m":wire,
                                "wire_only_reserve_m":q["reserve_per_wire_m"]*n,"paired":is_pair})
             for include in ([False,True] if usable else [False]):
@@ -568,7 +570,7 @@ def summarize(rows,gaps,slabs,params):
                 scenarios.append({"slab_mm":t,"count_policy":policy,"gap_included":bool(additions),
                                   "known_complete_wire_m":sums["complete"] if any(not p["paired"] for p in pieces) else None,
                                   "paired_native_wire_m":sums["parents"] if any(p["paired"] for p in pieces) else None,
-                                  "confirmed_wire_m":sums["confirmed"] if any(r["status"]=="internal_confirmed" for r in rows.values()) else None,
+                                  "confirmed_wire_m":sum(confirmed_components) if confirmed_components else None,
                                   "modeled_physical_path_m":sums["physical"]+sum(g["length_m"] for g in additions) if pieces else None,
                                   "modeled_subtotal_m":sums["complete"]+sums["parents"]+sum(g["wire_m"] for g in additions) if pieces else None,
                                   "wire_components":pieces,"gap_components":additions})
