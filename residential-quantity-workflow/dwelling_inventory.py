@@ -18,7 +18,7 @@ from decimal import Decimal as D, localcontext
 from itertools import combinations, product
 from pathlib import Path
 
-from contacts import CONTACT_EPSILON, endpoint_contacts, insert_transform, residual
+from contacts import CONTACT_EPSILON, circle_distance, circle_geometry, endpoint_contacts, insert_transform, residual
 
 ROOT = Path(__file__).resolve().parents[1]
 for folder in ("model-core", "regional-device-inventory"):
@@ -111,6 +111,11 @@ def curve_distance(point,a,b,bulge):
 def outline_distance(endpoint, member, transforms):
     # Recheck a recorded perimeter witness. Its scope is a planar, uniformly
     # scaled XY section. This also handles reflections in either local axis.
+    if member["t"] == "CIRCLE":
+        try:
+            return circle_distance(endpoint, circle_geometry(member, transforms))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return math.inf
     p=endpoint
     scale=1.
     for tr in transforms:
@@ -126,12 +131,12 @@ def outline_distance(endpoint, member, transforms):
     axis=member.get("n")
     if axis!=[0,0,1]:
         return math.inf
-    if kind in ("CIRCLE","ARC"):
+    if kind=="ARC":
         center=member["p"]
         radius=member["radius"]
         if radius<=0:
             return math.inf
-        distance=abs(math.dist(p[:2],center[:2])-radius) if kind=="CIRCLE" else arc_distance(
+        distance=arc_distance(
             p[:2],center[:2],radius,member["start"],(member["end"]-member["start"])%math.tau)
         z=center[2]
     else:
@@ -157,7 +162,7 @@ def outline_distance(endpoint, member, transforms):
 def outline_member(witness, raw, definitions, endpoint):
     path = witness.get("member_path",[])
     if len(path)<2 or path[0]!=raw["h"] or witness.get("type") not in {
-            "LWPOLYLINE","POLYLINE","CIRCLE","ARC","SOLID"}:
+            "LWPOLYLINE","POLYLINE","ARC","SOLID"}:
         return False
     layer = raw
     transforms=[]
@@ -209,11 +214,26 @@ def observations(survey, raw_edges, raw_devices):
                     content = json.dumps(witness, sort_keys=True, ensure_ascii=False)
                     by_member[dh,tuple(path)][content] = witness
             for (dh,path), variants in by_member.items():
-                if len(variants)>1:
-                    row.setdefault("outline_conflicts",[]).append(dict(device=dh,member_path=list(path),
-                        observations=[variants[key] for key in sorted(variants)]))
-                    continue
+                hit = row["devices"].get(dh, {})
+                circles = hit.get("circle_members", [])
+                circle = next((c for c in circles if tuple(c["member_path"]) == path), None)
                 witness = next(iter(variants.values()))
+                gap = witness.get("gap")
+                agrees_with_circle = (witness.get("type") == "CIRCLE" and isinstance(gap, (int, float))
+                                      and not isinstance(gap, bool) and 0 <= gap <= CONTACT_EPSILON)
+                if len(variants)>1 or (circle is not None and not agrees_with_circle):
+                    conflict = dict(device=dh, member_path=list(path),
+                                    observations=[variants[key] for key in sorted(variants)])
+                    if circle is not None:
+                        circles.remove(circle)
+                        conflict["native_observation"] = circle
+                        if not any(hit.values()):
+                            del row["devices"][dh]
+                    row.setdefault("outline_conflicts",[]).append(conflict)
+                    continue
+                if circle is not None:
+                    circle["reported_observation"] = witness
+                    continue
                 if witness.get("type") in ("LINE","POINT"):
                     continue  # These contacts use independently transformed native geometry.
                 if outline_member(witness,raw_devices[dh],definitions,raw_edges[h]["v"][-side]):
@@ -525,7 +545,7 @@ def build_inventory(survey, identity, locator, vocabulary):
                 devices=[dict(devices[h],scope_status=status[h]) for h in sorted(included_devices)],
                 routes=route_rows,overlaps=overlaps,crossings=crossings,gaps=gaps,open_ends=open_ends,
                 marker_issues=marker_issues,contact_limitations=contacts["limitations"],
-                outline_scope="rechecked_reported_perimeters" if survey.get("endpoints")
-                              else "no_reported_non_line_outline_witnesses",
+                outline_scope="native_circles_and_rechecked_reported_perimeters" if survey.get("endpoints")
+                              else "native_circles_only_for_non_line_perimeters",
                 scope_dispositions=dict(sorted(status.items())),
                 scope_boundary_qualification="research_only",physical_ports=None,circuit_approval=None)

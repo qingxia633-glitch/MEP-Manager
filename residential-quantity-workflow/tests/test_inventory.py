@@ -1,11 +1,12 @@
 """Synthetic native records only."""
 import copy
+import math
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from dwelling_inventory import build_inventory
+from dwelling_inventory import build_inventory, outline_distance
 
 ID = {"project_id":"work", "drawing_id":"lighting", "snapshot":"a"*64, "space":"ModelSpace", "parent_path":[]}
 LOC = {"window":[0,0,20,20]}
@@ -27,22 +28,32 @@ def data():
             "notes":{"AA":[{"N":"99"}]}}
 
 
-def outline_survey():
+def outline_survey(kind="ARC"):
     s = data()
     device = {"h":"C1","name":"sensor","btr":"EE","owner":"D","p":[3,3,0],"l":"symbols",
-              "at":[],"s":[1,1,1],"r":0,"norm":"0,0,1","base":[0,0,0]}
+              "at":[],"s":[1,1,1],"r":0,"norm":"0,0,1","base":[0,0,0],"hidden":False}
     s["device_instances"].append(device)
     nested = dict(device, name="symbol", owner="EE", p=[0,0,0], btr="EF", t="INSERT")
+    member = dict(h="CF", owner="EF", t=kind, n=[0,0,1], p=[0,0,0], radius=1, hidden=False)
+    if kind == "ARC":
+        member.update(start=0, end=math.pi)
     s["geometry_definitions"] = {
         "sensor":{"h":"EE","base":[0,0,0],"members":[dict(nested,h="DA"),dict(nested,h="DB")]},
-        "symbol":{"h":"EF","base":[0,0,0],"members":[
-            {"h":"CF","owner":"EF","t":"CIRCLE","n":[0,0,1],"p":[0,0,0],"radius":1}]}}
+        "symbol":{"h":"EF","base":[0,0,0],"members":[member]}}
     return s
 
 
 class InventoryTest(unittest.TestCase):
     def inv(self, survey):
         return build_inventory(survey, ID, LOC, VOC)
+
+    def test_outline_distance_keeps_circle_perimeter_contract(self):
+        circle = dict(t="CIRCLE", n=[0, 0, 1], p=[1, 0, 0], radius=3)
+        transform = dict(insertion=[10, 0, 0], base=[0, 0, 0], rotation=0,
+                         scale=[2, 2, 1], normal=[0, 0, 1])
+        self.assertEqual(outline_distance([18, 0, 0], circle, [transform]), 0)
+        self.assertEqual(outline_distance([18, 0, 0], circle,
+                                          [dict(transform, scale=[2, 1, 1])]), math.inf)
 
     def test_binding_uses_native_marker_and_attribute_owner(self):
         s=data()
@@ -97,10 +108,10 @@ class InventoryTest(unittest.TestCase):
         s=data()
         fixture={"h":"C1","name":"sensor","btr":"EE","owner":"D","p":[3,3,0],"l":"symbols",
                  "at":[{"h":"AD","owner":"C1","k":"A","v":"lamp fixture"}],"s":[1,1,1],
-                 "r":0,"norm":"0,0,1","base":[0,0,0]}
+                 "r":0,"norm":"0,0,1","base":[0,0,0],"hidden":False}
         s["device_instances"].append(fixture)
         s["geometry_definitions"]={"sensor":{"h":"EE","base":[0,0,0],"members":[{
-            "h":"CF","owner":"EE","t":"CIRCLE","n":[0,0,1],"p":[0,0,0],"radius":1}]}}
+            "h":"CF","owner":"EE","t":"CIRCLE","n":[0,0,1],"p":[0,0,0],"radius":1,"hidden":False}]}}
         reported={"member_path":["C1","CF"],"type":"CIRCLE","gap":0}
         s["endpoints"]={"AA":[[{"instance":"C1","exact_outline_members":[reported]}],
                                 [{"instance":"C1","exact_outline_members":[reported]}]]}
@@ -114,7 +125,7 @@ class InventoryTest(unittest.TestCase):
         s = outline_survey()
         s["all_wire_edges"] = [edge("AA",(2,3),(4,3)),edge("AB",(2,3),(2,8))]
         s["device_instances"].append(dict(s["device_instances"][-1], h="C2"))
-        first = {"member_path":["C1","DA","CF"],"type":"CIRCLE","gap":0}
+        first = {"member_path":["C1","DA","CF"],"type":"ARC","gap":0}
         second = dict(first, member_path=["C1","DB","CF"])
         other = dict(first, member_path=["C2","DA","CF"])
         start = [{"instance":"C1","exact_outline_members":[first,second]},
@@ -131,7 +142,7 @@ class InventoryTest(unittest.TestCase):
 
     def test_conflicting_outline_content_retained_without_confirming_contact(self):
         s = outline_survey()
-        first = {"member_path":["C1","DA","CF"],"type":"CIRCLE","gap":0}
+        first = {"member_path":["C1","DA","CF"],"type":"ARC","gap":0}
         inconsistent = dict(first, gap=2)
         s["endpoints"] = {"AA":[[{"instance":"C1","exact_outline_members":[inconsistent,first,first]}],[]]}
         route = self.inv(s)["routes"][0]
@@ -148,6 +159,76 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual((start["device_count"],start["witness_count"]),(1,1))
         self.assertEqual(start["devices"]["C1"]["reported_outline_members"],[second])
         self.assertEqual(len(start["outline_conflicts"]),1)
+
+    def test_auto_circle_and_report_share_one_member_identity_per_endpoint(self):
+        survey = outline_survey("CIRCLE")
+        survey["all_wire_edges"] = [edge("AA", (2, 3), (4, 3))]
+        first = {"member_path": ["C1", "DA", "CF"], "type": "CIRCLE", "gap": 0}
+        survey["endpoints"] = {"AA": [[{"instance": "C1",
+            "exact_outline_members": [first, copy.deepcopy(first)]}], []]}
+        inventory = self.inv(survey)
+        start, end = inventory["routes"][0]["contact_evidence"]
+        for endpoint in (start, end):
+            self.assertEqual((endpoint["device_count"], endpoint["witness_count"]), (1, 2))
+            paths = [w["member_path"] for w in endpoint["devices"]["C1"]["circle_members"]]
+            self.assertCountEqual(paths, [["C1", "DA", "CF"], ["C1", "DB", "CF"]])
+        witness = next(w for w in start["devices"]["C1"]["circle_members"]
+                       if w["member_path"] == first["member_path"])
+        self.assertEqual(witness["reported_observation"], first)
+        self.assertIsNone(inventory["physical_ports"])
+        self.assertIsNone(inventory["circuit_approval"])
+
+    def test_circle_conflict_withholds_only_competing_member_path(self):
+        survey = outline_survey("CIRCLE")
+        path = ["C1", "DA", "CF"]
+        claimed = dict(type="CIRCLE", member_path=path, gap=0)
+        disputed = dict(claimed, gap=2)
+        survey["endpoints"] = {"AA": [[{"instance": "C1",
+            "exact_outline_members": [claimed, disputed]}], []]}
+        inventory = self.inv(survey)
+        start = inventory["routes"][0]["contact_evidence"][0]
+        self.assertEqual((start["device_count"], start["witness_count"]), (1, 1))
+        witness, = start["devices"]["C1"]["circle_members"]
+        self.assertEqual(witness["member_path"], ["C1", "DB", "CF"])
+        conflict, = start["outline_conflicts"]
+        self.assertEqual(conflict["member_path"], path)
+        self.assertCountEqual(conflict["observations"], [claimed, disputed])
+        self.assertEqual(conflict["native_observation"]["member_path"], path)
+
+    def test_single_wrong_report_cannot_merge_with_true_circle(self):
+        for replacement in (dict(type="ARC"), dict(gap=0.5), dict(gap=False)):
+            with self.subTest(replacement=replacement):
+                survey = outline_survey("CIRCLE")
+                members = survey["geometry_definitions"]["sensor"]["members"]
+                members.pop()
+                path = ["C1", "DA", "CF"]
+                report = {"type": "CIRCLE", "member_path": path, "gap": 0, **replacement}
+                survey["endpoints"] = {"AA": [[{"instance": "C1",
+                    "exact_outline_members": [report]}], []]}
+                start = self.inv(survey)["routes"][0]["contact_evidence"][0]
+                self.assertEqual((start["status"], start["device_count"], start["witness_count"]),
+                                 ("conflicting", 0, 0))
+                conflict, = start["outline_conflicts"]
+                self.assertEqual(conflict["observations"], [report])
+                self.assertEqual(conflict["native_observation"]["member_path"], path)
+
+    def test_report_cannot_admit_circle_with_unverified_visibility(self):
+        for level in ("device", "insert", "circle"):
+            with self.subTest(level=level):
+                survey = outline_survey("CIRCLE")
+                definition = survey["geometry_definitions"]["sensor"]
+                definition["members"] = definition["members"][:1]
+                member = survey["geometry_definitions"]["symbol"]["members"][0]
+                nodes = {"device": survey["device_instances"][-1],
+                         "insert": definition["members"][0], "circle": member}
+                del nodes[level]["hidden"]
+                report = dict(type="CIRCLE", member_path=["C1", "DA", "CF"], gap=0)
+                survey["endpoints"] = {"AA": [[{"instance": "C1",
+                    "exact_outline_members": [report]}], []]}
+                inventory = self.inv(survey)
+                start = inventory["routes"][0]["contact_evidence"][0]
+                self.assertEqual((start["device_count"], start["witness_count"]), (0, 0))
+                self.assertTrue(inventory["contact_limitations"])
 
     def test_mixed_panel_component_stays_unassigned(self):
         s=data()
