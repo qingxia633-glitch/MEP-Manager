@@ -1,4 +1,4 @@
-"""Finite 3D contact with native symbol LINEs and POINTs in a verified survey.
+"""Finite 3D contact with native symbol LINEs, POINTs and CIRCLE perimeters.
 
 The caller binds the survey to its drawing/snapshot and scopes the resulting
 observations. Geometry is expressed in the source drawing units. A positive
@@ -49,6 +49,31 @@ def insert_transform(instance, definition):
                 normal=normal, base=vector(definition.get("base")))
 
 
+def circle_geometry(member, transforms):
+    """Map a verified XY circle to WCS only when the chain preserves its shape."""
+    normal = vector(member.get("n"))
+    if normal != [0, 0, 1]:
+        raise ValueError("unsupported_circle_plane")
+    center = vector(member.get("p"))
+    radius = member.get("radius")
+    if isinstance(radius, bool) or not isinstance(radius, (int, float)) or not math.isfinite(radius) or radius <= 0:
+        raise ValueError("invalid_circle_radius")
+    scales = [t["scale"] for t in transforms]
+    if any(abs(sx) != abs(sy) for sx, sy, sz in scales):
+        raise ValueError("nonuniform_circle_scale")
+    wcs_radius = radius * math.prod(abs(sx) for sx, sy, sz in scales)
+    if not math.isfinite(wcs_radius) or wcs_radius <= 0:
+        raise ValueError("invalid_wcs_circle_radius")
+    return dict(local_center=center, local_radius=radius, normal=normal,
+                wcs_center=vector(_geometry._transform(center, transforms)), wcs_radius=wcs_radius)
+
+
+def circle_distance(endpoint, circle):
+    center = circle["wcs_center"]
+    radial_gap = math.dist(endpoint[:2], center[:2]) - circle["wcs_radius"]
+    return math.hypot(radial_gap, endpoint[2] - center[2])
+
+
 def symbol_geometry(device, definitions, limitations):
     primitives = []
     root_path = [device["h"]]
@@ -56,10 +81,11 @@ def symbol_geometry(device, definitions, limitations):
     def issue(path, reason):
         limitations.append({"path": path, "reason": reason})
 
-    def visit(instance, path, chain, ancestors):
+    def visit(instance, path, chain, ancestors, visibility_known):
         if instance.get("hidden"):
             issue(path, "hidden_instance")
             return
+        visibility_known = visibility_known and instance.get("hidden") is False
         name = instance.get("name")
         definition = definitions.get(name)
         if not definition or not definition.get("h") or instance.get("btr") != definition["h"]:
@@ -94,11 +120,18 @@ def symbol_geometry(device, definitions, limitations):
                 continue
             kind = member.get("t")
             if kind == "INSERT":
-                visit(member, member_path, steps, ancestors | {definition["h"]})
+                visit(member, member_path, steps, ancestors | {definition["h"]}, visibility_known)
                 continue
-            if kind not in ("LINE", "POINT"):
+            if kind not in ("LINE", "POINT", "CIRCLE"):
                 continue
             try:
+                if kind == "CIRCLE":
+                    if not visibility_known or member.get("hidden") is not False:
+                        raise ValueError("circle_visibility_unverified")
+                    circle = circle_geometry(member, steps)
+                    primitives.append((kind, dict(circle, member_path=member_path, definition=definition["h"],
+                                                  transforms=steps, visibility="reported")))
+                    continue
                 if "n" in member and vector(member["n"]) != [0, 0, 1]:
                     raise ValueError("unsupported_member_normal")
                 local = [vector(member["p"])] if kind == "POINT" else [vector(p) for p in member["v"]]
@@ -116,7 +149,7 @@ def symbol_geometry(device, definitions, limitations):
     if device.get("parent_path"):
         issue(root_path, "missing_ancestor_transform")
     else:
-        visit(device, root_path, [], set())
+        visit(device, root_path, [], set(), True)
     return primitives
 
 
@@ -165,12 +198,15 @@ def endpoint_contacts(routes, devices, definitions):
         for endpoint, row in zip(endpoints, ends):
             for device_handle, members in by_device.items():
                 for kind, witness in members:
-                    distance, parameter = residual(endpoint, witness["wcs"])
+                    if kind == "CIRCLE":
+                        distance, parameter = circle_distance(endpoint, witness), None
+                    else:
+                        distance, parameter = residual(endpoint, witness["wcs"])
                     if distance <= CONTACT_EPSILON:
                         hits = row["devices"].setdefault(device_handle, {"line_members": [], "point_members": []})
-                        key = "line_members" if kind == "LINE" else "point_members"
-                        hits[key].append(dict(witness, endpoint=endpoint, residual=distance, parameter=parameter))
+                        key = {"LINE": "line_members", "POINT": "point_members", "CIRCLE": "circle_members"}[kind]
+                        hits.setdefault(key, []).append(dict(witness, endpoint=endpoint, residual=distance, parameter=parameter))
             if row["devices"]:
                 row["status"] = "observed" if len(row["devices"]) == 1 else "competing"
     return {"edges": result, "limitations": limitations, "tolerance_drawing_units": CONTACT_EPSILON,
-            "scope": "observed_native_LINE_or_POINT_geometry", "physical_ports": None}
+            "scope": "observed_native_LINE_POINT_or_CIRCLE_geometry", "physical_ports": None}
