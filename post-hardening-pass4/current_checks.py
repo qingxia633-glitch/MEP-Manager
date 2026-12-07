@@ -8,6 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 from synthetic_contract import previous,plan,item,assumption,parameter_plan
 from synthetic_authority import synthetic_authority
+from adapted_cases import AdaptedCases
+from adapter_mapping import reviewed_entries, verify_mapping
+from case_report import run_report
 
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'outputs/post-hardening-pass4-20261009'
@@ -16,7 +19,7 @@ def project_plan(kind='conduit'):
     return json.loads((OUT/('golden-'+kind+'-profile1.json')).read_text(encoding='utf-8'))['fixture']
 def current_loader(folder,filename='resolver.py'):
     return load(folder,'plan_v03.py' if folder=='quantity-eligibility' and filename=='plan_v02.py' else filename)
-class Current(unittest.TestCase):pass
+class Current(AdaptedCases, unittest.TestCase):pass
 
 
 ISSUE_CASES = {
@@ -88,8 +91,17 @@ def prepare_duplicate_case(stack, case, label, module, name):
         authorize(p, [prior])
 
 
+adapted_originals = {}
+
+
 def attach(label,cls,module,replacements):
     for name in unittest.defaultTestLoader.getTestCaseNames(cls):
+        if 'test_' + label + '_' + name in vars(AdaptedCases):
+            key = 'test_' + label + '_' + name
+            if key in adapted_originals:
+                raise ValueError('Duplicate historical mapping: ' + key)
+            adapted_originals[key] = (cls, name)
+            continue  # Current synthetic inputs for this exact historical case.
         def test(self,name=name,cls=cls,module=module,replacements=replacements):
             with ExitStack() as stack:
                 for key,value in replacements.items():
@@ -101,7 +113,9 @@ def attach(label,cls,module,replacements):
                 if ((label in ('Builder', 'SourceBackedBuilder') and name == 'test_duplicate') or
                         (label == 'SourceBackedSafety' and name == 'test_metadata_and_native_frozen_tamper')):
                     prepare_duplicate_case(stack, self, label, module, name)
-                case=cls(name);case.setUp()
+                case=cls(name)
+                case.subTest = self.subTest
+                case.setUp()
                 try:getattr(case,name)()
                 finally:case.tearDown()
         setattr(Current,'test_'+label+'_'+name,test)
@@ -121,8 +135,7 @@ for cls in (migration.SourceBackedSafety,migration.SourceBackedBuilder,migration
     cls.setUpClass()
     attach(cls.__name__,cls,migration,dict(plan=project_plan))
 
-if __name__=='__main__':
-    sys.path.insert(0,str(ROOT/'post-hardening-pass3'));from legacy_audit import Observed
-    result=unittest.TextTestRunner(verbosity=2,resultclass=Observed).run(unittest.defaultTestLoader.loadTestsFromTestCase(Current))
-    with (OUT/sys.argv[1]).open('x',encoding='utf-8') as f:json.dump(dict(testsRun=result.testsRun,failures=len(result.failures),errors=len(result.errors),cases=result.cases),f,ensure_ascii=False,indent=2)
-    sys.exit(0 if result.wasSuccessful() else 1)
+suite = verify_mapping(adapted_originals, AdaptedCases, reviewed_entries(), Current)
+
+if __name__ == '__main__':
+    sys.exit(run_report(suite, OUT / sys.argv[1]))
