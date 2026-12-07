@@ -1,0 +1,205 @@
+{
+  "test_Pass2_test_H4_changed_spec_provenance_same_value": {
+    "original": "post-hardening-pass2/tests/test_pass2.py::Pass2.test_H4_changed_spec_provenance_same_value",
+    "reviewed_ast_sha256": "67ede0bcfe4105e00a4c3cd87707492f28554540067fb7cb4f20c46cf6a60d75",
+    "reason": "error · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "两份独立合法计划共享同一来源摘要和索引；仅切换目标评审指针。核对完整冻结证据差分、精确计算、匹配对照、单边格式拒绝及非签发重放。",
+    "historical_assertions_and_variants": "Same specification and numeric result; changing its review breaks full replay."
+  },
+  "test_Pass2_test_H4_semantic_binding_review_must_be_frozen": {
+    "original": "post-hardening-pass2/tests/test_pass2.py::Pass2.test_H4_semantic_binding_review_must_be_frozen",
+    "reviewed_ast_sha256": "6a6fb4a627db13766d9861fd921b68a885c39755a0b2c1580b4547095fc0c801",
+    "reason": "error · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "两份独立合法计划共享同一来源摘要和索引；仅切换目标评审指针。核对完整冻结证据差分、精确计算、匹配对照、单边格式拒绝及非签发重放。",
+    "historical_assertions_and_variants": "Same semantic binding and numeric result; changing its accepted review breaks full replay."
+  },
+  "test_Pass3_test_assumption_positive_change_replay_mismatch": {
+    "original": "post-hardening-pass3/tests/test_admission.py::Admission.test_assumption_positive_change_replay_mismatch",
+    "reviewed_ast_sha256": "d289e540a6bdcd5a764bcbd6b86bc347b09f4ec72c0af9b42732acf2177d0750",
+    "reason": "error · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "两份独立合法计划共享同一来源摘要和索引；仅切换目标评审指针。核对完整冻结证据差分、精确计算、匹配对照、单边格式拒绝及非签发重放。",
+    "historical_assertions_and_variants": "Same assumption value; changing its review breaks full replay."
+  },
+  "test_Pass2_test_H4_native_complete_positive": {
+    "original": "post-hardening-pass2/tests/test_pass2.py::Pass2.test_H4_native_complete_positive",
+    "reviewed_ast_sha256": "98d677a8b3b3736ebccb9042b9c0f5055767a67539685308f49bc312333304f5",
+    "reason": "error · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "为合成原生计划配置专用回执，先验 built 再以当次量重放。",
+    "historical_assertions_and_variants": "Native quantity replays fully."
+  },
+  "test_Pass3_test_complete_native_positive": {
+    "original": "post-hardening-pass3/tests/test_admission.py::Admission.test_complete_native_positive",
+    "reviewed_ast_sha256": "b8e73347e0de208c9e5eb21805a987b8b2645bdca9ef98cc02cbd0cea5eaaa37",
+    "reason": "failure · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "先验明确合成计划的返回状态，检查精确 10.5 并实际完成原生重放。",
+    "historical_assertions_and_variants": "Admitted plan builds exactly 10.5 and fully replays."
+  },
+  "test_Pass3_test_decimal_conversion_independent_of_caller_context": {
+    "original": "post-hardening-pass3/tests/test_admission.py::Admission.test_decimal_conversion_independent_of_caller_context",
+    "reviewed_ast_sha256": "8a086878856c835bdd008cc4ae38ff15af5172bc19d1d53715cfb3e484549d29",
+    "reason": "failure · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "在正常精度构建量后，在 Decimal 精度 1 下合法执行同一计划，比较完整结果。",
+    "historical_assertions_and_variants": "Precision 1 caller still builds successfully."
+  },
+  "test_Pass3_test_positive_height_assumption": {
+    "original": "post-hardening-pass3/tests/test_admission.py::Admission.test_positive_height_assumption",
+    "reviewed_ast_sha256": "f933723e33156e0d12231e465acd5cddac0dde4112e932c50dbaf05a18b345d8",
+    "reason": "failure · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "以已批准合成假设及同范围 slab 条件构造合法高度输入。",
+    "historical_assertions_and_variants": "Approved scoped height assumption builds."
+  },
+  "test_Pass3_test_positive_exact_mm_conversion": {
+    "original": "post-hardening-pass3/tests/test_admission.py::Admission.test_positive_exact_mm_conversion",
+    "reviewed_ast_sha256": "edd44d610c868c8b338c3ac9857c2a767525830cdab864b6a82fda68fb7cb983",
+    "reason": "failure · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "绑定原始 10000 mm、0.001 及执行审计副本，确认以 m 计算的精确值。",
+    "historical_assertions_and_variants": "Exact millimeter conversion builds."
+  },
+  "test_Pass3_test_positive_mm_execution_to_m": {
+    "original": "post-hardening-pass3/tests/test_admission.py::Admission.test_positive_mm_execution_to_m",
+    "reviewed_ast_sha256": "fb3f9c46465b03f1566d67de7cb566808a646ae02af8635544e05ae5d75cd7e9",
+    "reason": "failure · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "复用毫米执行分量工厂，核验归一化后的 10.500000000 m。",
+    "historical_assertions_and_variants": "Millimeter execution yields 10.500000000 m."
+  },
+  "test_Pass2_test_H4_eligibility_export_retains_semantic_review": {
+    "original": "post-hardening-pass2/tests/test_pass2.py::Pass2.test_H4_eligibility_export_retains_semantic_review",
+    "reviewed_ast_sha256": "a39c2e1f00d3f344bca62946a578871d114a07abd28bb6ba31cd57fe648292df",
+    "reason": "error · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "从实际 Eligibility 决策导出 v0.3 计划，登记导出摘要并比较量内和决策中的语义门。",
+    "historical_assertions_and_variants": "Exporter and quantity both retain the Eligibility decision semantic gate."
+  },
+  "test_test_generalization_boundaries_test_no_correction_export_is_buildable_and_immutable": {
+    "original": "safety-hardening/test_generalization_boundaries.py::GeneralizationBoundaries.test_no_correction_export_is_buildable_and_immutable",
+    "reviewed_ast_sha256": "e0e889fd2730edf0c35acb8ce8b86f5e73d977f0b91a00681d1f530596bbdd25",
+    "reason": "failure · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "用预定上游摘要导出无更正计划，检查 built、原输入不变、changed_paths 为空。",
+    "historical_assertions_and_variants": "Build succeeds; original item unchanged; no correction paths."
+  },
+  "test_test_adversarial_test_S2_legacy_not_full_match": {
+    "original": "safety-hardening/test_adversarial.py::Safety.test_S2_legacy_not_full_match",
+    "reviewed_ast_sha256": "20182adaf40d1a598b392657bbd3f78ec4991c6b3fa83e953be76390357b6f07",
+    "reason": "error · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "从实际构建量提取旧版字段，分别断言数值匹配、证据不完整和旧量状态。",
+    "historical_assertions_and_variants": "Legacy value-only record cannot fully replay."
+  },
+  "test_test_plan_consistency_test_native_contract_matching_and_legacy_value_match_are_distinct": {
+    "original": "safety-hardening/test_plan_consistency.py::PlanConsistency.test_native_contract_matching_and_legacy_value_match_are_distinct",
+    "reviewed_ast_sha256": "c7590a94205552a2287c495b38acdd3b58b43c2171dc7a81498032b25042eb3a",
+    "reason": "error · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "完整原生记录和旧字段投影分别进入真实重放比较。",
+    "historical_assertions_and_variants": "Native numeric and evidence matches; legacy numeric match with incomplete evidence."
+  },
+  "test_test_adversarial_test_S5_metadata_duplicate": {
+    "original": "safety-hardening/test_adversarial.py::Safety.test_S5_metadata_duplicate",
+    "reviewed_ast_sha256": "98497a736fcc8b56b877165a98715881a170b0c93437f705e8df902a2d1f2415",
+    "reason": "error · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "用实际首个合成量构造非空登记表，专门为审计备注变体登记后检查重复。",
+    "historical_assertions_and_variants": "Audit-note change cannot reissue an existing quantity."
+  },
+  "test_test_contract_boundaries_test_metadata_cannot_change_quantity_identity": {
+    "original": "safety-hardening/test_contract_boundaries.py::ContractBoundaries.test_metadata_cannot_change_quantity_identity",
+    "reviewed_ast_sha256": "8302ae99e7748577cdf62f37ca91612f87d6933751be6b8b06f40ae737a68e88",
+    "reason": "error · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "四个元数据变体分别登记相应摘要和首个合成结果，核验去重原因。",
+    "historical_assertions_and_variants": "Four metadata variants (audit_note, comment, timestamp, path) remain duplicates."
+  },
+  "test_test_contract_boundaries_test_native_frozen_hash_tamper": {
+    "original": "safety-hardening/test_contract_boundaries.py::ContractBoundaries.test_native_frozen_hash_tamper",
+    "reviewed_ast_sha256": "67a94f503539f9f2034dc078e605795404d9821717b99bbb5f07ca37b21dc9e3",
+    "reason": "error · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "篡改内存中冻结量副本的 device，确认数值相同而证据与封印不匹配。",
+    "historical_assertions_and_variants": "Tampering with frozen native evidence prevents full replay."
+  },
+  "test_test_adversarial_test_S2_replay_contract": {
+    "original": "safety-hardening/test_adversarial.py::Safety.test_S2_replay_contract",
+    "reviewed_ast_sha256": "858ef56ab901246408da0392939f59cd371d9f3b0933e18b002f4a2f913731b4",
+    "reason": "error · blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "签发合成基准后依次核验六个原变化；缺字段额外断言具体 schema 错误位置。",
+    "historical_assertions_and_variants": "Six S2 variants (owner, device, evidence, assumption, composition, correction) cannot fully replay."
+  },
+  "test_Pass2_test_H3_valid_explicit_planar_rule": {
+    "original": "post-hardening-pass2/tests/test_pass2.py::Pass2.test_H3_valid_explicit_planar_rule",
+    "reviewed_ast_sha256": "a94ac7dbae1326db85efe75d2c12a6c731b5a0b2055f77310a5583b3940c5022",
+    "reason": "failure · contract_violation · /height_evidence/measurement_rule: invalid provenance record",
+    "adaptation": "改用有独立来源的合成二维规则和单一平面分量，按实际计划和空初始表登记。",
+    "historical_assertions_and_variants": "Explicit valid planar exemption builds."
+  },
+  "test_Pass2_test_H4_exemption_rule_change_not_full_replay": {
+    "original": "post-hardening-pass2/tests/test_pass2.py::Pass2.test_H4_exemption_rule_change_not_full_replay",
+    "reviewed_ast_sha256": "45bb0db924c83947633778cd92d421a20392cbd82b1c0594afbf1eb149174b00",
+    "reason": "error · contract_violation · /height_evidence/measurement_rule: invalid provenance record",
+    "adaptation": "两份独立合法计划共享同一来源摘要和索引；仅切换目标评审指针。核对完整冻结证据差分、精确计算、匹配对照、单边格式拒绝及非签发重放。",
+    "historical_assertions_and_variants": "Same numeric value; changing the exemption review prevents full replay."
+  },
+  "test_Pass3_test_positive_separate_cad_scale_and_foreign_scale_rejected": {
+    "original": "post-hardening-pass3/tests/test_admission.py::Admission.test_positive_separate_cad_scale_and_foreign_scale_rejected",
+    "reviewed_ast_sha256": "4049e0d513f585d6d941af69026d8d741f8ca609e0cc2bee508df4ba0a44231b",
+    "reason": "failure · contract_violation · /geometry_basis/conversion/reviewed_scale_contract: invalid provenance record",
+    "adaptation": "结构化 CAD 比例审批复制到三个契约位置；分别测试单处及全部副本外来 parent_path。",
+    "historical_assertions_and_variants": "Approved CAD scale builds; foreign scale binding rejected, including aligned audit copies."
+  },
+  "test_test_plan_consistency_test_changed_correction_same_id_is_not_full_replay": {
+    "original": "safety-hardening/test_plan_consistency.py::PlanConsistency.test_changed_correction_same_id_is_not_full_replay",
+    "reviewed_ast_sha256": "b4eb910b500fc0990170048e72e1dfd650d4d2864c499dd22ee77e8f5c12befb",
+    "reason": "error · contract_violation · /corrections_applied/evidence: structured provenance required",
+    "adaptation": "同一更正根 A/B 绑定各自评审，保留 ID、目标和值并依次重封子/父记录。",
+    "historical_assertions_and_variants": "For the same correction ID and value, different correction review breaks full replay."
+  },
+  "test_test_s2_migration_test_complete_native_contract_matches": {
+    "original": "safety-hardening/test_s2_migration.py::NativeReplayContract.test_complete_native_contract_matches",
+    "reviewed_ast_sha256": "9f00eb4e59973130887c182b4a5603fc5c70271eb492c6c524f683d5b804783e",
+    "reason": "failure · contract_violation · /assumptions/0: source hash/status/evidence binding mismatch",
+    "adaptation": "合成假设保持原 ID、值和范围并具备完整来源，逐字段验量与原生重放结果。",
+    "historical_assertions_and_variants": "Five frozen fields, owned adjustment owner and native numeric/evidence replay present."
+  },
+  "test_test_s2_migration_test_same_numbers_changed_owner_not_full_match": {
+    "original": "safety-hardening/test_s2_migration.py::NativeReplayContract.test_same_numbers_changed_owner_not_full_match",
+    "reviewed_ast_sha256": "ca99592f011818ede3096fbfc2c9fe3974a485945e566a52e9c8a3637ef39de7",
+    "reason": "failure · contract_violation · /assumptions/0: source hash/status/evidence binding mismatch",
+    "adaptation": "完成同一合成假设的正向构建后，仅改 owner 的 edge_handle，精确核验越域。",
+    "historical_assertions_and_variants": "Foreign owner cannot fully replay."
+  },
+  "test_test_s2_migration_test_same_value_changed_assumptions_not_full_match": {
+    "original": "safety-hardening/test_s2_migration.py::NativeReplayContract.test_same_value_changed_assumptions_not_full_match",
+    "reviewed_ast_sha256": "f3a11d127ce5507504f15435e861f327d46407ad358f3a2360e0b7a7bb639cb2",
+    "reason": "failure · contract_violation · /assumptions/0: source hash/status/evidence binding mismatch",
+    "adaptation": "合法构建后仅改假设值并重封，保留数字与证据两个独立断言。",
+    "historical_assertions_and_variants": "Changed assumption value with same numeric result breaks full replay."
+  },
+  "test_test_s2_migration_test_same_value_changed_provenance_not_full_match": {
+    "original": "safety-hardening/test_s2_migration.py::NativeReplayContract.test_same_value_changed_provenance_not_full_match",
+    "reviewed_ast_sha256": "58c26d70d65ebb4da0a7652ae91d2ba09e65634fca4f63dfc7b16d1c13d8db42",
+    "reason": "failure · contract_violation · /assumptions/0: source hash/status/evidence binding mismatch",
+    "adaptation": "保留单份索引篡改拒绝；另用合法的高度评审 B 同步两索引与消费引用，完整重放。",
+    "historical_assertions_and_variants": "Changed source evidence with same numeric result breaks full replay."
+  },
+  "test_Builder_test_determinism_no_mutation": {
+    "original": "design-net-quantity/tests/test_builder.py::BuilderTests.test_determinism_no_mutation",
+    "reviewed_ast_sha256": "75fdfb12a58ccc78db8a6cd5a935a59198bb0f559bd2a3c2f858e242aca43b58",
+    "reason": "passed · blocked · Independent plan and registry authorization unavailable → blocked · Independent plan and registry authorization unavailable",
+    "adaptation": "同一输入先后两次验证 built，保留完整结果相等及输入深比较。",
+    "historical_assertions_and_variants": "Two identical builds yield identical full results; input remains unchanged."
+  },
+  "test_Pass3_test_assumption_conditions_unsatisfied": {
+    "original": "post-hardening-pass3/tests/test_admission.py::Admission.test_assumption_conditions_unsatisfied",
+    "reviewed_ast_sha256": "eb4c6df6fe2b325f1469f9ab02171732951ff71eb5e4841cbcfec40d87976827",
+    "reason": "passed · contract_violation · /assumptions/0: invalid provenance record",
+    "adaptation": "已证实可构建的适用条件从 slab=300 改为 250，仅触发条件不满足。",
+    "historical_assertions_and_variants": "Unsatisfied slab condition rejected."
+  },
+  "test_Pass3_test_nested_exemption_rule_refs_checked": {
+    "original": "post-hardening-pass3/tests/test_admission.py::Admission.test_nested_exemption_rule_refs_checked",
+    "reviewed_ast_sha256": "540764ca389d99553edff353aded472975285e83d0b4aba73849aff7ef1f6276",
+    "reason": "passed · contract_violation · /height_evidence/measurement_rule: structured provenance required",
+    "adaptation": "已证实可构建的有来源二维豁免规则单独增加缺失依赖。",
+    "historical_assertions_and_variants": "Nested exemption referencing absent assumption rejected."
+  },
+  "test_Pass3_test_source_evidence_metadata_assumption_missing": {
+    "original": "post-hardening-pass3/tests/test_admission.py::Admission.test_source_evidence_metadata_assumption_missing",
+    "reviewed_ast_sha256": "33a236f7db947b1c97482af4761b44246bea093bf9854da982d645f130195f48",
+    "reason": "passed · contract_violation · Provenance/source index mismatch → contract_violation · Provenance/source index mismatch",
+    "adaptation": "从每份索引分别构造相同未决依赖并同步镜像，先证明基准可计算，再检查缺失依赖。",
+    "historical_assertions_and_variants": "Both source metadata indexes tested for missing assumption dependency."
+  }
+}
