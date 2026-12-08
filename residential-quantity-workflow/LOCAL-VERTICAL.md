@@ -1,0 +1,29 @@
+# Residential local vertical route evidence V0.1
+
+The existing residential CLI accepts an optional, per-dwelling evidence selection in the floor parameter profile. Omit the selection to retain the ordinary workflow. The extension writes `budget.local_vertical` after native route discovery and the existing budget calculation.
+
+## Input
+
+1. In `floors[floor].local_vertical_sources[dwelling]`, list sheets with the existing file pin format `{path, sha256}`. Each sheet declares `version: 1`, the exact building, floor, dwelling and locator in `instance`, and the selected spatial source in `registration_sha256`.
+2. Each sheet record names the native `route` and `device`, switch `end`, common vertical `datum`, source pointers to both identities, and its scenario choices. Identity includes project, drawing, snapshot, native space, owner, full instance path and handle. The inventory must identify one switch at the selected end of a switch-drop route.
+3. The sheet references a separate project fact register by `fact_register: {sha256, key}`. Register this file and its underlying source documents in the existing profile’s `evidence_files`. The register’s `records[key]` binds `subject: {instance, route, device, end, datum}`, the registration digest, and a dictionary of named `facts`. A field reference contains the source SHA-256, a list of dictionary keys or array indices in `path`, and the exact JSON value in `expected`. The workflow re-reads the referenced fields. Project staff prepare the semantic register from applicable drawings. File hashes establish integrity; they grant no engineering approval.
+4. Each fact declares its engineering `role`, panel or installation-side `scope`, `basis` (design, observation, derived, assumption or unresolved), `approval: research_only`, and evidence references. Numeric inputs use a string or integer, unit `mm` or `m`, and a common datum for absolute elevations. A thickness annotation can supply a literal prefix and suffix. A base elevation requires an explicit local offset, including zero. An already local elevation accepts no additional offset.
+5. Each scenario selects one fact per slot with `{id, purpose, inputs}`. Purpose is `candidate` or `sensitivity`. A span marked `sensitivity_only` can only enter a sensitivity row. Competing support sides receive distinct spans. Total panel thickness and precast depth require separate roles and source fields. An installation side binds the finish, mounting height and entry. For a switch near a wet boundary, capture each plausible finish separately and retain its assumption. Missing side evidence gives an unresolved result.
+6. A partial or ambiguous installation reference remains explicit. An actual pipe axis or entry elevation requires a typed source object with `kind`, exact `subject` and `scope`, `datum`, `unit` and `value`. An observed port offset additionally names its mounting reference. A precast embedment detail must affirm `embedded: true` for that subject and panel. Midplane and panel-bottom proxies always carry assumption status. A turn records segment, native parameter, direction, count, position basis, span and side. A located turn needs its own typed observation; an endpoint proxy is conditional. An endpoint’s graphical contact provides no physical inlet elevation.
+7. Optional `measurement_references` provide addressable project contract clauses for inspection. They cannot generate a material item.
+
+## Geometry and failure behavior
+
+The selected panel defines slab top and bottom. For a midplane study, axis elevation equals top minus half the total thickness. For a bottom proxy, entry elevation equals local finished-floor elevation plus design panel-bottom height. The vertical distance is the absolute difference of the two elevations. A single downward transition at a covered native endpoint permits an unissued horizontal-plus-drop trial. A reversed height order, wrong direction, missing source or uncovered transition cannot provide a complete path. Invalid bindings reject the input. Missing observations preserve independently supported geometry.
+
+For a composite assembly, the program also reports the precast interface and the derived topping thickness. An axis at or below the interface requires affirmative embedment evidence to admit a construction-compatible trial. Geometric trial results with insufficient assembly evidence retain their issues. Actual site routing and authorization require separate evidence.
+
+## Output and contract accounting
+
+The parent record retains the native identities, sources, observations and selected mappings. In each mutually exclusive row, `horizontal_m`, `distance_m`, `geometric_trial_path_m`, and `conditional_path_m` distinguish horizontal length, elevation difference, one-turn geometric trial, and a trial with compatible construction evidence. The output retains the native transition XY, axis and inlet basis, levels and unresolved reasons. `actual_path_m`, `formal_path_m`, material and procurement quantities stay null in this research workflow. No summation across scenarios is defined.
+
+For the BX contract evidence, QD.004 includes the specified slab/wall vertical depth in the conduit price. QD.007 governs individual wire length and applicable panel reserve. QD.008 includes the box-to-luminaire connection. The profile records these clauses independently of geometric distance. Existing material rules and the production issue entry continue to control material quantities.
+
+## Verification
+
+Run `python -B -m unittest discover -s residential-quantity-workflow/tests -p test_local_vertical.py -v` from the repository root. The synthetic cases exercise independent elevations, scoped source bindings, conflicting support sides, missing evidence, direct inlets, proxies and precast embedment. The real project’s private acceptance inputs use the same CLI as any other dwelling.

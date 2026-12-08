@@ -10,6 +10,7 @@ from time import perf_counter
 from budget import calculate_budget, load_evidence
 from dwelling_inventory import build_inventory
 from spatial import evaluate
+from local_vertical import analyze as analyze_local_vertical
 
 
 def digest(data):
@@ -113,6 +114,12 @@ def run(manifest_path, dwelling, floor):
             if field_at(record,partition["source_field"])!=partition["observed_text"]:
                 raise ValueError("changed partition evidence")
     params = dict(profile["floors"][str(floor)])
+    vertical_by_dwelling = params.pop("local_vertical_sources", {})
+    if not isinstance(vertical_by_dwelling, dict):
+        raise ValueError("vertical sources must be keyed by dwelling")
+    vertical_sources = vertical_by_dwelling.get(dwelling, [])
+    if not isinstance(vertical_sources, list):
+        raise ValueError("vertical sources must be a list of pinned sheets")
     params["system"] = profile["systems"][target["system"]]
     params["gap_trials"]=reviewed_gap_trials(base,manifest.get("conditional_gap_sources",[]),identity)
     params["confirmed_planar"] = profile.get("confirmed_planar",[])
@@ -137,6 +144,10 @@ def run(manifest_path, dwelling, floor):
     budget=calculate_budget(inventory,params,spatial,library,confirmation_base=base,
                             confirmation_pins=profile["evidence_files"] + profile.get("confirmation_sources", []),
                             instance_scope=instance_scope)
+    if vertical_sources:
+        budget["local_vertical"] = analyze_local_vertical(
+            base, vertical_sources, profile["evidence_files"], instance_scope, pins.get("spatial"),
+            inventory, spatial, budget)
     usage={rule["id"]:{"source_status":rule.get("证据状态"),"confirmation":rule.get("用户确认状态"),
                        "routes":[]} for rule in library["rules"]}
     for row in budget["routes"]:
