@@ -76,3 +76,5 @@ In the pinned JSON document, a member of `rows` must match the discovered `proje
 ```
 
 An optional `record_id` can locate the observation. The reader checks other rows in that instance scope for competition. Output `planar_confirmation` retains the source pin, row pointer when available, and the decision or reason. A matching file digest verifies content integrity. Formal issuance and procurement stay outside this entry.
+
+Use the [native route spatial interval entry](SPATIAL-INTERVALS.md) to compare complete survey routes across reviewed region candidates.
