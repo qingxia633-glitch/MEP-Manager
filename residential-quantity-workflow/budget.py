@@ -354,6 +354,12 @@ def vertical_steps(category, slab, mounted, area, params):
             "basis":"nominal ordinary finish; slab centre; device bottom proxy; single vertical per device"}
 
 
+def panel_wire_reserve(width, height, count, allowed):
+    """Exact unissued half-perimeter trial, in metres per wire and single-wire metres."""
+    reserve = width + height if allowed and width is not None and height is not None else None
+    return reserve, reserve * count if count and reserve is not None else None
+
+
 def box_terms(objects, purpose, params, preferred_count):
     panel = next(obj for obj in objects if obj and obj["kind"] == "panel")
     mount = actual_mount(panel, params.get("panel_mounts", {}))
@@ -363,12 +369,12 @@ def box_terms(objects, purpose, params, preferred_count):
     if any(value is not None and value <= 0 for value in [width, height]):
         raise ValueError("invalid panel dimensions")
     allowed = params.get("contract", {}).get("panel_half_perimeter") is True
-    reserve = width + height if allowed and width is not None and height is not None else None
+    reserve, wire_length = panel_wire_reserve(width, height, preferred_count, allowed)
     entry = "top" if purpose == "lighting" else "bottom"
     return {"entry_candidate": entry if enabled(params, "panel_"+entry+"_entry") else None,
             "wire_reserve_formula": "N*(width_m+height_m)" if allowed else None,
             "reserve_per_wire_m": reserve, "width_m": width, "height_m": height, "bottom_m": bottom,
-            "wire_reserve_m": reserve * preferred_count if preferred_count and reserve is not None else None,
+            "wire_reserve_m": wire_length,
             "mount_evidence": mount, "actual_port": None}
 
 
