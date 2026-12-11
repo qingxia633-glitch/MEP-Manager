@@ -68,7 +68,7 @@ def reviewed_gap_trials(base, refs, identity):
     return result
 
 
-def run(manifest_path, dwelling, floor):
+def run(manifest_path, dwelling, floor, route=None):
     start = perf_counter()
     base = manifest_path.resolve().parent
     raw = manifest_path.read_bytes()
@@ -161,8 +161,13 @@ def run(manifest_path, dwelling, floor):
     for row in budget["routes"]:
         for rule_id in row["rules"]:
             usage[rule_id]["routes"].append(row["handle"])
+    extra = {}
+    if route is not None:
+        from electrical_topology import query
+        scope = dict(instance_scope, drawing=identity, revision=drawing["revision"], manifest=digest(raw))
+        extra["route_topology"] = query(base, manifest, scope, survey, inventory, budget, route)
     finished=perf_counter()
-    return {"version":1,"kind":"unissued_residential_budget","identity":identity,
+    return {**extra,"version":1,"kind":"unissued_residential_budget","identity":identity,
             "building":drawing["building"],"floor":floor,"dwelling":dwelling,"locator":locator,
             "inputs":{"manifest":digest(raw),"sources":{k:v["sha256"] for k,v in pins.items()},
                       "rule_version":library["version"]},"inventory":inventory,"spatial":spatial,
@@ -195,10 +200,11 @@ if __name__=="__main__":
     parser.add_argument("--manifest",type=Path,required=True)
     parser.add_argument("--dwelling",required=True)
     parser.add_argument("--floor",required=True)
+    parser.add_argument("--route", help="query one native route in the selected drawing instance")
     parser.add_argument("--output",type=Path,required=True)
     args=parser.parse_args()
     try:
-        write_new(args.output,run(args.manifest,args.dwelling,args.floor))
+        write_new(args.output,run(args.manifest,args.dwelling,args.floor,args.route))
     except (KeyError,ValueError,TypeError,OSError) as exc:
         parser.exit(2,f"workflow rejected: {exc}\n")
     print(args.output)

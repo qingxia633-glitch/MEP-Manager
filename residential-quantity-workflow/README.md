@@ -80,3 +80,31 @@ An optional `record_id` can locate the observation. The reader checks other rows
 Use the [native route spatial interval entry](SPATIAL-INTERVALS.md) to compare complete survey routes across reviewed region candidates.
 
 Optional [local switch-drop evidence](LOCAL-VERTICAL.md) adds mutually exclusive vertical geometry studies to the unissued budget.
+
+## 单条原生母线的电气关系查询 V0.1
+
+`run.py --manifest PROJECT.json --dwelling DWELLING --floor FLOOR --route HANDLE --output NEW.json` 在原住宅结果上附加 `route_topology`。省略 `--route` 时沿用原接口。句柄在已核验的图纸、快照、空间、owner、完整实例路径和调查范围内解析。当前入口继承原生库存的顶层 ModelSpace 范围。输出保留完整原线和原生设备身份。
+
+端点的 LINE、CIRCLE、POINT 见证，最近原生点、共端、交叉、重合、断口及同设备的其他落点均为图形观测。普通灯与开关在两端时可形成有方向的设计候选。已核验的实际关系各自引用来源文件、文档类型、摘要和 JSON 行指针。内部触点结果按设备、无向端子对及开关状态分别保存。一个端点有多个端子解释时保留冲突。本版查询一条原线，尚未分解线束中每根导线的端子。
+
+### 独立来源和状态
+
+安装管理者通过住宅模块旁的 `reviewed-electrical-records/<scope_digest>.json` 登记完整、独立核验的来源文件。作用域取查询输出的 `scope`，包括项目、平面图及快照、来源空间、图版、建筑、楼层、户位定位和输入清单的字节摘要。文件名使用仓库既有规范 JSON 摘要算法。登记格式为 `{"version":1,"scope":{...},"documents":[{"path":"...","sha256":"..."}]}`。每份来源有完全一致的 `scope`、唯一 `document_id`、`type` 和完整 `rows`。部署者负责核对实际端子表、接线或调试记录以及归档完整性。运行账户的程序、依赖、受控目录及父目录权限沿用部署前验收条件。
+
+|来源 type|每行的对象及依据|
+|---|---|
+|terminal_schedule|device 完整实例、terminal、function|
+|termination|route 完整身份、start/end、device、terminal。须匹配该端的设备及其端子表|
+|continuity_record|device、两个不同的已登记 terminals、position、conducting/isolated 的 result|
+|control_record|route、controller、load、operation、操作前后 before/response 的 energized/deenergized 状态变化|
+|panel_index|panel、唯一的 configuration 身份及跨图 index。configuration 包含系统行身份中除行 handle 之外的全部字段|
+|circuit_register|route、panel、完整 system_row、outgoing_terminal|
+|material_schedule|route、panel、system_row、field、value、完整区间 [0,1]。按字段检查局部竞争证据，根数保持局部优先|
+
+登记缺失时保留图形、设计候选与缺证原因。已登记来源字节不符时入口拒绝并返回 2。材料字段单列设计比较、来源和对象适用状态。查询不写入生产审批或计量台账。
+
+项目可选的 `electrical_design_context` 包含 `sheet` 和 `symbols` 两个文件引用及 `note_handles`。它读取同快照的原生图例、系统行和说明，仅供应设计解释。有完整明确回路范围、根数区间和管种规格的文字可列为管材候选。可见符号比较保留成员原始顺序、图块基点及几何字段。该上下文没有现场接线证据的准入能力。
+
+对已有可计算的竖向条件路径，查询使用完整精度乘以无冲突的直接根数，并保留两根或多根导线同行的条件。互斥场景单列。合同范围继承原始条款引用，实际路径、材料签发与采购资格独立。
+
+材料表记录支持原生归一化区间。只有覆盖整段的记录才可能使整段字段取得 verified 状态；局部取值不一致时保留两份源记录和区间。导线型号与管种的竞争分别阻断依赖它们的截面、根数或管径。未决和冲突字段的结果值为空，原文保留在证据中。
