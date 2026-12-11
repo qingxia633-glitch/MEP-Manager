@@ -11,6 +11,7 @@ from budget import calculate_budget, load_evidence
 from dwelling_inventory import build_inventory
 from spatial import evaluate
 from local_vertical import analyze as analyze_local_vertical
+from panel_system_row import analyze as analyze_panel_row
 
 
 def digest(data):
@@ -114,6 +115,9 @@ def run(manifest_path, dwelling, floor):
             if field_at(record,partition["source_field"])!=partition["observed_text"]:
                 raise ValueError("changed partition evidence")
     params = dict(profile["floors"][str(floor)])
+    panel_profiles = params.pop("panel_row_sources", {})
+    if not isinstance(panel_profiles, dict):
+        raise ValueError("panel sources must be keyed by dwelling")
     vertical_by_dwelling = params.pop("local_vertical_sources", {})
     if not isinstance(vertical_by_dwelling, dict):
         raise ValueError("vertical sources must be keyed by dwelling")
@@ -148,6 +152,10 @@ def run(manifest_path, dwelling, floor):
         budget["local_vertical"] = analyze_local_vertical(
             base, vertical_sources, profile["evidence_files"], instance_scope, pins.get("spatial"),
             inventory, spatial, budget)
+    if dwelling in panel_profiles:
+        budget["panel_system_row"] = analyze_panel_row(
+            base, panel_profiles[dwelling], profile["evidence_files"], drawing, instance_scope,
+            inventory, params["system"], library)
     usage={rule["id"]:{"source_status":rule.get("证据状态"),"confirmation":rule.get("用户确认状态"),
                        "routes":[]} for rule in library["rules"]}
     for row in budget["routes"]:
