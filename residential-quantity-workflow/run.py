@@ -2,11 +2,10 @@
 import argparse
 import hashlib
 import json
-import os
-import tempfile
 from pathlib import Path
 from time import perf_counter
 
+from workflow_io import frame_binding, write_new, write_bytes_new
 from budget import calculate_budget, load_evidence
 from dwelling_inventory import build_inventory
 from spatial import evaluate
@@ -16,20 +15,6 @@ from panel_system_row import analyze as analyze_panel_row
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
-
-
-def frame_binding(survey, identity, drawing):
-    frame = survey["frame"]
-    for field, tag in drawing["frame_tags"].items():
-        observed = [a["v"] for a in frame["att"] if a["owner"] == frame["h"] and a["k"] == tag]
-        if observed != [drawing[field]]:
-            raise ValueError(f"unbound drawing frame field: {field}")
-    if set(drawing["frame_tags"]) != {"drawing_id","building","revision","unit"} or drawing["unit"]!="mm":
-        raise ValueError("millimetre frame, drawing, building and revision are required")
-    for field in ("project_id","drawing_id","snapshot","parent_path","space"):
-        if survey.get(field) != identity[field]:
-            raise ValueError(f"native survey identity mismatch: {field}")
-
 
 
 def field_at(document, tokens):
@@ -68,7 +53,7 @@ def reviewed_gap_trials(base, refs, identity):
     return result
 
 
-def run(manifest_path, dwelling, floor, route=None):
+def run(manifest_path, dwelling, floor, route=None, design_budget=None):
     start = perf_counter()
     base = manifest_path.resolve().parent
     raw = manifest_path.read_bytes()
@@ -167,7 +152,7 @@ def run(manifest_path, dwelling, floor, route=None):
         scope = dict(instance_scope, drawing=identity, revision=drawing["revision"], manifest=digest(raw))
         extra["route_topology"] = query(base, manifest, scope, survey, inventory, budget, route)
     finished=perf_counter()
-    return {**extra,"version":1,"kind":"unissued_residential_budget","identity":identity,
+    result = {**extra,"version":1,"kind":"unissued_residential_budget","identity":identity,
             "building":drawing["building"],"floor":floor,"dwelling":dwelling,"locator":locator,
             "inputs":{"manifest":digest(raw),"sources":{k:v["sha256"] for k,v in pins.items()},
                       "rule_version":library["version"]},"inventory":inventory,"spatial":spatial,
@@ -175,24 +160,14 @@ def run(manifest_path, dwelling, floor, route=None):
             "seconds":{"cad_host_acquisition":None,"source_load_and_verification":loaded-start,
                        "recognition":extracted-loaded,"spatial_query":projected-extracted,
                        "internal_budget":finished-projected,"total":finished-start}}
-
-
-def write_new(path, data):
-    payload = json.dumps(data,ensure_ascii=False,indent=2,allow_nan=False).encode("utf-8")+b"\n"
-    path.parent.mkdir(parents=True,exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as stream:
-        temp=Path(stream.name)
-        try:
-            stream.write(payload)
-            stream.flush()
-        except BaseException:
-            stream.close()
-            temp.unlink(missing_ok=True)
-            raise
-    try:
-        os.link(temp,path)
-    finally:
-        temp.unlink()
+    if design_budget is not None:
+        from design_budget import build_view
+        from electrical_topology import query
+        scope = dict(instance_scope, drawing=identity, revision=drawing["revision"], manifest=digest(raw))
+        def route_query(handle):
+            return query(base, manifest, scope, survey, inventory, budget, handle)
+        return build_view(design_budget, result, route_query)
+    return result
 
 
 if __name__=="__main__":
@@ -200,11 +175,20 @@ if __name__=="__main__":
     parser.add_argument("--manifest",type=Path,required=True)
     parser.add_argument("--dwelling",required=True)
     parser.add_argument("--floor",required=True)
-    parser.add_argument("--route", help="query one native route in the selected drawing instance")
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--design-budget",type=Path,help="review scope and pinned spatial query; output .md or .json")
+    mode.add_argument("--route", help="query one native route in the selected drawing instance")
     parser.add_argument("--output",type=Path,required=True)
     args=parser.parse_args()
     try:
-        write_new(args.output,run(args.manifest,args.dwelling,args.floor,args.route))
+        result = run(args.manifest,args.dwelling,args.floor,args.route,args.design_budget)
+        if args.design_budget and args.output.suffix.lower() == ".md":
+            from design_budget_book import calculation_book
+            write_bytes_new(args.output, calculation_book(result).encode("utf-8"))
+        elif not args.design_budget or args.output.suffix.lower() == ".json":
+            write_new(args.output, result)
+        else:
+            raise ValueError("design budget output must be .json or .md")
     except (KeyError,ValueError,TypeError,OSError) as exc:
         parser.exit(2,f"workflow rejected: {exc}\n")
     print(args.output)

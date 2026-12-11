@@ -1,0 +1,412 @@
+"""Design-only quantities projected from the current residential evidence chain."""
+from collections import Counter, defaultdict
+from decimal import Decimal, localcontext
+from pathlib import Path
+import re
+
+from budget import load_evidence
+
+
+def key(identity):
+    return (identity["project_id"], identity["drawing_id"], identity["snapshot"], identity["space"],
+            tuple(identity["parent_path"]), identity["owner"], identity["handle"])
+
+
+def exact(value, multiplier=1):
+    if value is None or multiplier is None:
+        return None
+    number = Decimal(value)
+    with localcontext() as ctx:
+        ctx.prec = len(number.as_tuple().digits) + len(str(multiplier)) + 2
+        return format(number * multiplier, "f")
+
+
+def total(values):
+    nums = [Decimal(v) for v in values]
+    if not nums:
+        return None
+    with localcontext() as ctx:
+        ctx.prec = max(1, max(n.adjusted() for n in nums) - min(n.as_tuple().exponent for n in nums)
+                       + len(str(len(nums))) + 2)
+        return format(sum(nums), "f")
+
+
+def classify(layer, full_body, competing, wire, horizontal_wire):
+    if layer != "lighting":
+        return "use_unresolved"
+    if competing:
+        return "competing"
+    if full_body and wire is not None:
+        return "complete"
+    return "partial" if horizontal_wire is not None else "missing"
+
+
+def select_vertical(record):
+    """Keep all alternatives. Choose a path only for a unique candidate in this load case."""
+    if not record:
+        return [], None
+    alternatives = []
+    primary = []
+    for scenario in record["scenarios"]:
+        inputs = scenario["inputs"]
+        def fact(role):
+            return record["facts"].get(inputs.get(role), {}).get("value")
+        turn = fact("turn") or {}
+        matches = (scenario["purpose"] == "candidate" and scenario["axis_basis"] == "midplane"
+                   and scenario["entry_basis"] == "bottom_proxy" and turn.get("count") == 1
+                   and turn.get("direction") == "ceiling_to_switch"
+                   and all(str(fact(k)) not in ("None", "") and Decimal(str(fact(k))) == 0
+                           for k in ("top_offset", "finish_offset")))
+        item = dict(scenario, standard_case=matches)
+        alternatives.append(item)
+        if matches:
+            primary.append(item)
+    return alternatives, primary[0] if len(primary) == 1 else None
+
+
+def branch_clauses(context, count):
+    """A comma continuation belongs only to the same explicit ordinary-lighting clause."""
+    result = []
+    if count is None:
+        return result
+    for note in context.get("project_notes", []):
+        pattern = r"普通照明分支回路([^；;。\n]+)"
+        for clause in re.finditer(pattern, note["raw"]):
+            for item in re.finditer(r"(\d+)\s*[～~–-]\s*(\d+)根(?:线)?(?:穿)?([A-Za-z]+)(\d+)管", clause[1]):
+                if int(item[1]) <= count <= int(item[2]):
+                    start = clause.start(1) + item.start()
+                    result.append(dict(code=item[3], size=item[4], raw=clause[0], source=context["source"],
+                                       handle=note["handle"], span=[start, start + len(item[0])]))
+    return result
+
+
+def conduit_options(native, fields, clauses, path, ordinary):
+    options = []
+    def add(kind, code, size, methods, compatible, evidence, reason):
+        if code and size:
+            options.append(dict(scheme=kind, code=code, size=size, methods=methods,
+                                path_m=path if compatible else None, evidence=evidence, condition=reason))
+    methods = [native.get("laying")] if native.get("laying") else []
+    add("native", native.get("conduit"), native.get("diameter"), methods, "CC" in methods,
+        native, "自身敷设字段须与全段路径相符；地坪路由须独立取标高和转折。")
+    methods = [m["value"] for m in fields.get("methods", [])]
+    add("system", fields.get("conduit_code", {}).get("value"), fields.get("conduit_size", {}).get("value"),
+        methods, "CC" in methods and ordinary, fields,
+        "须核实同一户箱、实际回路及本段字段适用性；开关引下另须有墙内敷设依据。")
+    for clause in clauses:
+        add("ordinary_clause", clause["code"], clause["size"], [], ordinary, clause,
+            "普通照明分支且无局部替代说明时优先送审；不构成选材批准。")
+    return options
+
+
+def contract_items(records, horizontal, wire):
+    rules = {}
+    for record in records:
+        cells = record["cells"]
+        code = next((v for k, v in cells.items() if re.fullmatch(r"A\d+", k)), None)
+        text = next((v for k, v in cells.items() if re.fullmatch(r"E\d+", k)), "")
+        rules[code] = text
+    pipe = rules.get("QD.004", "")
+    wiring = rules.get("QD.007", "")
+    lamp = rules.get("QD.008", "")
+    return dict(pipe_basis_m=horizontal if "设计图示尺寸" in pipe and "不考虑结构板及墙体内的垂直深度" in pipe else None,
+                wire_basis_m=wire if "单线长度" in wiring else None, panel_reserve_m=None,
+                panel_reserve_condition="同箱盘面及实际进箱导线须另有依据",
+                lamp_tail_included="接线盒至灯具的软管和配线含在综合单价中" in lamp)
+
+
+def aggregate(rows):
+    unique = {}
+    for row in rows:
+        ident = key(row["identity"])
+        if ident in unique and row != unique[ident]:
+            raise ValueError("conflicting observations for one native route")
+        unique[ident] = row
+    rows = list(unique.values())
+    complete = [r for r in rows if r["classification"] == "complete"]
+    # One local drop may coexist with same-ceiling pairs. Independent local drops require
+    # a separate simultaneous-scenario proof; V0.1 deliberately withholds that subtotal.
+    compatible = (all(r["inputs_compatible"] for r in complete)
+                  and sum(r["vertical_choice"] is not None for r in complete) <= 1)
+    groups = defaultdict(list)
+    for r in complete:
+        groups[r["model"], r["section_mm2"]].append(r)
+    materials = []
+    for (model, section), items in groups.items():
+        def subtotal(basis):
+            part = [r for r in items if r["count_basis"] == basis]
+            return total(r["wire_m"] for r in part) if len(part) == 1 or compatible else None
+        materials.append(dict(model=model, section_mm2=section, direct_m=subtotal("direct"),
+                              assumed_m=subtotal("conditional"), combined_m=total(
+                                  r["wire_m"] for r in items) if compatible else None,
+                              routes=[r["identity"] for r in items]))
+    options = []
+    for scheme in ("native", "system", "ordinary_clause"):
+        sizes = defaultdict(list)
+        missing = []
+        for r in complete:
+            choices = [o for o in r["conduits"] if o["scheme"] == scheme]
+            if len(choices) != 1 or choices[0]["path_m"] is None:
+                missing.append(r["identity"])
+            else:
+                opt = choices[0]
+                sizes[opt["code"], opt["size"]].append(opt["path_m"])
+        options.append(dict(scheme=scheme, unresolved_routes=missing,
+                            known_components=[dict(code=k[0], size=k[1], path_m=total(v) if compatible else None)
+                                              for k, v in sizes.items()],
+                            complete_scheme=bool(complete) and not missing and compatible))
+    def coverage(candidates):
+        return dict(numerator=sum(r["classification"] == "complete" for r in candidates),
+                    denominator=len(candidates))
+    return dict(classes=dict(Counter(r["classification"] for r in rows)),
+                body=coverage([r for r in rows if r["in_body"]]),
+                window_lighting=coverage([r for r in rows if r["in_window"] and r["layer"] == "lighting"]),
+                wire_materials=materials, exclusive_conduit_schemes=options,
+                compatible_combination=compatible, whole_dwelling_coverage=None)
+
+
+def pipe_component(handle, length, overlaps):
+    for pair in overlaps:
+        if pair.get("covered") in (None, handle) or pair.get("covered") not in (pair["a"], pair["b"]):
+            return None
+    return length
+
+
+def interval_states(pieces, footprint_covered):
+    classes = {s["spatial_class"] for s in pieces}
+    if (footprint_covered and pieces and "unresolved" in classes
+            and all(s["geometry"] == "outside" for s in pieces)):
+        return {"exterior_unqualified"}
+    return classes or {"unresolved"}
+
+
+def route_row(native, budget, topo, vertical, regions):
+    ident = topo["route"]
+    if ident != dict(native["identity"], owner=native["owner"]):
+        raise ValueError("foreign budget route")
+    material = topo["local_material"]
+    count_info = budget["count"]
+    evidence = material.get("visible_marks", [])
+    count = count_info["preferred"]
+    basis = None
+    if (material.get("count_status") == "direct" and evidence and all(
+            m["target"] == ident and m["interval"] == [0, 1] and m["value"] == count for m in evidence)):
+        basis = "direct"
+    elif (count_info["basis"] == "conditional_unmarked_lighting_expression" and not evidence
+          and material.get("count_status") == "native_only" and material.get("self_count") == count):
+        basis = "conditional"
+    count = count if basis else None
+    own = material.get("native_fields", {})
+    match = re.fullmatch(r"\s*([1-9]\d*)\s*[xX×*]\s*(\d+(?:\.\d+)?)\s*", str(own.get("wire_size", "")))
+    section = match[2] if match and Decimal(match[2]) > 0 else None
+    model = own.get("wire_type")
+    alternatives, chosen = select_vertical(vertical)
+    body, window = regions
+    full_body = body == {"inside"}
+    in_body = bool(body & {"inside", "boundary"})
+    in_window = bool(window & {"inside", "boundary"})
+    horizontal = native["length_m"]
+    path = None
+    hypothesis = None
+    reason = []
+    pairing = budget["category"]
+    if pairing == "lamp_pair" and len(budget["roles"]) == 2 and set(budget["roles"]) <= {"ordinary_lamp", "wet_lamp"}:
+        scenarios = budget["scenarios"]
+        if (horizontal is not None and scenarios and all(
+                s.get("path_m") == horizontal and s.get("vertical_m") == "0" for s in scenarios)):
+            path = horizontal
+            hypothesis = "同顶板 CC 灯盒间无高差、绕行及额外引下"
+            if "wet_lamp" in budget["roles"]:
+                hypothesis += "；防水防尘灯假定吸顶，单独引下或壁装时须重算"
+    elif chosen and pairing == "switch_drop":
+        path = chosen["conditional_path_m"]
+        hypothesis = "普通完成面、一般板顶、板中管轴、底边代理、一次转墙"
+    competing = bool(topo["geometric_intersections"]["overlaps"] or topo["geometric_intersections"]["gaps"]
+                     or count_info["alternative"] is not None or material.get("count_status") in
+                     {"conflicting", "invalid_binding"} or sum(s["standard_case"] for s in alternatives) > 1)
+    if competing:
+        reason.append("根数、断口、重合用途或转墙侧证据存在竞争，见逐段来源")
+    for s in alternatives:
+        if s["standard_case"]:
+            reason.extend(s["unresolved"])
+    if path is None:
+        reason.append("缺少唯一受支持的全段路径")
+    if not count:
+        reason.append("全段根数未决")
+    if not full_body:
+        reason.append("全段主体空间依据不足")
+    lighting = native["layer_kind"] == "lighting"
+    if not lighting:
+        reason.append("旁系母线用途未证")
+    wire = exact(path, count) if model and section and not competing and full_body and lighting else None
+    horizontal_wire = exact(horizontal, count) if lighting and model and section and not competing else None
+    category = classify(native["layer_kind"], full_body, competing, wire, horizontal_wire)
+    for s in alternatives:
+        s["native_count_sensitivity_m"] = (
+            exact(s["conditional_path_m"], material["self_count"])
+            if not evidence and match and material.get("self_count") == int(match[1]) else None)
+    fields = topo["system_row"].get("fields", {})
+    options = conduit_options(own, fields, branch_clauses(topo["design_context"], count),
+                              path, lighting and pairing in {"lamp_pair", "switch_drop"})
+    # A ceiling plus a wall drop needs both methods on a proposed source.
+    if pairing == "switch_drop":
+        for option in options:
+            if option["scheme"] in {"native", "system"} and "WC" not in option["methods"]:
+                option["path_m"] = None
+    pipe = pipe_component(ident["handle"], horizontal, topo["geometric_intersections"]["overlaps"])
+    if pipe is None and topo["geometric_intersections"]["overlaps"]:
+        reason.append("重合短段或部分重合用途未决，配管清单候选留空，禁止重复列量")
+    return dict(identity=ident, layer=native["layer_kind"], in_body=in_body, full_body=full_body,
+                in_window=in_window, region_classes=dict(body=sorted(body), window=sorted(window)),
+                category=pairing, classification=category, endpoints=topo["endpoints"],
+                circuit=topo["relations"]["membership"], panel=topo["configuration_candidate"],
+                horizontal_m=horizontal, horizontal_wire_m=horizontal_wire, path_m=path,
+                vertical_choice=chosen["id"] if chosen else None, vertical_alternatives=alternatives,
+                vertical_sources=({k:vertical[k] for k in ("facts","sheet","registration","device","end")}
+                                  if vertical else None), wire_hypothesis=hypothesis,
+                inputs_compatible=bool(hypothesis) and path is not None, model=model, section_mm2=section,
+                count=count, count_basis=basis, count_evidence=count_info, visible_marks=evidence,
+                system_fields=fields, system_applicability=topo["system_field_status"],
+                native_material=own, capture_sha256=material.get("capture_sha256"),
+                wire_m=wire, conduits=options, geometry_competition=topo["geometric_intersections"],
+                formula="H=原生长度(mm)/1000；P=H+V；W=P×N（全程同行）",
+                contract=contract_items(topo["contract_context"], pipe if full_body and lighting else None, wire),
+                reasons=reason, rules=budget["rules"], formal_wire=None, formal_conduit=None, procurement=None)
+
+
+def region_observations(spatial, selector, kind):
+    found = [r for r in spatial["regions"] if [r["id"], r["version"]] == selector and r["kind"] == kind]
+    if len(found) != 1:
+        raise ValueError("missing or ambiguous budget region")
+    region = found[0]
+    if not region.get("area_m2") or kind == "dwelling" and not region.get("reviewed_selection_record_sha256"):
+        raise ValueError("region lacks registered boundary evidence")
+    return region
+
+
+def frozen_components(cases, lighting):
+    variants = set()
+    for case in cases:
+        if case["count_policy"] != "design" or case["gap_included"]:
+            continue
+        values = [(r["handle"], r["path_m"], r["count"], r["wire_m"]) for r in case["wire_components"]]
+        handles = [v[0] for v in values]
+        if len(set(handles)) != len(handles) or not set(handles) <= lighting:
+            raise ValueError("invalid frozen component population")
+        variants.add((tuple(sorted(values)), case["known_complete_wire_m"]))
+    if len(variants) != 1:
+        raise ValueError("ambiguous frozen scenario")
+    return variants.pop()
+
+
+def historical(base, pin, result, window_keys):
+    if not pin:
+        return None
+    old = load_evidence(base, pin)
+    if (any(old[k] != result[k] for k in ("identity", "building", "floor", "dwelling", "locator"))
+            or old["inputs"]["sources"]["survey"] != result["inputs"]["sources"]["survey"]):
+        raise ValueError("foreign frozen window observation")
+    old_ids = {key(dict(r["identity"], owner=r["owner"])) for r in old["inventory"]["routes"]}
+    if old_ids != window_keys:
+        raise ValueError("frozen and selected windows have different native populations")
+    lighting = {r["handle"] for r in old["inventory"]["routes"] if r["layer_kind"] == "lighting"}
+    current_lighting = {r["handle"] for r in result["inventory"]["routes"]
+                        if key(dict(r["identity"],owner=r["owner"])) in window_keys and r["layer_kind"] == "lighting"}
+    observed = frozen_components(old["budget"]["scenarios"], lighting)
+    if lighting != current_lighting or observed != frozen_components(result["budget"]["scenarios"], current_lighting):
+        raise ValueError("frozen quantities or population differ from independent window replay")
+    components, quantity = observed
+    handles = [v[0] for v in components]
+    return dict(source=pin, numerator=len(handles), denominator=len(lighting), wire_m=quantity,
+                routes=list(handles), status="frozen_window_only")
+
+
+def spatial_only(source, states):
+    """Preserve native identity and geometry when the dwelling electrical lookup missed a route."""
+    ident = source["identity"]
+    length = source["native_length_mm"]
+    with localcontext() as ctx:
+        ctx.prec = len(str(length)) + 4
+        horizontal = format(Decimal(length) / 1000, "f") if length is not None else None
+    in_body, in_window = [bool(x & {"inside", "boundary"}) for x in states]
+    return dict(identity=ident, layer="unknown", source_layer=source["native"].get("l"),
+                in_body=in_body, full_body=False, in_window=in_window,
+                region_classes=dict(body=sorted(states[0]),window=sorted(states[1])),
+                endpoints={}, graphic_observations=source["endpoint_contacts"], category="unresolved",
+                classification="missing", horizontal_m=horizontal, horizontal_wire_m=None, path_m=None,
+                vertical_choice=None, vertical_alternatives=[], vertical_sources=None,
+                wire_hypothesis=None, inputs_compatible=False, model=None, section_mm2=None,
+                count=None, count_basis=None, visible_marks=[], wire_m=None, conduits=[],
+                circuit=None, native_material=None, contract=contract_items([], None, None),
+                reasons=["已读取空间母线；电气调查视图未覆盖此实例，保留待核"],
+                formal_wire=None, formal_conduit=None, procurement=None)
+
+
+def build_view(view_path, result, topology):
+    from route_intervals import run as spatial_query
+    from json import loads
+    view = loads(view_path.read_bytes())
+    if view.get("version") != 1 or view["scope"] != {
+            k:result[k] for k in ("identity","building","floor","dwelling","locator")}:
+        raise ValueError("foreign design budget scope")
+    base = view_path.resolve().parent
+    paths = []
+    for k in ("spatial_project", "regions"):
+        load_evidence(base, view[k], binary=True)
+        paths.append(base / view[k]["path"])
+    spatial = spatial_query(*paths)
+    if (spatial["identity"] != result["identity"] or spatial["building"] != result["building"]
+            or spatial["survey_source"]["sha256"] != result["inputs"]["sources"]["survey"]):
+        raise ValueError("spatial survey differs from budget inventory")
+    body = region_observations(spatial, view["body"], "dwelling")
+    window = region_observations(spatial, view["window"], "survey_window")
+    regions = [body, window]
+    native = {key(dict(r["identity"], owner=r["owner"])):r for r in result["inventory"]["routes"]}
+    budgets = {r["handle"]:r for r in result["budget"]["routes"]}
+    verticals = {key(v["route"]):v for v in result["budget"].get("local_vertical", {}).get("routes", [])}
+    rows, window_keys, outside_unqualified = [], set(), []
+    for uid, source in spatial["routes"].items():
+        ident = source["identity"]
+        rk = key(ident)
+        states = []
+        for region in regions:
+            observation = region["routes"][uid]
+            pieces = observation["intervals"]
+            classes = interval_states(pieces, region is body and region.get("complete_area_covered") is True)
+            if "exterior_unqualified" in classes:
+                outside_unqualified.append(dict(identity=ident, intervals=pieces))
+            states.append(classes)
+        if states[1] & {"inside","boundary"}:
+            window_keys.add(rk)
+        if not any(st & {"inside","boundary","unresolved"} for st in states):
+            continue
+        line = native.get(rk)
+        if line is None:
+            row = spatial_only(source, states)
+        else:
+            graph = topology(ident["handle"])
+            if graph["native_geometry"] != source["native"]:
+                raise ValueError("spatial and electrical native geometry differ")
+            row = route_row(line, budgets[line["handle"]], graph, verticals.get(rk), states)
+        row["region_intervals"] = [region["routes"][uid] for region in regions]
+        rows.append(row)
+    frozen = historical(base, view.get("historical"), result, window_keys)
+    summary = aggregate(rows)
+    for metric, name in (("body","body"),("window_lighting","window")):
+        uncertain = [r["identity"] for r in rows if "unresolved" in r["region_classes"][name]
+                     and not (set(r["region_classes"][name]) & {"inside","boundary"})
+                     and (name == "body" or r["layer"] in {"lighting","unknown"})]
+        if name == "window":
+            uncertain.extend(r["identity"] for r in rows if r["layer"] == "unknown" and r["in_window"])
+        if uncertain:
+            summary[metric].update(known_denominator=summary[metric]["denominator"], denominator=None,
+                                   unresolved_population=uncertain)
+
+    return dict(version=1, kind="unissued_residential_design_budget", scope=view["scope"],
+                inputs=result["inputs"], regional_sources={k:view[k] for k in ("spatial_project","regions")},
+                regions=[{k:v for k,v in r.items() if k not in ("routes","devices")} for r in regions],
+                rows=rows, exterior_unqualified=outside_unqualified, summary=summary, historical=frozen,
+                contract_sources=result["budget"].get("panel_system_row",{}).get("contract_context", []),
+                panel_condition=result["budget"].get("panel_system_row",{}).get("reserve"),
+                formal_wire=None, formal_conduit=None, procurement=None, real_box_reserve=None,
+                whole_dwelling_coverage=None)

@@ -1,0 +1,95 @@
+"""Printable Markdown calculation book generated from the same values as the JSON view."""
+from decimal import Decimal
+
+LABEL = dict(complete="完整条件导线试算", partial="部分试算", competing="存在竞争",
+             missing="关键依据不足", use_unresolved="用途或回路未决")
+
+
+def num(value):
+    return "—" if value is None else format(Decimal(value), ".6f")
+
+
+def ratio(item):
+    n, d = item["numerator"], item["denominator"]
+    return f"{n}/{d}（{100*n/d:.2f}%）" if d else "分母未定或为空"
+
+
+def table(headers, rows):
+    def line(cells):
+        return "| " + " | ".join(str(s).replace("|", "／").replace("\n", " ") for s in cells) + " |"
+    return [line(headers), line(["---"]*len(headers)), *(line(r) for r in rows), ""]
+
+
+def calculation_book(view):
+    s, loc = view["summary"], view["scope"]
+    lines = ["# 住宅逐段设计预算计算书", "",
+             f"{loc['building']} · {loc['floor']} 层 · {loc['dwelling']} · {loc['identity']['drawing_id']}",
+             "", "计量单位为 m、单线米及 mm²。各段仅在列明条件下试算。表内末位取六位小数，合计使用底稿精度。",
+             "", "## 审核总表", ""]
+    metrics = [["原照明调查范围的完整条件导线段", ratio(s["window_lighting"])],
+               ["主体候选的完整条件导线段", ratio(s["body"])], ["正式整户预算覆盖率", "未核定"]]
+    if view["historical"]:
+        old = view["historical"]
+        metrics.append(["旧窗冻结值（独立统计）", f"{ratio(old)}，{num(old['wire_m'])} 单线米"])
+    lines += table(["统计口径", "结果"], metrics)
+    lines += table(["分类", "唯一母线数"], [(v, s["classes"].get(k, 0)) for k,v in LABEL.items()])
+    lines += table(["线型", "mm²", "直接标注根数的小计", "条件推导根数的小计", "共用工况成立时合计"],
+                   [[r["model"], r["section_mm2"], num(r["direct_m"]), num(r["assumed_m"]),
+                     num(r["combined_m"])] for r in s["wire_materials"]])
+    lines += ["## 逐母线明细", ""]
+    details = []
+    for r in view["rows"]:
+        devices = []
+        for ep in r["endpoints"].values():
+            devices.append("/".join(d["identity"]["handle"] for d in ep["devices"]) or "开放")
+        choice = next((x for x in r["vertical_alternatives"] if x["id"] == r["vertical_choice"]), {})
+        drop = choice.get("distance_m", "0" if r["path_m"] is not None else None)
+        count = str(r["count"]) if r["count"] is not None else "未定"
+        basis = {"direct":"直接标注","conditional":"条件解释"}.get(r["count_basis"], "")
+        details.append([r["identity"]["handle"], " → ".join(devices), LABEL[r["classification"]],
+                        num(r["horizontal_m"]), num(drop), num(r["path_m"]), count+" "+basis,
+                        f"{r['model'] or '？'} / {r['section_mm2'] or '？'}", num(r["horizontal_wire_m"]),
+                        num(r["wire_m"]), num(r["contract"]["pipe_basis_m"])])
+    lines += table(["段","图形端点","状态","水平","净引下","条件路径","根数","自身型号 / mm²",
+                    "水平单线分量","全段单线米","配管图示候选"], details)
+    lines += ["水平分量已包含在全段中。全段单线米＝（原生水平＋条件净引下）×全程同行根数。"
+              "未决短段、断口和旁系保留独立身份。", "", "## 导管替代方案", ""]
+    names = dict(native="自身字段", system="系统行", ordinary_clause="普通照明条款（优先送审）")
+    for opt in s["exclusive_conduit_schemes"]:
+        parts = "、".join(r["code"]+r["size"]+" "+num(r["path_m"])+" m" for r in opt["known_components"])
+        lines += [f"- {names[opt['scheme']]}：{parts or '缺少同敷设方法的全段几何'}；"
+                  f"尚缺全段方案 {len(opt['unresolved_routes'])} 条。"]
+    lines += ["", "仅列完整导线段对应的管路方案，各方案分别审核。地坪 FC 无独立地坪路线时留空。"
+              "系统行须补本段的字段适用证据。", "", "## 板跨、路径与敏感性", ""]
+    for r in view["rows"]:
+        if not r["vertical_alternatives"]:
+            continue
+        lines += [f"### {r['identity']['handle']}", "",
+                  f"水平原精度 {r['horizontal_m']} m。局部来源 {r['vertical_sources']['sheet']['sha256']}。", ""]
+        lines += table(["工况","用途","总板厚 m","板顶 m","完成面 m","管轴 m","孔口代理 m","净引下 m",
+                        "几何相加 m","可列条件全段 m","自身根数敏感性（单线米）","构造未决"],
+                       [[a["id"], {"candidate":"候选","sensitivity":"敏感性"}.get(a["purpose"],a["purpose"]),
+                         a["total_slab_m"],a["slab_top_m"],a["local_finish_m"],a["axis_m"],a["entry_m"],
+                         num(a["distance_m"]),num(a["geometric_trial_path_m"]),num(a["conditional_path_m"]),
+                         num(a["native_count_sensitivity_m"]), "、".join(a["unresolved"]) or "—"]
+                        for a in r["vertical_alternatives"]])
+        if r["wire_m"]:
+            lines += [f"条件计算　{r['path_m']} m × {r['count']} = **{r['wire_m']} 单线米**。",
+                      f"其中一次引下采用{r['wire_hypothesis']}。", ""]
+    lines += ["## 逐段来源、竞争解释及清单口径", ""]
+    for r in view["rows"]:
+        tags = "、".join(x["marker"]+"/"+x["attrib"] for x in r["visible_marks"]) or "无直接标注"
+        opts = "；".join(f"{o['code']}{o['size']}（{names[o['scheme']]}，{num(o['path_m'])} m）"
+                        for o in r["conduits"]) or "尚无候选"
+        lines += [f"- **{r['identity']['handle']}**　{tags}；{opts}。"
+                  + "；".join(r["reasons"] or [r["wire_hypothesis"] or "见逐段明细"])+"。"]
+    lines += ["", "### 合同附件清单条款", ""]
+    for record in view["contract_sources"]:
+        lines.append("- "+"　".join(str(v) for k,v in record["cells"].items() if k[:1] in ("A","B","E")).replace("\n"," "))
+    lines += ["", "板墙内综合垂直深度不再计入配管图示基数。箱端预留须另有同箱盘面尺寸及进箱导线；"
+              "实际箱端预留待核。盒至灯具连接材料按灯具综合内容处理。正式导线、导管及采购量均未签发。",
+              "", "### 计算来源索引", "", f"- 图纸快照：{loc['identity']['snapshot']}",
+              f"- 工作流清单：{view['inputs']['manifest']}；规则库：{view['inputs']['rule_version']}。"]
+    for reg in view["regions"]:
+        lines.append(f"- 调查空间 {reg['id']}，版本 {reg['version']}，依据 {reg['basis']}。")
+    return "\n".join(lines)+"\n"
