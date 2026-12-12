@@ -1,10 +1,12 @@
 """Design-only quantities projected from the current residential evidence chain."""
 from collections import Counter, defaultdict
 from decimal import Decimal, localcontext
+from itertools import combinations
 from pathlib import Path
 import re
 
 from budget import load_evidence
+from interval_geometry import segments
 
 
 def key(identity):
@@ -115,6 +117,96 @@ def contract_items(records, horizontal, wire):
                 lamp_tail_included="接线盒至灯具的软管和配线含在综合单价中" in lamp)
 
 
+def wire_totals(items, compatible):
+    def subtotal(basis):
+        part = [row["wire_m"] for row in items if row["count_basis"] == basis]
+        return total(part) if len(part) == 1 or compatible else None
+    return dict(direct_m=subtotal("direct"), assumed_m=subtotal("conditional"),
+                combined_m=total(row["wire_m"] for row in items) if compatible else None)
+
+
+def verify_drop_source(base, witness, member, chosen, instance, registration_sha256, fact_register):
+    """Replay the reviewed scenario in its own sheet, including its owning endpoint."""
+    ref = witness["selected_scenario"]
+    sheet = load_evidence(base, ref)
+    if sheet["instance"] != instance or sheet["registration_sha256"] != registration_sha256:
+        raise ValueError("foreign reviewed floor or registration")
+    path = ref["field_path"]
+    if (not isinstance(path, list) or len(path) != 4 or path[::2] != ["records", "scenarios"]
+            or any(type(index) is not int or index < 0 for index in path[1::2])):
+        raise ValueError("invalid reviewed scenario selector")
+    if path[1] >= len(sheet["records"]):
+        raise ValueError("missing reviewed route record")
+    record = sheet["records"][path[1]]
+    if (any(record[k] != member[k] for k in ("route", "device", "end", "datum"))
+            or path[3] >= len(record["scenarios"])):
+        raise ValueError("foreign reviewed drop")
+    if record["fact_register"] != fact_register:
+        raise ValueError("different reviewed vertical fact register")
+    source = record["scenarios"][path[3]]
+    if source != ref["expected"] or source != {k: chosen[k] for k in ("id", "purpose", "inputs")}:
+        raise ValueError("different reviewed scenario")
+
+
+def apply_wire_combination(base, pin, scope, manifest_sha256, native, rows, summary, *, fact_registers):
+    """An opt-in design-wire case for independently located, straight switch routes."""
+    case = load_evidence(base, pin)
+    case_dir = (base / pin["path"]).parent
+    proof = load_evidence(case_dir, case["evidence"])
+    proof_dir = (case_dir / case["evidence"]["path"]).parent
+    instance = {k: scope[k] for k in ("building", "floor", "dwelling", "locator")}
+    if (case["kind"] != "conditional_wire_combination" or type(case["version"]) is not int or case["version"] != 1
+            or case["scope"] != scope or proof["common_instance"] != instance
+            or not case["manifest_sha256"] == proof["manifest_sha256"] == manifest_sha256):
+        raise ValueError("foreign design wire combination")
+
+    complete = {key(r["identity"]): r for r in rows if r["classification"] == "complete"}
+    drops = {k: r for k, r in complete.items() if r["vertical_choice"] is not None}
+    witnesses = {key(w["route"]): w for w in proof["members"]}
+    members = {key(m["route"]): m for m in case["members"]}
+    if (len(drops) < 2 or not members.keys() == witnesses.keys() == drops.keys()
+            or len(drops) != len(case["members"]) or len(drops) != len(proof["members"])
+            or not all(r["inputs_compatible"] for r in complete.values())):
+        raise ValueError("incomplete or duplicate design wire combination")
+    devices, datums, bounds = set(), set(), []
+    for identity, row in drops.items():
+        member, witness = members[identity], witnesses[identity]
+        selected = [s for s in row["vertical_alternatives"] if s["id"] == row["vertical_choice"]]
+        if len(selected) != 1:
+            raise ValueError("ambiguous selected vertical case")
+        chosen = selected[0]
+        src = row["vertical_sources"]
+        actual = dict(route=row["identity"], device=src["device"], end=src["end"],
+                      scenario=chosen["id"], datum=chosen["datum"])
+        reviewed = dict(route=witness["route"], device=witness["local_switch"], end=witness["end"],
+                        scenario=witness["mode"], datum=witness["datum"])
+        if (member != actual or reviewed != actual or chosen["purpose"] != "candidate"
+                or not chosen["standard_case"] or chosen["status"] != "conditional"
+                or chosen["conditional_path_m"] is None or chosen["conditional_path_m"] != row["path_m"]):
+            raise ValueError("wire combination does not bind the selected drop")
+        verify_drop_source(proof_dir, witness, member, chosen, instance,
+                           src["registration"]["sha256"], fact_registers[identity])
+        devices.add(key(src["device"]))
+        datums.add(chosen["datum"])
+        parts = segments(native[identity])
+        if len(parts) != 1 or parts[0].sweep or parts[0].a[2] != parts[0].b[2]:
+            raise ValueError("wire combination needs a supported planar straight route")
+        a, b = parts[0].a, parts[0].b
+        bounds.append([sorted((a[i], b[i])) for i in (0, 1)])
+
+    if len(devices) != len(drops) or len(datums) != 1:
+        raise ValueError("shared switch or different vertical datum")
+    for left, right in combinations(bounds, 2):
+        if not any(lmax < rmin or rmax < lmin for (lmin, lmax), (rmin, rmax) in zip(left, right)):
+            raise ValueError("independent wire routes not demonstrated")
+
+    for material in summary["wire_materials"]:
+        items = [complete[key(ident)] for ident in material["routes"]]
+        material.update(wire_totals(items, True))
+    summary["wire_combination"] = dict(scope="conditional_wire_only", source=pin,
+                                       evidence=case["evidence"], members=case["members"])
+
+
 def aggregate(rows):
     unique = {}
     for row in rows:
@@ -133,12 +225,7 @@ def aggregate(rows):
         groups[r["model"], r["section_mm2"]].append(r)
     materials = []
     for (model, section), items in groups.items():
-        def subtotal(basis):
-            part = [r for r in items if r["count_basis"] == basis]
-            return total(r["wire_m"] for r in part) if len(part) == 1 or compatible else None
-        materials.append(dict(model=model, section_mm2=section, direct_m=subtotal("direct"),
-                              assumed_m=subtotal("conditional"), combined_m=total(
-                                  r["wire_m"] for r in items) if compatible else None,
+        materials.append(dict(model=model, section_mm2=section, **wire_totals(items, compatible),
                               routes=[r["identity"] for r in items]))
     options = []
     for scheme in ("native", "system", "ordinary_clause"):
@@ -394,6 +481,11 @@ def build_view(view_path, result, topology, *, replay_frozen=None):
         rows.append(row)
     frozen = historical(base, view.get("historical"), result, window_keys, replay_frozen=replay_frozen)
     summary = aggregate(rows)
+    if "wire_combination" in view:
+        geometry = {key(r["identity"]): r["native"] for r in spatial["routes"].values()}
+        apply_wire_combination(base, view["wire_combination"], view["scope"],
+                               result["inputs"]["manifest"], geometry, rows, summary,
+                               fact_registers={k: v["fact_register"] for k, v in verticals.items()})
     for metric, name in (("body","body"),("window_lighting","window")):
         uncertain = [r["identity"] for r in rows if "unresolved" in r["region_classes"][name]
                      and not (set(r["region_classes"][name]) & {"inside","boundary"})
