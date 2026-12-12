@@ -108,7 +108,7 @@ def curve_distance(point,a,b,bulge):
     return arc_distance(point,c,math.dist(a,c),math.atan2(a[1]-c[1],a[0]-c[0]),4*math.atan(bulge))
 
 
-def outline_distance(endpoint, member, transforms):
+def outline_distance(endpoint, member, transforms, *, straight_polyline_only=False):
     # Recheck a recorded perimeter witness. Its scope is a planar, uniformly
     # scaled XY section. This also handles reflections in either local axis.
     if member["t"] == "CIRCLE":
@@ -153,13 +153,13 @@ def outline_distance(endpoint, member, transforms):
             if kind=="POLYLINE" and any(v[2]!=z for v in vs):
                 return math.inf
         distances=[curve_distance(p[:2],a[:2],b[:2],0 if kind=="SOLID" else a[-1])
-                   for a,b in zip(vs,vs[1:])]
+                   for a,b in zip(vs,vs[1:]) if kind=="SOLID" or not straight_polyline_only or not a[-1]]
         distance=min(distances,default=math.inf)
     z_scale=math.prod(abs(t["scale"][2]) for t in transforms)
     return math.hypot(distance*scale,(p[2]-z)*z_scale)
 
 
-def outline_member(witness, raw, definitions, endpoint):
+def outline_member(witness, raw, definitions, endpoint, *, straight_polyline_only=False):
     path = witness.get("member_path",[])
     if len(path)<2 or path[0]!=raw["h"] or witness.get("type") not in {
             "LWPOLYLINE","POLYLINE","ARC","SOLID"}:
@@ -186,14 +186,19 @@ def outline_member(witness, raw, definitions, endpoint):
             or isinstance(reported,bool) or not 0<=reported<=CONTACT_EPSILON):
         return False
     try:
-        return outline_distance(endpoint,layer,transforms)<=CONTACT_EPSILON
+        return outline_distance(endpoint,layer,transforms,straight_polyline_only=straight_polyline_only)<=CONTACT_EPSILON
     except (IndexError,KeyError,ValueError,TypeError,OverflowError):
         return False
 
 
-def observations(survey, raw_edges, raw_devices):
+def observations(survey, raw_edges, raw_devices, *, discover_arcs=True):
     definitions = survey["geometry_definitions"]
-    result = endpoint_contacts(list(raw_edges.values()),list(raw_devices.values()),definitions)
+    result = endpoint_contacts(list(raw_edges.values()),list(raw_devices.values()),definitions,
+                               discover_arcs=discover_arcs)
+    # The native tree walk records invalid branches, including ambiguous member
+    # handles. A member-level report cannot reinstate their straight portions.
+    invalid_paths = {tuple(x["path"]) for x in result["limitations"]
+                     if x["reason"] != "partial_definition" and "edge" not in x}
     for h, sides in survey.get("endpoints",{}).items():
         require(h in raw_edges and len(sides)==2, "contact_source_identity_mismatch")
         for side,(row,witnesses) in enumerate(zip(result["edges"][h],sides)):
@@ -215,28 +220,37 @@ def observations(survey, raw_edges, raw_devices):
                     by_member[dh,tuple(path)][content] = witness
             for (dh,path), variants in by_member.items():
                 hit = row["devices"].get(dh, {})
-                circles = hit.get("circle_members", [])
-                circle = next((c for c in circles if tuple(c["member_path"]) == path), None)
+                # Legacy reports identify a whole member, not its vertex pair. Attach
+                # each report once and preserve every independently observed finite segment.
+                matches = [(group, item) for group in ("circle_members", "arc_members")
+                           for item in hit.get(group, []) if tuple(item["member_path"]) == path]
                 witness = next(iter(variants.values()))
                 gap = witness.get("gap")
-                agrees_with_circle = (witness.get("type") == "CIRCLE" and isinstance(gap, (int, float))
-                                      and not isinstance(gap, bool) and 0 <= gap <= CONTACT_EPSILON)
-                if len(variants)>1 or (circle is not None and not agrees_with_circle):
+                agrees = (isinstance(gap, (int, float)) and not isinstance(gap, bool)
+                          and 0 <= gap <= CONTACT_EPSILON and all(
+                              witness.get("type") == item.get("native_type", "CIRCLE") for _, item in matches))
+                if len(variants)>1 or (matches and not agrees):
                     conflict = dict(device=dh, member_path=list(path),
                                     observations=[variants[key] for key in sorted(variants)])
-                    if circle is not None:
-                        circles.remove(circle)
-                        conflict["native_observation"] = circle
-                        if not any(hit.values()):
-                            del row["devices"][dh]
+                    for group, item in matches:
+                        hit[group].remove(item)
+                    if len(matches) == 1:
+                        conflict["native_observation"] = matches[0][1]
+                    elif matches:
+                        conflict["native_observations"] = [item for _, item in matches]
+                    if matches and not any(hit.values()):
+                        del row["devices"][dh]
                     row.setdefault("outline_conflicts",[]).append(conflict)
                     continue
-                if circle is not None:
-                    circle["reported_observation"] = witness
+                if matches:
+                    matches[0][1]["reported_observation"] = witness
                     continue
                 if witness.get("type") in ("LINE","POINT"):
                     continue  # These contacts use independently transformed native geometry.
-                if outline_member(witness,raw_devices[dh],definitions,raw_edges[h]["v"][-side]):
+                blocked_polyline = (discover_arcs and witness.get("type") in ("POLYLINE","LWPOLYLINE")
+                                    and any(path[:i] in invalid_paths for i in range(1,len(path)+1)))
+                if not blocked_polyline and outline_member(witness, raw_devices[dh], definitions,
+                        raw_edges[h]["v"][-side], straight_polyline_only=discover_arcs):
                     hit = row["devices"].setdefault(dh,dict(point_members=[],line_members=[]))
                     hit.setdefault("reported_outline_members",[]).append(witness)
                 else:
@@ -459,7 +473,7 @@ def overlap_support(overlaps, geometry):
     return support
 
 
-def build_inventory(survey, identity, locator, vocabulary):
+def build_inventory(survey, identity, locator, vocabulary, *, discover_arcs=True):
     """Use the bound survey's millimetre/WCS contract. This entry supports top-level wires."""
     require(all(identity.get(k) for k in ("project_id","drawing_id","snapshot"))
             and survey.get("snapshot")==identity["snapshot"] and identity.get("space")=="ModelSpace"
@@ -483,7 +497,7 @@ def build_inventory(survey, identity, locator, vocabulary):
         if row:
             devices[h]=row
     markers,invalid,marker_issues=marker_bindings(instances,raw_edges)
-    contacts=observations(survey,raw_edges,{h:instances[h] for h in devices})
+    contacts=observations(survey,raw_edges,{h:instances[h] for h in devices}, discover_arcs=discover_arcs)
     ends=contacts["edges"]
     with localcontext() as ctx:
         ctx.prec=80
@@ -541,11 +555,13 @@ def build_inventory(survey, identity, locator, vocabulary):
                 contact_evidence=ends[h],overlap_endpoint_support=[sorted(supported_by_overlap[h,i]) for i in range(2)],
                 same_endpoint_neighbors=[sorted(joined[h,i]) for i in range(2)],
                 scope_status=status[h]))
+    outline_scope = "native_circles_and_finite_polyline_arcs" if discover_arcs else "native_circles"
+    if survey.get("endpoints"):
+        outline_scope += "_and_rechecked_reported_perimeters"
     return dict(identity=identity,scope=scope,
                 devices=[dict(devices[h],scope_status=status[h]) for h in sorted(included_devices)],
                 routes=route_rows,overlaps=overlaps,crossings=crossings,gaps=gaps,open_ends=open_ends,
                 marker_issues=marker_issues,contact_limitations=contacts["limitations"],
-                outline_scope="native_circles_and_rechecked_reported_perimeters" if survey.get("endpoints")
-                              else "native_circles_only_for_non_line_perimeters",
+                outline_scope=outline_scope,
                 scope_dispositions=dict(sorted(status.items())),
                 scope_boundary_qualification="research_only",physical_ports=None,circuit_approval=None)
