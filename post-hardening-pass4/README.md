@@ -63,3 +63,16 @@ For cases previously issuing against the private Golden fixture, project evidenc
 is checked with non-issuing replay. The duplicate and tamper assertions run with
 a separate synthetic plan and registry. Production approval storage and frozen
 project outputs are outside this fixture.
+
+## Real eligibility export regression
+
+Include `python -B -m unittest discover -s post-hardening-pass4/tests -v` in
+every contract regression alongside the fixed current-contract suite. To run
+only the real export checks, add `-p test_private_export.py`.
+
+Use the private acceptance checkout with the Pass 4 baseline, Pass 3 eligibility
+records, archived project sources, reporting policy and legacy Golden comparison
+inputs. The tests verify archived bytes and bind existing citations in memory
+before resolving each real input. They exercise the public v0.3 exporter and
+non-issuing replay. Missing evidence fails the regression. No operator receipt
+or regeneration of private records is needed.
