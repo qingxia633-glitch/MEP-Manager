@@ -36,6 +36,10 @@ def calculation_book(view):
     lines += table(["线型", "mm²", "直接标注根数的小计", "条件推导根数的小计", "共用工况成立时合计"],
                    [[r["model"], r["section_mm2"], num(r["direct_m"]), num(r["assumed_m"]),
                      num(r["combined_m"])] for r in s["wire_materials"]])
+    if "wire_combination" in s:
+        joint = s["wire_combination"]
+        lines += [f"导线合计采用 {len(joint['members'])} 条独立引下的局部条件，"
+                  f"组合证据 SHA-256 为 {joint['evidence']['sha256']}。配管方案另审。", ""]
     lines += ["## 逐母线明细", ""]
     details = []
     for r in view["rows"]:
