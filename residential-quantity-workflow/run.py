@@ -53,6 +53,29 @@ def reviewed_gap_trials(base, refs, identity):
     return result
 
 
+def frozen_survey(current, pins, base, expected_hash, survey_sources):
+    if expected_hash == pins["survey"]["sha256"]:
+        return current
+    from copy import deepcopy
+    from contacts import POLYLINE_MODE_FIELDS
+
+    original_pin = next((p for p in survey_sources if p["sha256"] == expected_hash), None)
+    if original_pin is None:
+        raise ValueError("foreign frozen window survey")
+    original = load_evidence(base, original_pin)
+    projection = deepcopy(current)
+    for name, definition in projection["geometry_definitions"].items():
+        previous = original["geometry_definitions"].get(name, {}).get("members", [])
+        for member, old in zip(definition["members"], previous):
+            if member["t"] == old["t"] == "POLYLINE":
+                for field in POLYLINE_MODE_FIELDS:
+                    if field not in old:
+                        member.pop(field, None)
+    if json.dumps(projection, sort_keys=True) != json.dumps(original, sort_keys=True):
+        raise ValueError("native survey changed outside supplemental polyline mode evidence")
+    return original
+
+
 def run(manifest_path, dwelling, floor, route=None, design_budget=None):
     start = perf_counter()
     base = manifest_path.resolve().parent
@@ -130,9 +153,11 @@ def run(manifest_path, dwelling, floor, route=None, design_budget=None):
     projected=perf_counter()
     instance_scope = {"building":drawing["building"], "floor":str(floor),
                       "dwelling":dwelling, "locator":locator}
-    budget=calculate_budget(inventory,params,spatial,library,confirmation_base=base,
-                            confirmation_pins=profile["evidence_files"] + profile.get("confirmation_sources", []),
-                            instance_scope=instance_scope)
+    def compute_inventory_budget(items, locations):
+        return calculate_budget(items,params,locations,library,confirmation_base=base,
+                                confirmation_pins=profile["evidence_files"] + profile.get("confirmation_sources", []),
+                                instance_scope=instance_scope)
+    budget=compute_inventory_budget(inventory,spatial)
     if vertical_sources:
         budget["local_vertical"] = analyze_local_vertical(
             base, vertical_sources, profile["evidence_files"], instance_scope, pins.get("spatial"),
@@ -166,7 +191,13 @@ def run(manifest_path, dwelling, floor, route=None, design_budget=None):
         scope = dict(instance_scope, drawing=identity, revision=drawing["revision"], manifest=digest(raw))
         def route_query(handle):
             return query(base, manifest, scope, survey, inventory, budget, handle)
-        return build_view(design_budget, result, route_query)
+        def replay_frozen_scenarios(expected_hash):
+            # Derive the historical quantities from the verified historical input.
+            original = frozen_survey(survey, pins, base, expected_hash, manifest.get("survey_sources", []))
+            old = build_inventory(original, identity, locator, manifest["vocabulary"], discover_arcs=False)
+            positions = evaluate(old, witness, manifest.get("registration_selectors"))
+            return compute_inventory_budget(old, positions)["scenarios"]
+        return build_view(design_budget, result, route_query, replay_frozen=replay_frozen_scenarios)
     return result
 
 

@@ -299,12 +299,13 @@ def frozen_components(cases, lighting):
     return variants.pop()
 
 
-def historical(base, pin, result, window_keys):
+def historical(base, pin, result, window_keys, *, replay_frozen=None):
     if not pin:
         return None
     old = load_evidence(base, pin)
+    old_survey = old["inputs"]["sources"]["survey"]
     if (any(old[k] != result[k] for k in ("identity", "building", "floor", "dwelling", "locator"))
-            or old["inputs"]["sources"]["survey"] != result["inputs"]["sources"]["survey"]):
+            or replay_frozen is None and old_survey != result["inputs"]["sources"]["survey"]):
         raise ValueError("foreign frozen window observation")
     old_ids = {key(dict(r["identity"], owner=r["owner"])) for r in old["inventory"]["routes"]}
     if old_ids != window_keys:
@@ -313,7 +314,8 @@ def historical(base, pin, result, window_keys):
     current_lighting = {r["handle"] for r in result["inventory"]["routes"]
                         if key(dict(r["identity"],owner=r["owner"])) in window_keys and r["layer_kind"] == "lighting"}
     observed = frozen_components(old["budget"]["scenarios"], lighting)
-    if lighting != current_lighting or observed != frozen_components(result["budget"]["scenarios"], current_lighting):
+    scenarios = replay_frozen(old_survey) if replay_frozen is not None else result["budget"]["scenarios"]
+    if lighting != current_lighting or observed != frozen_components(scenarios, current_lighting):
         raise ValueError("frozen quantities or population differ from independent window replay")
     components, quantity = observed
     handles = [v[0] for v in components]
@@ -342,7 +344,7 @@ def spatial_only(source, states):
                 formal_wire=None, formal_conduit=None, procurement=None)
 
 
-def build_view(view_path, result, topology):
+def build_view(view_path, result, topology, *, replay_frozen=None):
     from route_intervals import run as spatial_query
     from json import loads
     view = loads(view_path.read_bytes())
@@ -390,7 +392,7 @@ def build_view(view_path, result, topology):
             row = route_row(line, budgets[line["handle"]], graph, verticals.get(rk), states)
         row["region_intervals"] = [region["routes"][uid] for region in regions]
         rows.append(row)
-    frozen = historical(base, view.get("historical"), result, window_keys)
+    frozen = historical(base, view.get("historical"), result, window_keys, replay_frozen=replay_frozen)
     summary = aggregate(rows)
     for metric, name in (("body","body"),("window_lighting","window")):
         uncertain = [r["identity"] for r in rows if "unresolved" in r["region_classes"][name]
