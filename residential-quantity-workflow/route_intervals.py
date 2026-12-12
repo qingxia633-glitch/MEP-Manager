@@ -241,7 +241,7 @@ def load_region(base, spec, identity, survey_window, witness_bases=None, manifes
     return meta, points, covers
 
 
-def run(manifest_path, regions_path):
+def run(manifest_path, regions_path, *, domains=None):
     manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     base = manifest_path.resolve().parent
     drawing, pins = manifest["drawing"], manifest["sources"]
@@ -303,6 +303,8 @@ def run(manifest_path, regions_path):
         ref = (meta["id"], meta["version"])
         require(ref not in used, "duplicate region version")
         used.add(ref)
+        if domains is not None:
+            domains[ref] = (boundary, coverage)
         meta["devices"], meta["routes"] = {}, {}
         for key, dev in devices.items():
             geom, state = classify(xy(dev["record"]["point"][:2]), boundary, coverage)

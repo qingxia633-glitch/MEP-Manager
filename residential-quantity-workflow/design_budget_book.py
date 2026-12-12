@@ -33,9 +33,27 @@ def calculation_book(view):
         metrics.append(["旧窗冻结值（独立统计）", f"{ratio(old)}，{num(old['wire_m'])} 单线米"])
     lines += table(["统计口径", "结果"], metrics)
     lines += table(["分类", "唯一母线数"], [(v, s["classes"].get(k, 0)) for k,v in LABEL.items()])
-    lines += table(["线型", "mm²", "直接标注根数的小计", "条件推导根数的小计", "共用工况成立时合计"],
-                   [[r["model"], r["section_mm2"], num(r["direct_m"]), num(r["assumed_m"]),
-                     num(r["combined_m"])] for r in s["wire_materials"]])
+    if "paired_gap" in s:
+        gap = s["paired_gap"]
+        lines += table(["线型", "mm²", "原段直接根数", "原段条件根数", "避让恢复一次", "相容时单线米"],
+                       [[r["model"], r["section_mm2"], num(r["direct_m"]), num(r["assumed_m"]),
+                         num(r.get("recovery_m")), num(r["combined_m"])] for r in s["wire_materials"]])
+        pair = [e["route"]["handle"] + " / " + e["end"] for e in gap["ends"]]
+        evidence = "条件解释" if gap["material"]["basis"] == "conditional" else "两侧直接标注"
+        lines += ["## 同顶板单跨避让", "",
+                  f"**{' 至 '.join(pair)}** 跨 {gap['crossed']['handle']}。两端保持开放，"
+                  "按灯间绘图避让、同轴同行、无附加高差试算。若需绕行或存在支接，整组撤回。",
+                  "", f"两原段小计 {num(gap['native_wire_m'])} 单线米。"
+                  f"恢复 {gap['length_m']} m × {gap['material']['count']} 根（{evidence}）"
+                  f"＝ {num(gap['wire_m'])} 单线米。成组 **{num(gap['group_wire_m'])} 单线米**。",
+                  "", "恢复分量不增加母线数，不建立电气连接，不另列配管、清单或采购量。",
+                  "", f"恢复标识 `{gap['id']}`，设计审核记录 SHA-256 `{gap['review_sha256']}`。", ""]
+        if gap["combination"] == "unresolved":
+            lines += ["组合证据不足，仅列分段与本组试算，跨组总量留空。", ""]
+    else:
+        lines += table(["线型", "mm²", "直接标注根数的小计", "条件推导根数的小计", "共用工况成立时合计"],
+                       [[r["model"], r["section_mm2"], num(r["direct_m"]), num(r["assumed_m"]),
+                         num(r["combined_m"])] for r in s["wire_materials"]])
     if "wire_combination" in s:
         joint = s["wire_combination"]
         lines += [f"导线合计采用 {len(joint['members'])} 条独立引下的局部条件，"
