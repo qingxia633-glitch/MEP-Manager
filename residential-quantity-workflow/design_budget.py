@@ -267,7 +267,7 @@ def interval_states(pieces, footprint_covered):
     return classes or {"unresolved"}
 
 
-def route_row(native, budget, topo, vertical, regions):
+def route_row(native, budget, topo, vertical, regions, *, paired_gap=None):
     ident = topo["route"]
     if ident != dict(native["identity"], owner=native["owner"]):
         raise ValueError("foreign budget route")
@@ -308,7 +308,15 @@ def route_row(native, budget, topo, vertical, regions):
     elif chosen and pairing == "switch_drop":
         path = chosen["conditional_path_m"]
         hypothesis = "普通完成面、一般板顶、板中管轴、底边代理、一次转墙"
-    competing = bool(topo["geometric_intersections"]["overlaps"] or topo["geometric_intersections"]["gaps"]
+    gaps = topo["geometric_intersections"]["gaps"]
+    if paired_gap is not None:
+        if (pairing != "paired_horizontal" or vertical or gaps != [paired_gap["observation"]]
+                or ident not in [e["route"] for e in paired_gap["ends"]]):
+            raise ValueError("unresolved or competing pair path")
+        path = horizontal
+        hypothesis = "同顶板 CC 灯盒间全程同行，无额外引下。仅本对避让恢复一次，详见独立分量"
+        gaps = []
+    competing = bool(topo["geometric_intersections"]["overlaps"] or gaps
                      or count_info["alternative"] is not None or material.get("count_status") in
                      {"conflicting", "invalid_binding"} or sum(s["standard_case"] for s in alternatives) > 1)
     if competing:
@@ -357,7 +365,8 @@ def route_row(native, budget, topo, vertical, regions):
                 native_material=own, capture_sha256=material.get("capture_sha256"),
                 wire_m=wire, conduits=options, geometry_competition=topo["geometric_intersections"],
                 formula="H=原生长度(mm)/1000；P=H+V；W=P×N（全程同行）",
-                contract=contract_items(topo["contract_context"], pipe if full_body and lighting else None, wire),
+                contract=contract_items(topo["contract_context"], pipe if full_body and lighting else None,
+                                        None if paired_gap else wire),
                 reasons=reason, rules=budget["rules"], formal_wire=None, formal_conduit=None, procurement=None)
 
 
@@ -431,7 +440,7 @@ def spatial_only(source, states):
                 formal_wire=None, formal_conduit=None, procurement=None)
 
 
-def build_view(view_path, result, topology, *, replay_frozen=None):
+def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=None):
     from route_intervals import run as spatial_query
     from json import loads
     view = loads(view_path.read_bytes())
@@ -443,7 +452,8 @@ def build_view(view_path, result, topology, *, replay_frozen=None):
     for k in ("spatial_project", "regions"):
         load_evidence(base, view[k], binary=True)
         paths.append(base / view[k]["path"])
-    spatial = spatial_query(*paths)
+    domains = {}
+    spatial = spatial_query(*paths, domains=domains) if "paired_gap" in view else spatial_query(*paths)
     if (spatial["identity"] != result["identity"] or spatial["building"] != result["building"]
             or spatial["survey_source"]["sha256"] != result["inputs"]["sources"]["survey"]):
         raise ValueError("spatial survey differs from budget inventory")
@@ -452,6 +462,16 @@ def build_view(view_path, result, topology, *, replay_frozen=None):
     regions = [body, window]
     native = {key(dict(r["identity"], owner=r["owner"])):r for r in result["inventory"]["routes"]}
     budgets = {r["handle"]:r for r in result["budget"]["routes"]}
+    group, parents = None, set()
+    if "paired_gap" in view:
+        from paired_gap import REVIEWS, read_case, validate_scope, prepare, finish
+        case = read_case(view["paired_gap"])
+        validate_scope(case, view, result["inputs"])
+        trial = replay_gap(REVIEWS, case["observations"])
+        group = prepare(case, result["inventory"], trial, spatial, domains[tuple(view["body"])])
+        parents = {key(e["route"]) for e in group["ends"]}
+        handles = {e["route"]["handle"] for e in group["ends"]}
+        budgets.update({r["handle"]: r for r in trial["routes"] if r["handle"] in handles})
     verticals = {key(v["route"]):v for v in result["budget"].get("local_vertical", {}).get("routes", [])}
     rows, window_keys, outside_unqualified = [], set(), []
     for uid, source in spatial["routes"].items():
@@ -476,7 +496,8 @@ def build_view(view_path, result, topology, *, replay_frozen=None):
             graph = topology(ident["handle"])
             if graph["native_geometry"] != source["native"]:
                 raise ValueError("spatial and electrical native geometry differ")
-            row = route_row(line, budgets[line["handle"]], graph, verticals.get(rk), states)
+            row = route_row(line, budgets[line["handle"]], graph, verticals.get(rk), states,
+                            paired_gap=group if rk in parents else None)
         row["region_intervals"] = [region["routes"][uid] for region in regions]
         rows.append(row)
     frozen = historical(base, view.get("historical"), result, window_keys, replay_frozen=replay_frozen)
@@ -486,6 +507,8 @@ def build_view(view_path, result, topology, *, replay_frozen=None):
         apply_wire_combination(base, view["wire_combination"], view["scope"],
                                result["inputs"]["manifest"], geometry, rows, summary,
                                fact_registers={k: v["fact_register"] for k, v in verticals.items()})
+    if parents:
+        finish(group, case, rows, summary, view)
     for metric, name in (("body","body"),("window_lighting","window")):
         uncertain = [r["identity"] for r in rows if "unresolved" in r["region_classes"][name]
                      and not (set(r["region_classes"][name]) & {"inside","boundary"})

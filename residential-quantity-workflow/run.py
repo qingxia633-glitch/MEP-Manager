@@ -34,7 +34,7 @@ def verify_anchor(base, source, fields, locator, snapshot):
         raise ValueError("dwelling label and panel differ from verified locator evidence")
 
 
-def reviewed_gap_trials(base, refs, identity):
+def reviewed_gap_trials(base, refs, identity, *, reports=None):
     """Read scoped conditional trial pairs, independently of the discovered inventory."""
     result=[]
     for ref in refs:
@@ -48,9 +48,35 @@ def reviewed_gap_trials(base, refs, identity):
         hits=observation["finite_crossings"]
         if len(hits)!=1:
             raise ValueError("trial record lacks unique crossed edge")
+        if reports is not None:
+            source = report["native_geometry"]
+            geometry = load_evidence((base / ref["source"]["path"]).parent, source)
+            index = load_evidence(base, ref["source_index"])
+            if (report["original"] != identity or geometry["snapshot"] != identity
+                    or geometry["source_sha256"] != ref["source_index"]["sha256"]
+                    or field_at(index, ref["snapshot_field"]) != identity["snapshot"]):
+                raise ValueError("foreign original gap report")
+            clause = field_at(index, ref["count_clause_field"])
+            if not clause or clause != ref["count_clause"]:
+                raise ValueError("wrong reviewed count clause")
+            reports.append(dict(geometry=geometry, source=source, hit=hits[0], first=ends[0][0]))
         result.append(dict(identity,parents=[h for h,_ in ends],endpoints=ends,crossed=hits[0]["handle"],
                            evidence_ref=ref["source"],status="conditional_pair_review_only"))
     return result
+
+
+def replay_pair(base, refs, identity, params, compute):
+    """Replay only one reviewed budget hypothesis. Never change the source profile."""
+    reports = []
+    trials = reviewed_gap_trials(base, refs, identity, reports=reports)
+
+    def signature(t):
+        return tuple(sorted(map(tuple, t["endpoints"]))), t["crossed"]
+
+    if len({signature(t) for t in trials + params.get("gap_trials", [])}) != 1 or not trials:
+        raise ValueError("missing or competing gap trials")
+    result = compute(dict(params, gap_trials=trials[:1], assumptions=dict(params["assumptions"], gap_trial=True)))
+    return dict(result, gap_reviews=reports)
 
 
 def frozen_survey(current, pins, base, expected_hash, survey_sources):
@@ -153,8 +179,8 @@ def run(manifest_path, dwelling, floor, route=None, design_budget=None):
     projected=perf_counter()
     instance_scope = {"building":drawing["building"], "floor":str(floor),
                       "dwelling":dwelling, "locator":locator}
-    def compute_inventory_budget(items, locations):
-        return calculate_budget(items,params,locations,library,confirmation_base=base,
+    def compute_inventory_budget(items, locations, profile_params=params):
+        return calculate_budget(items,profile_params,locations,library,confirmation_base=base,
                                 confirmation_pins=profile["evidence_files"] + profile.get("confirmation_sources", []),
                                 instance_scope=instance_scope)
     budget=compute_inventory_budget(inventory,spatial)
@@ -197,7 +223,11 @@ def run(manifest_path, dwelling, floor, route=None, design_budget=None):
             old = build_inventory(original, identity, locator, manifest["vocabulary"], discover_arcs=False)
             positions = evaluate(old, witness, manifest.get("registration_selectors"))
             return compute_inventory_budget(old, positions)["scenarios"]
-        return build_view(design_budget, result, route_query, replay_frozen=replay_frozen_scenarios)
+        def replay_review(directory, refs):
+            return replay_pair(directory, refs, identity, params,
+                               lambda p: compute_inventory_budget(inventory, spatial, p))
+        return build_view(design_budget, result, route_query, replay_frozen=replay_frozen_scenarios,
+                          replay_gap=replay_review)
     return result
 
 
