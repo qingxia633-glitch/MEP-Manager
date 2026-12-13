@@ -181,6 +181,12 @@ def apply_wire_combination(base, pin, scope, manifest_sha256, native, rows, summ
                       scenario=chosen["id"], datum=chosen["datum"])
         reviewed = dict(route=witness["route"], device=witness["local_switch"], end=witness["end"],
                         scenario=witness["mode"], datum=witness["datum"])
+        if "switch_count" in row:
+            audit = row["switch_count"]
+            if (audit["manifest_sha256"] != manifest_sha256 or case.get("switch_counts") != audit["sha256"]
+                    or witness.get("switch_counts") != audit["sha256"]
+                    or witness["selected_scenario"]["sha256"] != src["sheet"]["sha256"]):
+                raise ValueError("wire combination lacks the switch count binding")
         if chosen.get("axis_basis") == "budget_axis":
             audit = chosen["axis_review"]
             if (chosen["standard_case"] or audit["manifest_sha256"] != manifest_sha256
@@ -283,7 +289,7 @@ def interval_states(pieces, footprint_covered):
     return classes or {"unresolved"}
 
 
-def route_row(native, budget, topo, vertical, regions, *, paired_gap=None):
+def route_row(native, budget, topo, vertical, regions, *, paired_gap=None, switch_case=None):
     ident = topo["route"]
     if ident != dict(native["identity"], owner=native["owner"]):
         raise ValueError("foreign budget route")
@@ -303,6 +309,14 @@ def route_row(native, budget, topo, vertical, regions, *, paired_gap=None):
     match = re.fullmatch(r"\s*([1-9]\d*)\s*[xX×*]\s*(\d+(?:\.\d+)?)\s*", str(own.get("wire_size", "")))
     section = match[2] if match and Decimal(match[2]) > 0 else None
     model = own.get("wire_type")
+    switch = None
+    if switch_case is not None:
+        from switch_count import resolve
+        switch = resolve(switch_case, native, budget, topo, vertical)
+        count = switch["expression"]["preferred"]
+        if not section or count != int(match[1]):
+            raise ValueError("different native switch size")
+        basis = "conditional"
     alternatives, chosen = select_vertical(vertical)
     body, window = regions
     full_body = body == {"inside"}
@@ -341,7 +355,7 @@ def route_row(native, budget, topo, vertical, regions, *, paired_gap=None):
         if pairing != "switch_drop" or any(a["horizontal_m"] != horizontal for a in alternatives):
             raise ValueError("foreign budget axis route or length")
         competing |= sum(a["purpose"] == "candidate" for a in alternatives) > 1
-        if chosen and basis != "direct":
+        if chosen and basis != "direct" and switch is None:
             raise ValueError("reviewed design axis requires a direct count")
     if competing:
         reason.append("根数、断口、重合用途或转墙侧证据存在竞争，见逐段来源")
@@ -363,8 +377,10 @@ def route_row(native, budget, topo, vertical, regions, *, paired_gap=None):
     for s in alternatives:
         if s["purpose"] == "proxy":
             s["proxy_wire_m"] = (exact(s["geometric_trial_path_m"], count)
-                                 if lighting and full_body and not competing and basis == "direct"
+                                 if lighting and full_body and not competing and (basis == "direct" or switch)
                                  and model and section else None)
+        if switch and not competing and full_body and s["purpose"] == "sensitivity":
+            s["switch_count_sensitivity_m"] = exact(s["geometric_trial_path_m"], count)
         s["native_count_sensitivity_m"] = (
             exact(s["geometric_trial_path_m"] if s.get("axis_review") and s["purpose"] == "sensitivity"
                   else s["conditional_path_m"], material["self_count"])
@@ -396,7 +412,8 @@ def route_row(native, budget, topo, vertical, regions, *, paired_gap=None):
                 formula="H=原生长度(mm)/1000；P=H+V；W=P×N（全程同行）",
                 contract=contract_items(topo["contract_context"], pipe if full_body and lighting else None,
                                         None if paired_gap else wire),
-                reasons=reason, rules=budget["rules"], formal_wire=None, formal_conduit=None, procurement=None)
+                reasons=reason, rules=budget["rules"], formal_wire=None, formal_conduit=None, procurement=None,
+                **({"switch_count": switch} if switch else {}))
 
 
 def region_observations(spatial, selector, kind):
@@ -469,7 +486,7 @@ def spatial_only(source, states):
                 formal_wire=None, formal_conduit=None, procurement=None)
 
 
-def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=None):
+def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=None, switch_params=None):
     from route_intervals import run as spatial_query
     from json import loads
     view = loads(view_path.read_bytes())
@@ -511,6 +528,10 @@ def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=No
                 raise ValueError("axis review cannot replace an existing vertical record")
             verticals[identity] = record
             added.add(identity)
+    switches = {}
+    if "switch_counts" in view:
+        from switch_count import reviewed_switches
+        switches = reviewed_switches(view, result, switch_params)
     rows, window_keys, outside_unqualified = [], set(), []
     for uid, source in spatial["routes"].items():
         ident = source["identity"]
@@ -535,9 +556,12 @@ def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=No
             if graph["native_geometry"] != source["native"]:
                 raise ValueError("spatial and electrical native geometry differ")
             row = route_row(line, budgets[line["handle"]], graph, verticals.get(rk), states,
-                            paired_gap=group if rk in parents else None)
+                            paired_gap=group if rk in parents else None,
+                            switch_case=switches.pop(line["handle"], None))
         row["region_intervals"] = [region["routes"][uid] for region in regions]
         rows.append(row)
+    if switches:
+        raise ValueError("unobserved switch count route")
     if added - {key(r["identity"]) for r in rows if r["vertical_sources"]}:
         raise ValueError("unobserved budget axis route")
     frozen = historical(base, view.get("historical"), result, window_keys, replay_frozen=replay_frozen)

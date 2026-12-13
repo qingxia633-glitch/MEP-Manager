@@ -212,6 +212,10 @@ def finish(group, case, rows, summary, view):
         prior = proof["prior"]
         require(len(prior) == len(complete) and {key(i) for i in prior} == complete.keys(),
                 "incompatible prior population")
+        for row in complete.values():
+            if "switch_count" in row:
+                require(proof.get("switch_counts") == row["switch_count"]["sha256"],
+                        "incompatible prior switch count evidence")
         if "wire_combination" in summary:
             require(proof["wire_combination_sha256"] == summary["wire_combination"]["source"]["sha256"],
                     "incompatible drop evidence")

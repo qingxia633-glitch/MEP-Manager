@@ -79,13 +79,33 @@ def calculation_book(view):
                           f"完成面 {a['local_finish_m']} m，面板底边代理 {a['entry_m']} m。",
                           f"净引下 {a['axis_m']} − {a['entry_m']} = {a['distance_m']} m。"]
                 if a["proxy_wire_m"] is not None:
-                    lines += [f"直标 {r['count']} 根同行，{r['model']} {r['section_mm2']} mm²。"
+                    label = "未标条件" if "switch_count" in r else "直标"
+                    lines += [f"{label} {r['count']} 根同行，{r['model']} {r['section_mm2']} mm²。"
                               f"{r['count']} × ({r['horizontal_m']} + {a['distance_m']})"
                               f" = {a['proxy_wire_m']} ≈ **{num(a['proxy_wire_m'])} 单线米**。"]
                 else:
                     lines += ["导线代理量未定，见本段缺证及竞争项。"]
                 lines += ["", "构造限制　" + "、".join(review["limitations"]),
                           "待核　" + "、".join(review["open_items"]), ""]
+    reviewed = [r for r in view["rows"] if "switch_count" in r]
+    if reviewed:
+        lines += ["## 未标开关条件根数", "",
+                  "仅作设计解释。全段同行，不裁定实际端子、控制配对或回路。轴位互斥，敏感性不汇总。", ""]
+        for r in reviewed:
+            audit = r["switch_count"]
+            item = audit["record"]
+            lines += [f"### {r['identity']['handle']} · {item['switch_type']}（图例 {item['legend_row']}）", "",
+                      f"开关 {item['switch']['handle']}，灯具 {item['lamp']['handle']}。"
+                      f"未标，假定共相 1 根加 {item['returns']} 根返回线，全程 {r['count']} 根。",
+                      "限制　" + "、".join(item["limitations"]),
+                      f"登记 {audit['sha256']}，原文 {audit['source']['sha256']}。", ""]
+            lines.extend(f"- {k}　{text}" for k,text in audit["clauses"].items())
+            lines.append("")
+            for a in r["vertical_alternatives"]:
+                if a.get("switch_count_sensitivity_m") is not None:
+                    lines += [f"- {a['id']}　{r['count']} × ({r['horizontal_m']} + {a['distance_m']})"
+                              f" ≈ {num(a['switch_count_sensitivity_m'])} 单线米（仅对照）"]
+            lines.append("")
     lines += ["## 逐母线明细", ""]
     details = []
     for r in view["rows"]:
@@ -128,7 +148,8 @@ def calculation_book(view):
                 review = a["axis_review"]
                 lines.append(f"- {a['id']} · 显式预算轴（非实测），登记 {review['sha256']}。")
                 if a["purpose"] == "sensitivity":
-                    lines.append("  仅作几何与自身字段敏感性对照。"
+                    title = "  仅作敏感性对照。" if "switch_count" in r else "  仅作几何与自身字段敏感性对照。"
+                    lines.append(title
                                  + "、".join(review["limitations"] + review["open_items"]))
         if r["wire_m"]:
             lines += [f"条件计算　{r['path_m']} m × {r['count']} = **{r['wire_m']} 单线米**。",
