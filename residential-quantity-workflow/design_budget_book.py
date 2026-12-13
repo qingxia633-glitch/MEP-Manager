@@ -20,6 +20,11 @@ def table(headers, rows):
     return [line(headers), line(["---"]*len(headers)), *(line(r) for r in rows), ""]
 
 
+def pending(scenario):
+    return "、".join("构造待核（见轴位登记）" if reason == "budget_construction_pending" else reason
+                    for reason in scenario["unresolved"])
+
+
 def calculation_book(view):
     s, loc = view["summary"], view["scope"]
     lines = ["# 住宅逐段设计预算计算书", "",
@@ -58,6 +63,29 @@ def calculation_book(view):
         joint = s["wire_combination"]
         lines += [f"导线合计采用 {len(joint['members'])} 条独立引下的局部条件，"
                   f"组合证据 SHA-256 为 {joint['evidence']['sha256']}。配管方案另审。", ""]
+    if "length_proxies" in s:
+        stats = s["length_proxies"]
+        lines += ["## B 类 · 设计预算计长代理（独立列示）", "",
+                  f"{stats['routes']} 条母线，{stats['alternatives']} 个互斥或独立方案。"
+                  "不合计，不计入完整条件导线、覆盖率、清单、签发或采购。"
+                  "图示平长加一次引下，未含未知绕行或额外竖向分量。", ""]
+        for r in view["rows"]:
+            for a in r["vertical_alternatives"]:
+                if "proxy_wire_m" not in a:
+                    continue
+                review = a["axis_review"]
+                lines += [f"### {r['identity']['handle']} · {a['id']}", "",
+                          f"{review['span']}，{review['side']}。标高基准 {a['datum']}，"
+                          f"完成面 {a['local_finish_m']} m，面板底边代理 {a['entry_m']} m。",
+                          f"净引下 {a['axis_m']} − {a['entry_m']} = {a['distance_m']} m。"]
+                if a["proxy_wire_m"] is not None:
+                    lines += [f"直标 {r['count']} 根同行，{r['model']} {r['section_mm2']} mm²。"
+                              f"{r['count']} × ({r['horizontal_m']} + {a['distance_m']})"
+                              f" = {a['proxy_wire_m']} ≈ **{num(a['proxy_wire_m'])} 单线米**。"]
+                else:
+                    lines += ["导线代理量未定，见本段缺证及竞争项。"]
+                lines += ["", "构造限制　" + "、".join(review["limitations"]),
+                          "待核　" + "、".join(review["open_items"]), ""]
     lines += ["## 逐母线明细", ""]
     details = []
     for r in view["rows"]:
@@ -90,11 +118,18 @@ def calculation_book(view):
                   f"水平原精度 {r['horizontal_m']} m。局部来源 {r['vertical_sources']['sheet']['sha256']}。", ""]
         lines += table(["工况","用途","总板厚 m","板顶 m","完成面 m","管轴 m","孔口代理 m","净引下 m",
                         "几何相加 m","可列条件全段 m","自身根数敏感性（单线米）","构造未决"],
-                       [[a["id"], {"candidate":"候选","sensitivity":"敏感性"}.get(a["purpose"],a["purpose"]),
+                       [[a["id"], {"candidate":"候选","sensitivity":"敏感性","proxy":"计长代理"}.get(a["purpose"],a["purpose"]),
                          a["total_slab_m"],a["slab_top_m"],a["local_finish_m"],a["axis_m"],a["entry_m"],
                          num(a["distance_m"]),num(a["geometric_trial_path_m"]),num(a["conditional_path_m"]),
-                         num(a["native_count_sensitivity_m"]), "、".join(a["unresolved"]) or "—"]
+                         num(a["native_count_sensitivity_m"]), pending(a) or "—"]
                         for a in r["vertical_alternatives"]])
+        for a in r["vertical_alternatives"]:
+            if "axis_review" in a:
+                review = a["axis_review"]
+                lines.append(f"- {a['id']} · 显式预算轴（非实测），登记 {review['sha256']}。")
+                if a["purpose"] == "sensitivity":
+                    lines.append("  仅作几何与自身字段敏感性对照。"
+                                 + "、".join(review["limitations"] + review["open_items"]))
         if r["wire_m"]:
             lines += [f"条件计算　{r['path_m']} m × {r['count']} = **{r['wire_m']} 单线米**。",
                       f"其中一次引下采用{r['wire_hypothesis']}。", ""]
