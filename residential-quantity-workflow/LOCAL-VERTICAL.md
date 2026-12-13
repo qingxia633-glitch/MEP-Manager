@@ -27,3 +27,78 @@ For the BX contract evidence, QD.004 includes the specified slab/wall vertical d
 ## Verification
 
 Run `python -B -m unittest discover -s residential-quantity-workflow/tests -p test_local_vertical.py -v` from the repository root. The synthetic cases exercise independent elevations, scoped source bindings, conflicting support sides, missing evidence, direct inlets, proxies and precast embedment. The real project’s private acceptance inputs use the same CLI as any other dwelling.
+
+## Explicit budget axis V0.1
+
+**Contract.** A design-budget view may request one reviewed set by its lowercase SHA-256
+in `budget_axes`. The installed `reviewed-budget-axes/<digest>.json` is independent of
+query input. Its version 1 `design_budget_axes` record binds the manifest, exact scope,
+body, window, regions and spatial project digests, a pinned vertical sheet and its
+`sources` (paths relative to the registry or absolute). The source set includes the
+independent fact register. Reuse the inventory, registration and local-level checks.
+Do not modify the project manifest or replace any existing vertical record. Protect the
+installation, dependencies, review directories and parent directories before deployment.
+A digest proves file integrity. Reviewer identity and control of the installation remain
+external deployment conditions.
+
+**Invariants.** Each new sheet scenario uses its own `budget_axis` assumption. A typed
+field in a separate pinned source binds the subject, registration, manifest, case,
+selected fact keys, span, side, value, unit, datum, purpose, limitations and open items.
+Use a panel-bottom proxy and one scoped ceiling-to-switch endpoint transition. Convert
+absolute elevations to metres once. Compute V = axis − local finish − mounting height.
+Use the full native H and directly marked n. Do not add a bend, bypass or second drop.
+
+| Purpose | Scope | Result |
+|---|---|---|
+| `proxy` | reviewed length only | B, separately report n × (H + V) and unknown detours. No conditional full path, materials subtotal, contract quantity or coverage credit. |
+| `sensitivity` | comparison only | C, geometry and separately labelled native-field sensitivity. No inferred switch count. |
+| `candidate` | independently substantiated design route | A only for one compatible reviewed full-interval design, resolved construction, unique direct count and all existing gates. Revalidate every multi-drop member and the gap prior set. |
+| Physical observations and issuance | existing contracts only | D stays separate. No new observations, construction results or authority. |
+
+**Failure.** Reject unregistered, altered, mis-scoped or ambiguous evidence. Keep known
+limitations and open engineering questions visible. A screen or proxy cannot change into
+a complete design by supplying a different elevation. Alternatives never add together.
+Ordinary midplane and physical observation semantics remain unchanged.
+
+**Acceptance.** Exercise the real CLI with and without the opt-in, compare the prior JSON
+and Markdown byte for byte and recalculate raw lengths independently. Use synthetic
+direct-entry tests for changed evidence with recomputed pins, scope and instance
+substitution, units, missing construction review, mutual exclusion, old combination
+proofs, gap coexistence and a legitimate non-midplane complete case. No new switch count
+rule or production quantity.
+
+### Registration and selection
+
+Add the review digest only to the existing `--design-budget` view. Keep the original
+`scope`, `body` and `window` in the register and bind `regions_sha256` and
+`spatial_project_sha256`. Use a `sheet` pin and the existing independent `fact_register`
+format. For each scenario, select one axis fact with role `budget_axis`, basis
+`assumption`, approval `research_only`, span scope, datum, unit and evidence.
+Its first citation must resolve to a typed `budget_axis` object containing `subject`
+(including end and datum), `manifest_sha256`, `registration_sha256`, the exact
+`scenario`, `span`, `side`, `unit` (m or mm), `value` (decimal string or integer),
+`limitations` and `open_items`. A proxy needs both nonempty lists. The `length_only`
+span applicability is reserved for proxies. A sensitivity case cannot approve a count.
+
+For reviewed axes, annotated numeric sources must match a whole signed decimal
+with optional h= for thickness or 底边距地 for mounting height. Units m, mm, 米,
+毫米 and ㎜ must agree with the register. Only a mounting height may include
+安装 after a unit. Recorded affixes must match the parsed boundaries exactly.
+Unsupported annotations require a separate numeric field.
+The bottom proxy accepts only
+`panel_bottom` or `not_physical_port` and any explicit reference must be
+`panel_bottom`. Neither value represents a measured inlet.
+
+A full candidate requires empty issue lists and a second citation in a different
+source. Its `compatible_design_route` detail must repeat the entire `axis` object and
+the selected `turn`, cover `interval` [0, 1], and identify the coordinated `clearance`
+(section, clear status, min_axis_m and max_axis_m) and `transition` (node and
+one_drop_no_detour path). These are reviewed design inputs. The calculation does
+not infer structural feasibility. A combination with such a member binds the same
+`budget_axes` digest on both the combination and its relevant witness, and the exact
+selection sheet on that witness. Any previously reviewed pair must still match the
+complete prior member set and updated drop proof.
+
+For proxies read `vertical_alternatives[].proxy_wire_m` and the scoped
+`axis_review` fields. The optional `summary.length_proxies` reports route and
+scenario counts only. Run `python -B -m unittest discover -s residential-quantity-workflow/tests -p test_budget_axis.py -v`.

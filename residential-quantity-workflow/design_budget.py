@@ -61,7 +61,8 @@ def select_vertical(record):
                            for k in ("top_offset", "finish_offset")))
         item = dict(scenario, standard_case=matches)
         alternatives.append(item)
-        if matches:
+        if matches or (scenario.get("axis_review") and scenario["axis_basis"] == "budget_axis"
+                       and scenario["purpose"] == "candidate" and scenario["status"] == "conditional"):
             primary.append(item)
     return alternatives, primary[0] if len(primary) == 1 else None
 
@@ -180,8 +181,17 @@ def apply_wire_combination(base, pin, scope, manifest_sha256, native, rows, summ
                       scenario=chosen["id"], datum=chosen["datum"])
         reviewed = dict(route=witness["route"], device=witness["local_switch"], end=witness["end"],
                         scenario=witness["mode"], datum=witness["datum"])
+        if chosen.get("axis_basis") == "budget_axis":
+            audit = chosen["axis_review"]
+            if (chosen["standard_case"] or audit["manifest_sha256"] != manifest_sha256
+                    or case.get("budget_axes") != audit["sha256"]
+                    or witness.get("budget_axes") != audit["sha256"]
+                    or witness["selected_scenario"]["sha256"] != src["sheet"]["sha256"]):
+                raise ValueError("wire combination lacks the reviewed axis binding")
+        elif not chosen["standard_case"]:
+            raise ValueError("wire combination does not bind the selected drop")
         if (member != actual or reviewed != actual or chosen["purpose"] != "candidate"
-                or not chosen["standard_case"] or chosen["status"] != "conditional"
+                or chosen["status"] != "conditional"
                 or chosen["conditional_path_m"] is None or chosen["conditional_path_m"] != row["path_m"]):
             raise ValueError("wire combination does not bind the selected drop")
         verify_drop_source(proof_dir, witness, member, chosen, instance,
@@ -245,11 +255,17 @@ def aggregate(rows):
     def coverage(candidates):
         return dict(numerator=sum(r["classification"] == "complete" for r in candidates),
                     denominator=len(candidates))
-    return dict(classes=dict(Counter(r["classification"] for r in rows)),
-                body=coverage([r for r in rows if r["in_body"]]),
-                window_lighting=coverage([r for r in rows if r["in_window"] and r["layer"] == "lighting"]),
-                wire_materials=materials, exclusive_conduit_schemes=options,
-                compatible_combination=compatible, whole_dwelling_coverage=None)
+    summary = dict(classes=dict(Counter(r["classification"] for r in rows)),
+                   body=coverage([r for r in rows if r["in_body"]]),
+                   window_lighting=coverage([r for r in rows if r["in_window"] and r["layer"] == "lighting"]),
+                   wire_materials=materials, exclusive_conduit_schemes=options,
+                   compatible_combination=compatible, whole_dwelling_coverage=None)
+    proxies = [(key(r["identity"]), a["proxy_wire_m"]) for r in rows
+               for a in r.get("vertical_alternatives", []) if "proxy_wire_m" in a]
+    if proxies:
+        summary["length_proxies"] = dict(routes=len({k for k, _ in proxies}), alternatives=len(proxies),
+                                         calculated=sum(q is not None for _, q in proxies), combined_m=None)
+    return summary
 
 
 def pipe_component(handle, length, overlaps):
@@ -307,7 +323,9 @@ def route_row(native, budget, topo, vertical, regions, *, paired_gap=None):
                 hypothesis += "；防水防尘灯假定吸顶，单独引下或壁装时须重算"
     elif chosen and pairing == "switch_drop":
         path = chosen["conditional_path_m"]
-        hypothesis = "普通完成面、一般板顶、板中管轴、底边代理、一次转墙"
+        hypothesis = ("已核设计断面及支承过渡、显式设计轴位、底边代理、一次转墙"
+                      if chosen["axis_basis"] == "budget_axis" else
+                      "普通完成面、一般板顶、板中管轴、底边代理、一次转墙")
     gaps = topo["geometric_intersections"]["gaps"]
     if paired_gap is not None:
         if (pairing != "paired_horizontal" or vertical or gaps != [paired_gap["observation"]]
@@ -319,6 +337,12 @@ def route_row(native, budget, topo, vertical, regions, *, paired_gap=None):
     competing = bool(topo["geometric_intersections"]["overlaps"] or gaps
                      or count_info["alternative"] is not None or material.get("count_status") in
                      {"conflicting", "invalid_binding"} or sum(s["standard_case"] for s in alternatives) > 1)
+    if any(a.get("axis_review") for a in alternatives):
+        if pairing != "switch_drop" or any(a["horizontal_m"] != horizontal for a in alternatives):
+            raise ValueError("foreign budget axis route or length")
+        competing |= sum(a["purpose"] == "candidate" for a in alternatives) > 1
+        if chosen and basis != "direct":
+            raise ValueError("reviewed design axis requires a direct count")
     if competing:
         reason.append("根数、断口、重合用途或转墙侧证据存在竞争，见逐段来源")
     for s in alternatives:
@@ -337,8 +361,13 @@ def route_row(native, budget, topo, vertical, regions, *, paired_gap=None):
     horizontal_wire = exact(horizontal, count) if lighting and model and section and not competing else None
     category = classify(native["layer_kind"], full_body, competing, wire, horizontal_wire)
     for s in alternatives:
+        if s["purpose"] == "proxy":
+            s["proxy_wire_m"] = (exact(s["geometric_trial_path_m"], count)
+                                 if lighting and full_body and not competing and basis == "direct"
+                                 and model and section else None)
         s["native_count_sensitivity_m"] = (
-            exact(s["conditional_path_m"], material["self_count"])
+            exact(s["geometric_trial_path_m"] if s.get("axis_review") and s["purpose"] == "sensitivity"
+                  else s["conditional_path_m"], material["self_count"])
             if not evidence and match and material.get("self_count") == int(match[1]) else None)
     fields = topo["system_row"].get("fields", {})
     options = conduit_options(own, fields, branch_clauses(topo["design_context"], count),
@@ -473,6 +502,15 @@ def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=No
         handles = {e["route"]["handle"] for e in group["ends"]}
         budgets.update({r["handle"]: r for r in trial["routes"] if r["handle"] in handles})
     verticals = {key(v["route"]):v for v in result["budget"].get("local_vertical", {}).get("routes", [])}
+    added = set()
+    if "budget_axes" in view:
+        from local_vertical import reviewed_axes
+        for record in reviewed_axes(view, result):
+            identity = key(record["route"])
+            if identity in verticals:
+                raise ValueError("axis review cannot replace an existing vertical record")
+            verticals[identity] = record
+            added.add(identity)
     rows, window_keys, outside_unqualified = [], set(), []
     for uid, source in spatial["routes"].items():
         ident = source["identity"]
@@ -500,6 +538,8 @@ def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=No
                             paired_gap=group if rk in parents else None)
         row["region_intervals"] = [region["routes"][uid] for region in regions]
         rows.append(row)
+    if added - {key(r["identity"]) for r in rows if r["vertical_sources"]}:
+        raise ValueError("unobserved budget axis route")
     frozen = historical(base, view.get("historical"), result, window_keys, replay_frozen=replay_frozen)
     summary = aggregate(rows)
     if "wire_combination" in view:

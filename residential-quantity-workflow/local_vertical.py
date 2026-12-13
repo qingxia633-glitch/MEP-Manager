@@ -1,5 +1,9 @@
 """Scoped engineering observations for unissued switch-drop geometry."""
+import hashlib
+import json
+import re
 from decimal import Decimal, localcontext
+from pathlib import Path
 
 from budget import IN_SCOPE, decimal_strings, indexed, load_evidence, number
 
@@ -8,7 +12,7 @@ SLOTS = {
     "span": {"span"}, "thickness": {"total_thickness"},
     "top": {"top_base", "top_local"}, "top_offset": {"top_offset"},
     "assembly": {"monolithic", "composite"}, "precast": {"precast_thickness"},
-    "embedment": {"embedded_detail"}, "axis": {"axis_z", "midplane"},
+    "embedment": {"embedded_detail"}, "axis": {"axis_z", "midplane", "budget_axis"},
     "side": {"installation_side"}, "finish": {"finish_base", "finish_local"},
     "finish_offset": {"finish_offset"}, "mount": {"mount_height"},
     "port": {"bottom_proxy", "port_offset", "port_z"}, "turn": {"turn"},
@@ -44,9 +48,9 @@ def sourced(ref, documents):
     return obj
 
 
-def read_fact(fact, documents, datum, subject):
+def read_fact(fact, documents, datum, subject, *, reviewed=False):
     role = fact["role"]
-    require(role in ALL_ROLES and fact["basis"] in BASES and
+    require(role in ALL_ROLES and role != "budget_axis" and fact["basis"] in BASES and
             fact["approval"] == "research_only" and isinstance(fact["scope"], str) and fact["scope"],
             "invalid vertical observation")
     citations = fact["evidence"]
@@ -57,7 +61,8 @@ def read_fact(fact, documents, datum, subject):
     if role in LEVELS:
         require(fact.get("datum") == datum, "incompatible vertical datum")
     if role == "span":
-        require(fact.get("applicability") in {"local_candidate","sensitivity_only"}, "missing span applicability")
+        require(fact.get("applicability") in {"local_candidate", "sensitivity_only"}
+                or (reviewed and fact.get("applicability") == "length_only"), "missing span applicability")
     if role in {"midplane","bottom_proxy"}:
         require(fact["basis"] == "assumption", "proxy must remain a conditional assumption")
     physical = role in {"port_z", "axis_z", "embedded_detail"} or (
@@ -82,6 +87,10 @@ def read_fact(fact, documents, datum, subject):
     if role not in NUMERIC:
         val = fact["value"]
         require(val is not None and val != "", "empty vertical fact")
+        if reviewed and role == "bottom_proxy":
+            require(val in ("panel_bottom", "not_physical_port")
+                    and fact.get("reference", "panel_bottom") == "panel_bottom",
+                    "incompatible bottom proxy")
         if role == "turn":
             require(isinstance(val, dict), "invalid wall transition")
         if role == "turn" and val.get("position") == "located":
@@ -98,9 +107,22 @@ def read_fact(fact, documents, datum, subject):
         value = observed[0]
         prefix, suffix = fact.get("prefix", ""), fact.get("suffix", "")
         if prefix or suffix:
-            require(isinstance(value,str) and value.startswith(prefix) and value.endswith(suffix),
-                    "source annotation does not match its recorded format")
-            value = value[len(prefix):len(value)-len(suffix)]
+            if reviewed:
+                # Parse first. A registered affix cannot remove a digit, sign or unit.
+                match = re.fullmatch(
+                    r"(h=|底边距地)?([+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))"
+                    r"(\s*(mm|m|毫米|米|㎜)(安装)?)?", value) if isinstance(value, str) else None
+                require(match and (match[1] or "") == prefix and (match[3] or "") == suffix
+                        and (prefix != "h=" or role in {"total_thickness", "precast_thickness"})
+                        and (not (prefix == "底边距地" or match[5]) or role == "mount_height"),
+                        "invalid vertical source annotation")
+                unit = {"毫米": "mm", "米": "m", "㎜": "mm"}.get(match[4], match[4])
+                require(not unit or unit == fact.get("unit"), "conflicting vertical source unit")
+                value = match[2]
+            else:
+                require(isinstance(value,str) and value.startswith(prefix) and value.endswith(suffix),
+                        "source annotation does not match its recorded format")
+                value = value[len(prefix):len(value)-len(suffix)]
     require(fact.get("unit") in {"mm","m"} and type(value) in (int,str), "invalid vertical unit or value")
     meters = number(value) * (Decimal("0.001") if fact["unit"] == "mm" else 1)
     if role in {"total_thickness","precast_thickness"}:
@@ -119,9 +141,98 @@ def local_level(base, offset, facts, values):
     return values[base] + values[offset] if offset in values else None
 
 
-def classify(case, record, readings, line, area, budget):
+AXIS_REVIEWS = Path(__file__).resolve().with_name("reviewed-budget-axes")
+
+
+def reviewed_axes(view, result):
+    """Resolve the installed budget-only supplement without changing the manifest."""
+    from route_intervals import authority_bytes
+
+    digest = view["budget_axes"]
+    require(isinstance(digest, str) and re.fullmatch("[a-f0-9]{64}", digest), "invalid axis review digest")
+    try:
+        raw = authority_bytes(AXIS_REVIEWS / (digest + ".json"))
+    except FileNotFoundError as exc:
+        raise ValueError("missing axis review") from exc
+    require(hashlib.sha256(raw).hexdigest() == digest, "changed axis review")
+    review = json.loads(raw)
+    manifest = result["inputs"]["manifest"]
+    require(type(review["version"]) is int and review["version"] == 1
+            and review["kind"] == "design_budget_axes" and review["manifest_sha256"] == manifest
+            and all(review[k] == view[k] for k in ("scope", "body", "window"))
+            and all(review[k+"_sha256"] == view[k]["sha256"] for k in ("spatial_project", "regions")),
+            "foreign axis review scope")
+    instance = {k: view["scope"][k] for k in ("building", "floor", "dwelling", "locator")}
+    registration = {"sha256": result["inputs"]["sources"]["spatial"]}
+    rows = analyze(AXIS_REVIEWS, [review["sheet"]], review["sources"], instance, registration,
+                   result["inventory"], result["spatial"], result["budget"],
+                   axis_review=(digest, manifest))["routes"]
+    require(rows, "empty axis review")
+    pins = {pin["sha256"]:pin["path"] for pin in review["sources"]}
+    for row in rows:
+        for case in row["scenarios"]:
+            fact = row["facts"][case["inputs"]["axis"]]
+            case["axis_review"]["sources"] = [
+                dict(file=pins[r["sha256"]], sha256=r["sha256"], field=r["path"]) for r in fact["evidence"]]
+    return rows
+
+
+def axis_reading(review, case, record, subject, documents, registration_sha256):
+    """Only a reviewed external field can supply an absolute design height."""
+    digest, manifest = review
     inputs = case["inputs"]
-    require(case["purpose"] in {"candidate","sensitivity"} and set(inputs) <= SLOTS.keys(),
+    facts = record["facts"]
+    fact = facts[inputs["axis"]]
+    span = facts[inputs["span"]]
+    side = facts[inputs["side"]]
+    purpose = case["purpose"]
+    require(fact["role"] == "budget_axis" and fact["basis"] == "assumption"
+            and fact["approval"] == "research_only" and fact["datum"] == subject["datum"]
+            and set(fact) == {"role", "scope", "basis", "approval", "datum", "unit", "evidence"}
+            and fact["scope"] == span["scope"]
+            and purpose in {"candidate", "proxy", "sensitivity"}, "invalid budget axis binding")
+    refs = fact["evidence"]
+    require(isinstance(refs, list) and refs, "missing budget axis source")
+    axis = sourced(refs[0], documents)
+    require(isinstance(axis, dict) and axis["kind"] == "budget_axis"
+            and axis["subject"] == subject and axis["manifest_sha256"] == manifest
+            and axis["registration_sha256"] == registration_sha256
+            and axis["scenario"] == case and axis["span"] == span["scope"] and axis["side"] == side["scope"]
+            and axis["span"].strip() and axis["side"].strip(),
+            "foreign budget axis binding")
+    require(axis["unit"] == fact["unit"] in {"m", "mm"} and type(axis["value"]) in (int, str),
+            "invalid budget axis unit or value")
+    value = number(axis["value"])
+    require(value is not None, "missing budget axis value")
+    meters = value if axis["unit"] == "m" else value * Decimal("0.001")
+    risks, pending = axis["limitations"], axis["open_items"]
+    require(all(isinstance(items, list) and all(isinstance(s, str) and s.strip() for s in items)
+                for items in (risks, pending)), "invalid budget axis limitations")
+    if purpose == "candidate":
+        require(not (risks or pending) and len(refs) == 2 and refs[1]["sha256"] != refs[0]["sha256"],
+                "missing independent clearance or open design issue")
+        detail = sourced(refs[1], documents)
+        envelope, support = detail["clearance"], detail["transition"]
+        require(detail["kind"] == "compatible_design_route" and detail["axis"] == axis
+                and detail["interval"] == [0, 1] and all(type(t) is int for t in detail["interval"])
+                and detail["turn"] == facts[inputs["turn"]]["value"]
+                and isinstance(envelope, dict) and envelope["status"] == "clear"
+                and isinstance(support, dict) and support["path"] == "one_drop_no_detour"
+                and all(isinstance(k, str) and k.strip() for k in (envelope["section"], support["node"]))
+                and all(type(envelope[k]) in (int, str) for k in ("min_axis_m", "max_axis_m"))
+                and number(envelope["min_axis_m"]) <= meters <= number(envelope["max_axis_m"]),
+                "foreign or insufficient design clearance")
+    else:
+        require(len(refs) == 1 and (purpose != "proxy" or (risks and pending)),
+                "missing budget proxy limitations")
+    return meters, dict(sha256=digest, manifest_sha256=manifest, span=axis["span"], side=axis["side"],
+                        fact_register=record["fact_register"], limitations=risks, open_items=pending)
+
+
+def classify(case, record, readings, line, area, budget, *, reviewed=None):
+    inputs = case["inputs"]
+    purposes = {"candidate","sensitivity","proxy"} if reviewed else {"candidate","sensitivity"}
+    require(case["purpose"] in purposes and set(inputs) <= SLOTS.keys(),
             "invalid scenario input")
     facts, values = {}, {}
     for slot, key in inputs.items():
@@ -132,6 +243,8 @@ def classify(case, record, readings, line, area, budget):
             values[slot] = readings[key]
     if "span" in values and facts["span"]["applicability"] == "sensitivity_only":
         require(case["purpose"] == "sensitivity", "comparison slab has no local applicability")
+    if "span" in facts and facts["span"]["applicability"] == "length_only":
+        require(reviewed and case["purpose"] == "proxy", "length-only span cannot support a full path")
     issues = []
     for anchor, group in (("span", ("thickness","top","top_offset","axis","assembly","precast","embedment")),
                           ("side", ("finish","finish_offset","mount","port"))):
@@ -214,7 +327,7 @@ def classify(case, record, readings, line, area, budget):
     path = trial if not issues else None
     axis_basis = facts["axis"]["role"] if axis is not None else None
     entry_basis = facts["port"]["role"] if port is not None else None
-    return {"id":case["id"], "purpose":case["purpose"], "inputs":inputs,
+    result = {"id":case["id"], "purpose":case["purpose"], "inputs":inputs,
             "datum":record["datum"], "slab_top_m":top, "slab_bottom_m":bottom,
             "total_slab_m":total, "precast_m":values.get("precast"), "precast_top_m":interface,
             "topping_m":topping, "local_finish_m":finish,
@@ -224,7 +337,22 @@ def classify(case, record, readings, line, area, budget):
             "actual_path_m":None, "formal_path_m":None, "material_quantity":None, "procurement_quantity":None}
 
 
-def analyze(base, sheets, source_pins, instance, registration_pin, inventory, spatial, budget):
+    if reviewed:
+        require(eligible_turn and entry_basis == "bottom_proxy" and axis_basis == "budget_axis"
+                and axis is not None and port is not None and axis > port and trial is not None,
+                "incomplete budget axis or turn evidence")
+        result["axis_review"] = reviewed
+        if case["purpose"] == "candidate":
+            require(not issues, "unresolved design construction")
+        else:
+            if reviewed["limitations"] or reviewed["open_items"]:
+                issues.append("budget_construction_pending")
+            result.update(conditional_path_m=None, status=case["purpose"])
+    return result
+
+
+def analyze(base, sheets, source_pins, instance, registration_pin, inventory, spatial, budget,
+            *, axis_review=None):
     """Interpret scoped, externally prepared research observations after native discovery."""
     pins = {p["sha256"]:p for p in source_pins}
     lines = indexed(inventory["routes"])
@@ -277,13 +405,25 @@ def analyze(base, sheets, source_pins, instance, registration_pin, inventory, sp
                 sourced(reference,docs)
             with localcontext() as ctx:
                 ctx.prec=80
-                readings = {k:read_fact(f,docs,record["datum"],subject) for k,f in record["facts"].items()}
+                readings = {k:read_fact(f, docs, record["datum"], subject, reviewed=bool(axis_review)) for k,f in record["facts"].items()
+                            if not axis_review or f["role"] != "budget_axis"}
                 cases = record["scenarios"]
                 names = [c["id"] for c in cases]
                 require(names and all(isinstance(n,str) and n for n in names) and len(names)==len(set(names)),
                         "empty or duplicate scenario")
-                results = [classify(c,record,readings,line,spatial.get("routes",{}).get(ri["handle"],{}),
-                                    budgets[ri["handle"]]) for c in cases]
+                if axis_review:
+                    purposes = {c["purpose"] for c in cases}
+                    require(not {"candidate", "proxy"} <= purposes, "pending design proxy on this route")
+                results = []
+                area = spatial.get("routes", {}).get(ri["handle"], {})
+                for case in cases:
+                    reviewed = None
+                    if axis_review:
+                        value, reviewed = axis_reading(axis_review, case, record, subject, docs,
+                                                       registration_pin["sha256"])
+                        readings[case["inputs"]["axis"]] = value
+                    results.append(classify(case, record, readings, line, area, budgets[ri["handle"]],
+                                            reviewed=reviewed))
             answer.append(dict(record,scenarios=decimal_strings(results),sheet=pin,
                                registration=registration_pin,exclusive=True))
     return {"version":1,"kind":"unissued_local_vertical_geometry","routes":answer,
