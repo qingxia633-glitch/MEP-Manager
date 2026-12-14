@@ -227,7 +227,7 @@ def run(manifest_path, dwelling, floor, route=None, design_budget=None):
             return replay_pair(directory, refs, identity, params,
                                lambda p: compute_inventory_budget(inventory, spatial, p))
         return build_view(design_budget, result, route_query, replay_frozen=replay_frozen_scenarios,
-                          replay_gap=replay_review, switch_params=params)
+                          replay_gap=replay_review, switch_params=params, survey=survey)
     return result
 
 
