@@ -486,7 +486,7 @@ def spatial_only(source, states):
                 formal_wire=None, formal_conduit=None, procurement=None)
 
 
-def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=None, switch_params=None):
+def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=None, switch_params=None, survey=None):
     from route_intervals import run as spatial_query
     from json import loads
     view = loads(view_path.read_bytes())
@@ -499,7 +499,8 @@ def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=No
         load_evidence(base, view[k], binary=True)
         paths.append(base / view[k]["path"])
     domains = {}
-    spatial = spatial_query(*paths, domains=domains) if "paired_gap" in view else spatial_query(*paths)
+    needs_domain = "paired_gap" in view or "measurement_policy" in view
+    spatial = spatial_query(*paths, domains=domains) if needs_domain else spatial_query(*paths)
     if (spatial["identity"] != result["identity"] or spatial["building"] != result["building"]
             or spatial["survey_source"]["sha256"] != result["inputs"]["sources"]["survey"]):
         raise ValueError("spatial survey differs from budget inventory")
@@ -583,7 +584,7 @@ def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=No
             summary[metric].update(known_denominator=summary[metric]["denominator"], denominator=None,
                                    unresolved_population=uncertain)
 
-    return dict(version=1, kind="unissued_residential_design_budget", scope=view["scope"],
+    output = dict(version=1, kind="unissued_residential_design_budget", scope=view["scope"],
                 inputs=result["inputs"], regional_sources={k:view[k] for k in ("spatial_project","regions")},
                 regions=[{k:v for k,v in r.items() if k not in ("routes","devices")} for r in regions],
                 rows=rows, exterior_unqualified=outside_unqualified, summary=summary, historical=frozen,
@@ -591,3 +592,9 @@ def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=No
                 panel_condition=result["budget"].get("panel_system_row",{}).get("reserve"),
                 formal_wire=None, formal_conduit=None, procurement=None, real_box_reserve=None,
                 whole_dwelling_coverage=None)
+    if "measurement_policy" in view:
+        from measurement import measure
+        output["measurement"] = measure(view, result["inputs"]["manifest"], survey, rows, summary,
+                                        [x["native"] for x in spatial["routes"].values()],
+                                        domains[tuple(view["body"])])
+    return output

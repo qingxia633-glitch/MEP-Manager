@@ -20,6 +20,35 @@ def table(headers, rows):
     return [line(headers), line(["---"]*len(headers)), *(line(r) for r in rows), ""]
 
 
+def measurement_lines(layer):
+    lines = ["", "## 预算计量口径对照", "",
+             f"审核摘要 `{layer['review_sha256']}`。共 {layer['route_count']} 条原生线路。"
+             "仅供对量，不改变完整预算资格、覆盖率、合同清单或实际敷设路径。", ""]
+    def label(g):
+        return "、".join(i["handle"] for i in g["routes"])
+    fields = ("original_horizontal_m","horizontal_m","vertical_m","original_wire_m","wire_m","millimetre_wire_m")
+    lines += table(["母线","根数及依据","原水平 m","参照水平 m","参照竖向 m",
+                    "原单线米","参照单线米","毫米记录单线米"],
+                   [[label(g), str(g["count"])+(" 直接" if g["count_basis"] == "direct" else " 条件"),
+                     *(num(g[k]) for k in fields)] for g in layer["groups"]])
+    lines += table(["材料","原单线米","参照单线米","毫米记录单线米"],
+                   [[f"{m['model']} {m['section_mm2']} mm²", *(num(m[k]) for k in fields[-3:])]
+                    for m in layer["materials"]])
+    lines += ["合计用未舍入值。毫米对照只将各组水平量四舍五入至毫米，再加竖向、乘根数。"
+              "合同计量精度另核。空白合计表示缺组合依据。", ""]
+    for g in layer["groups"]:
+        lines += [f"### {label(g)}", ""]
+        for a in g["references"]:
+            lines.append(f"- {a['device']['handle']}（{a['method']}）从轮廓 {a['contact']} 到参照 {a['reference']} mm。")
+        if g["recovery"]:
+            lines.append(f"- 恢复 `{g['recovery']['id']}` 已含在整段内，不再追加。")
+        if g["vertical"] == "slab_top":
+            lines.append(f"- {g['datum']}，上层板顶 {g['slab_top_m']} − 完成面 {g['finish_m']} "
+                         f"− 底边安装高度 {g['installation_height_m']} = {g['vertical_m']} m，非实际轴位。")
+        lines += [f"- ({g['horizontal_m']} + {g['vertical_m']}) × {g['count']} = {g['wire_m']} 单线米。", ""]
+    return lines
+
+
 def pending(scenario):
     return "、".join("构造待核（见轴位登记）" if reason == "budget_construction_pending" else reason
                     for reason in scenario["unresolved"])
@@ -170,4 +199,6 @@ def calculation_book(view):
               f"- 工作流清单：{view['inputs']['manifest']}；规则库：{view['inputs']['rule_version']}。"]
     for reg in view["regions"]:
         lines.append(f"- 调查空间 {reg['id']}，版本 {reg['version']}，依据 {reg['basis']}。")
+    if "measurement" in view:
+        lines += measurement_lines(view["measurement"])
     return "\n".join(lines)+"\n"
