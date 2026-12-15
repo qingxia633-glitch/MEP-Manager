@@ -1,5 +1,6 @@
 """Read-only, source-bound branch purpose candidates. No quantity or graph updates."""
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -8,6 +9,24 @@ from budget import load_evidence
 from contacts import endpoint_contacts
 from route_intervals import key_of
 from workflow_io import frame_binding, write_new
+
+
+def _unique_fields(pairs):
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError("duplicate JSON field: " + name)
+        result[name] = value
+    return result
+
+
+def _read_json(base, pin):
+    # Verify and decode the same bytes. The shared binary loader still handles DWG pins.
+    path = base / pin["path"]
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != pin["sha256"]:
+        raise ValueError(f"changed source: {path.name}")
+    return json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique_fields)
 
 
 def _identity(scope, item):
@@ -33,23 +52,138 @@ def _context(item, drawing):
                for k in ("project_id", "snapshot", "building", "revision", "drawing_id", "space"))
 
 
-def _legend_integrity(obs, native_handles):
-    # Discarding just the duplicated records could turn a conflict into a unique match.
-    handles = set(native_handles)
-    handles.update(t["h"] for t in obs["texts"])
-    for icon in obs["legend"]:
-        if not _context(icon, obs["drawing"]) or not _located(icon["label"], obs):
-            return False
-        for h in (icon["insert"], icon["label"]["h"], *(a["h"] for a in icon["attrs"])):
-            if not isinstance(h, str) or not h.strip() or h in handles:
-                return False
-            handles.add(h)
+def _handle(h):
+    if not isinstance(h, str) or not h or h.strip() != h:
+        raise ValueError("invalid source identity")
+    # Native hexadecimal handles have one identity even with different case/padding.
+    if all(c in "0123456789abcdefABCDEF" for c in h):
+        h = h.upper().lstrip("0")
+        if not h:
+            raise ValueError("null source identity")
+    return h
+
+
+def _primary(item, catalog):
+    drawing = catalog["drawing"]
+    if not _context(item, drawing):
+        return False
+    if "source" in item or "source_file_sha256" in item:
+        pin = catalog["sources"].get(item.get("source"))
+        return bool(pin and pin["sha256"] == item.get("source_file_sha256") == drawing["snapshot"])
     return True
 
 
+def _native_objects(survey, roots, owner, catalog):
+    objects = {}
+
+    def declare(item, kind):
+        if not _primary(item, catalog):
+            raise ValueError("conflicting native source identity")
+        h = _handle(item["h"])
+        if h in objects:
+            raise ValueError("ambiguous native identity")
+        objects[h] = kind
+
+    objects[_handle(owner)] = "space"
+    frame = survey["frame"]
+    declare(frame, ("frame", survey["drawing_id"]))
+    for a in frame["att"]:
+        if a["owner"] != frame["h"]:
+            raise ValueError("foreign frame attribute identity")
+        declare(a, ("tag", frame["h"], a["v"]))
+    instances = roots + survey.get("label_instances", [])
+    root = survey.get("root_insert")
+    # The survey's root projection can omit the instance's extended data.
+    if root and not any(root == d or root == {k:v for k,v in d.items() if k != "xd"}
+                        for d in survey["device_instances"]):
+        instances.append(root)
+    for definition in survey["geometry_definitions"].values():
+        declare(definition, "definition")
+        instances.extend(definition["members"])
+    for item in instances:
+        declare(item, item["t"])
+        for a in item.get("at", []):
+            declare(a, "attribute")
+    # A BTR may be referenced by many inserts, including unexpanded definitions.
+    for item in instances:
+        if item.get("btr") and objects.setdefault(_handle(item["btr"]), "definition") != "definition":
+            raise ValueError("conflicting block identity")
+    for label in survey.get("label_instances", []):
+        if objects.setdefault(_handle(label["owner"]), "definition") != "definition":
+            raise ValueError("conflicting label owner identity")
+    for h in survey.get("label_path", []):
+        if objects.setdefault(_handle(h), "INSERT") != "INSERT":
+            raise ValueError("conflicting label path identity")
+    return objects, {v["h"]:v for v in instances if v["t"] == "INSERT"}
+
+
+def _db(ref, obs):
+    return ref.get("source_file_sha256", obs["drawing"]["snapshot"])
+
+
+def _evidence_integrity(obs, catalog, native, inserts):
+    """Check declarations before matching. References may repeat only with consistent ownership."""
+    drawing = obs["drawing"]
+    primary = drawing["snapshot"]
+    occupied = {(primary, h):kind for h, kind in native.items()}
+    sheets = {drawing["drawing_id"]:primary}
+
+    def reference(db, h, kind):
+        return occupied.setdefault((db, _handle(h)), kind) == kind
+
+    def declare(db, h):
+        key = db, _handle(h)
+        if key in occupied:
+            return False
+        occupied[key] = "declared"
+        return True
+
+    # symbols are projections of existing INSERTs, never independent declarations.
+    for h, extract in obs["symbols"].items():
+        attrs = extract["attrs"]
+        if (h not in inserts or not _primary(extract, catalog)
+                or not all(_primary(a, catalog) for a in attrs)
+                or [{k:a[k] for k in ("h","owner","k","v")} for a in attrs] != inserts[h]["at"]):
+            return False
+    for icon in obs["legend"]:
+        label = icon["label"]
+        db = _db(label, obs)
+        context = dict(drawing, snapshot=db)
+        if db != primary:
+            context["drawing_id"] = label["sheet"]
+        for part in [icon, *icon["attrs"]]:
+            if (not _context(part, context)
+                    or any(k in part and part[k] != label.get(k) for k in ("source", "source_file_sha256"))
+                    or not declare(db, part["insert"] if part is icon else part["h"])):
+                return False
+    for ref in obs["texts"] + [i["label"] for i in obs["legend"]]:
+        db = _db(ref, obs)
+        if "source" in ref or "source_file_sha256" in ref:
+            source = catalog["sources"].get(ref.get("source"))
+            if (not source or source["sha256"] != ref.get("source_file_sha256")
+                    or (db != primary and Path(source["path"]).suffix.lower() != ".dwg")):
+                return False
+        if (not _located(ref, obs) or sheets.setdefault(ref["sheet"], db) != db
+                or not declare(db, ref["h"])):
+            return False
+        tags = ref.get("source_frame_tags", {})
+        if len({_handle(h) for h in tags}) != len(tags):
+            return False
+        for h, value in tags.items():
+            if not reference(db, h, ("tag", ref["frame"], value)):
+                return False
+        registration = ref.get("registration", {})
+        for scope, path in ((db, ref.get("room_instance", [])), (db, registration.get("target_path", [])),
+                            (primary, registration.get("source_path", []))):
+            if not isinstance(path, list) or not all(reference(scope, h, "INSERT") for h in path):
+                return False
+    return all(reference(sheets.get(sheet, primary), h, ("frame", sheet))
+               for sheet, h in obs["sheets"].items())
+
+
 def _located(ref, obs):
-    return (all(ref.get(k, obs["drawing"][k]) == obs["drawing"][k] for k in
-                ("project_id", "snapshot", "building"))
+    return (all(ref.get(k, obs["drawing"][k]) == obs["drawing"][k] for k in ("project_id", "building"))
+            and ref.get("snapshot", _db(ref, obs)) == _db(ref, obs)
             and ref["revision"] == obs["drawing"]["revision"] and ref["frame"]
             and ref["frame"] == obs["sheets"].get(ref["sheet"])
             and bool(ref["h"]) and bool(ref["text"].strip()))
@@ -61,7 +195,7 @@ def _cited(ref, obs, topic, use):
     return (entry is not None and entry['topic'] == topic and isinstance(entry['uses'], list)
             and all(isinstance(u, str) and u.strip() for u in entry["uses"]) and use in entry['uses']
             and _located(ref, obs)
-            and [t for t in obs["texts"] if t["h"] == ref["h"]] == [ref])
+            and ref in obs["texts"])
 
 
 def _shape(block):
@@ -117,7 +251,7 @@ def _block(instance, path, defs, obs):
             return None
         attrs = extract["attrs"]
         visible = _visible(attrs, handle)
-        if (visible is None or [{k:a[k] for k in ("h","owner","k","v")} for a in attrs] != instance["at"]):
+        if visible is None:
             return None
         attributes.extend(attrs)
         if depth == len(path)-1:
@@ -133,7 +267,7 @@ def _block(instance, path, defs, obs):
         instance = matches[0]
 
 
-def _observe(device, identity, hits, defs, obs, catalog, valid_legend):
+def _observe(device, identity, hits, defs, obs, catalog, valid_evidence):
     contour = [w for k, group in hits.items() if k != "point_members" for w in group]
     paths = {tuple(w["member_path"][:-1]) for w in contour}
     out = dict(identity=identity, witnesses=hits, role=None, matches=[], issues=[])
@@ -142,15 +276,15 @@ def _observe(device, identity, hits, defs, obs, catalog, valid_legend):
         return out
     path, = paths
     out["path"] = list(path)
+    if not valid_evidence:
+        out["issues"].append("invalid_evidence_identity")
+        return out
     resolved = _block(device, path, defs, obs)
     if not resolved:
         out["issues"].append("unresolved_instance_or_definition")
         return out
     shape, attrs, visible = resolved
     out.update(attributes=attrs, shape_sha256=key_of(shape), same_shape=[], visible=visible)
-    if not valid_legend:
-        out["issues"].append("invalid_legend_identity")
-        return out
     zone = _zone(identity, device, obs, catalog)
     use = zone["use"] if zone else None
     outer = [[a["k"],a["v"]] for a in device["at"] if a["v"].strip()]
@@ -186,9 +320,7 @@ def _observe(device, identity, hits, defs, obs, catalog, valid_legend):
     matches = out["matches"]
     if not matches:
         out["issues"].append("no_bound_legend")
-    elif (len({m["insert"] for m in matches}) != len(matches)
-          or len({m["label"]["h"] for m in matches}) != len(matches)
-          or len({m["interpretation"]["role"] for m in matches}) != 1 or (visible and len(matches) > 1)):
+    elif (len({m["interpretation"]["role"] for m in matches}) != 1 or (visible and len(matches) > 1)):
         out["issues"].append("ambiguous_legend")
     if not out["issues"]:
         out["role"] = matches[0]["interpretation"]["role"]
@@ -241,7 +373,7 @@ def _infer(ends, catalog, obs, missing):
         else:
             missing.append("unsupported_role_rule")
             continue
-        if (not required <= basis.keys() or len({q["h"] for q in basis.values()}) != len(basis)
+        if (not required <= basis.keys() or len({(_db(q, obs), _handle(q["h"])) for q in basis.values()}) != len(basis)
                 or not all(_cited(q, obs, k, rule["use"]) for k,q in basis.items())
                 or (purpose == "local_bonding" and len({basis[k]["sheet"] for k in required}) != 1)):
             missing.append("inapplicable_or_missing_source:" + purpose)
@@ -256,12 +388,12 @@ def _infer(ends, catalog, obs, missing):
 def query(path, pin, identity):
     """Only the route identity is a selection. All secondary evidence is independently pinned."""
     path = Path(path)
-    catalog = load_evidence(path.parent, dict(path=path.name, sha256=pin))
-    manifest = load_evidence(path.parent, catalog["manifest"])
+    catalog = _read_json(path.parent, dict(path=path.name, sha256=pin))
+    manifest = _read_json(path.parent, catalog["manifest"])
     base = (path.parent / catalog["manifest"]["path"]).parent
     drawing, pins = manifest["drawing"], manifest["sources"]
     scope = {k:drawing[k] for k in ("project_id","drawing_id","snapshot","space","parent_path")}
-    obs = load_evidence(path.parent, catalog["observations"])
+    obs = _read_json(path.parent, catalog["observations"])
     if (type(catalog["version"]) is not int or type(manifest["version"]) is not int
             or catalog["version"] != 1 or manifest["version"] != 1 or drawing != catalog["drawing"]
             or drawing != obs["drawing"] or not all(drawing[k] for k in ("project_id","drawing_id","revision"))
@@ -272,8 +404,8 @@ def query(path, pin, identity):
     load_evidence(base, pins["dwg"], binary=True)
     for source in catalog["sources"].values():
         load_evidence(path.parent, source, binary=True)
-    survey = load_evidence(base, pins["survey"])
-    if type(survey.get("version")) is not int or survey["version"] != 1:
+    survey = _read_json(base, pins["survey"])
+    if type(survey.get("version")) is not int or survey["version"] != 1 or not _primary(survey, catalog):
         raise ValueError("unsupported survey context")
     frame_binding(survey, scope, drawing)
     if obs["frame"] != survey["frame"]["h"]:
@@ -285,15 +417,10 @@ def query(path, pin, identity):
     edge, = edges
     devices, defs = survey["device_instances"], survey["geometry_definitions"]
     roots = survey["all_wire_edges"] + devices
-    members = [m for definition in defs.values() for m in definition["members"]]
-    handles = [v["h"] for v in roots + members + list(defs.values())]
-    handles.extend(a["h"] for v in devices + members for a in v.get("at", []))
-    if (any(not isinstance(h, str) or not h.strip() for h in handles)
-            or len(set(handles)) != len(handles)
-            or any(r["owner"] != edge["owner"] or not _context(r, drawing) for r in roots)
-            or edge.get("hidden") is not False):
+    native, inserts = _native_objects(survey, roots, edge["owner"], catalog)
+    if any(r["owner"] != edge["owner"] for r in roots) or edge.get("hidden") is not False:
         raise ValueError("ambiguous native identity or visibility")
-    valid_legend = _legend_integrity(obs, handles)
+    valid_evidence = _evidence_integrity(obs, catalog, native, inserts)
     by_id = {d["h"]:d for d in devices}
     geometry = endpoint_contacts(edges, devices, defs)
     ends = {}
@@ -302,11 +429,11 @@ def query(path, pin, identity):
         for handle, hits in row["devices"].items():
             device = by_id[handle]
             ident = _identity(scope, device)
-            item = _observe(device, ident, hits, defs, obs, catalog, valid_legend)
-            item["zone"] = _zone(ident, device, obs, catalog)
+            item = _observe(device, ident, hits, defs, obs, catalog, valid_evidence)
+            item["zone"] = _zone(ident, device, obs, catalog) if valid_evidence else None
             group.append(item)
         ends[side] = group
-    missing = []
+    missing = [] if valid_evidence else ["invalid_evidence_identity"]
     candidates = _infer(ends, catalog, obs, missing)
     alternatives = sorted({c["purpose"] for c in candidates})
     status = ("INSUFFICIENT_EVIDENCE" if missing else
@@ -327,6 +454,6 @@ if __name__ == "__main__":
     parser.add_argument("--sha256", required=True)
     args = parser.parse_args()
     try:
-        write_new(args.output, query(args.catalog, args.sha256, json.loads(args.identity.read_bytes())))
+        write_new(args.output, query(args.catalog, args.sha256, json.loads(args.identity.read_bytes(), object_pairs_hook=_unique_fields)))
     except (OSError, KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
         parser.error(str(error))

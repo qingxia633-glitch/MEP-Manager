@@ -37,3 +37,11 @@
 - meanings 逐项绑定 label、role、外层 instance 键值及 visible 键值列表。spec 引用独立规格说明，异形还须 alias、alias_shape。zones 按 name、use、label 及 members（identity 和实例 native 摘要）约束候选范围，不承担房间产权或安装侧审批。
 - rules 每项为 roles 两种设备角色、use、purpose、basis 原文定位集合。lighting_control 需 control，local_bonding 需同张图的 detail、bond_box 和对应 lamp_pe 或 socket_pe，supply 需 feed，other 需 specific。补充引文也要匹配主题和适用范围。competition_only 只作竞争解释，单独出现时状态缺证。项目字典可有多个解释，不能提供线路到用途的答案表。详细合成输入见专项测试的 setUp 和 make_device。
 - 状态为 SUPPORTED_CANDIDATE、AMBIGUOUS、INSUFFICIENT_EVIDENCE。候选清单须与状态及 missing 一起阅读。仅表示调查窗口中可复算的图形与设计关联，limitations 保留未获取或不可复算的图元，不能据此认定没有其他设备。
+
+## 来源身份与引用
+
+- 本入口直接解析的 JSON 在每层拒绝重复键。symbols 只允许投影已采集 INSERT 与原属性，图例插入及属性须与标签同源。
+- 先逐项核验原生声明，再匹配图例和引文。身份键为 DWG 内容快照与 Handle。十六进制句柄按数值归一，合成样例的非十六进制标识按原串比较。图号、空间、实例路径、来源别名和记录顺序都不能把同一快照中的冲突拆开。
+- 线路、设备、块定义与成员、实例属性、图框及属性、文字和图例对象分别占用身份。texts 与图例标签均为声明，同一文字只登记一次。多个规则、房间或规格说明可引用同一条完整原文。图框复引须同图，属性复引须同框同值。块定义可复用，外层实例投影和配准路径是引用，不产生新原生实体。
+- 未提供来源对的文字和图例标签归属主 DWG。外部资料用 source 指向已核验的 catalog.sources 条目，同时给出相同的 source_file_sha256。独立数据库要求该条目为 .dwg，不接受导出表或 DXF 作为新命名空间。扩展名不证明文件内容或摘录真实性。显式 snapshot 须匹配来源，版次、项目、楼栋及图签仍须适用。现有 sheets 每图号只有一个图框槽，同号异库不能混填，主图号不可改绑。不同来源库可合法同号，共用字节的别名不能拆库。
+- 只核验现有采集与摘录提供的身份。图元冲突拒绝或保留缺证，证据清单冲突时不给出候选。补齐摘要不消除占用冲突。合法定位不等于真实电气连接或材料、预算、执行资格。上述约束不替代原图复核。

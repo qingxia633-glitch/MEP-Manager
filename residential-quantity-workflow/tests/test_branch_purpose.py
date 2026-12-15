@@ -389,3 +389,268 @@ class BranchPurpose(unittest.TestCase):
         self.edge.update(project_id="foreign")
         with self.assertRaisesRegex(ValueError, "identity"):
             self.run_case()
+
+    def bind_room(self, **fields):
+        self.room.update(fields)
+        self.zone["label"] = deepcopy(self.room)
+        self.index_topics(area=self.room)
+
+    def foreign_room(self, handle, filename="second.dwg"):
+        source = pin(self.root / filename, b"separate drawing")
+        self.catalog["sources"]["plan"] = source
+        self.bind_room(h=handle, source="plan", source_file_sha256=source["sha256"])
+
+    def test_same_frame_user_control_and_collisions(self):
+        self.obs["sheets"]["floor"] = "frame"
+        self.bind_room(sheet="floor", frame="frame", snapshot=self.scope["snapshot"],
+                       project_id="Demo", building="west")
+        self.assertEqual(self.run_case()["alternatives"], ["lighting_control"])
+        for h in ("path", "d1", "d2label", "frame", "framebuilding"):
+            with self.subTest(handle=h):
+                self.bind_room(h=h)
+                self.unresolved()
+
+    def test_rehashed_control_clause_cannot_be_route_or_device(self):
+        for h in ("path", "d2", "d1model", "d2line"):
+            with self.subTest(handle=h):
+                self.note["h"] = h
+                self.rule["basis"]["control"] = deepcopy(self.note)
+                self.index_topics(control=self.note)
+                self.unresolved()
+
+    def test_block_and_frame_objects_are_not_room_texts(self):
+        for h in ("d1block", "d1line", "d1default", "space", "notesFrame", "legendFrame"):
+            with self.subTest(handle=h):
+                self.bind_room(h=h)
+                self.unresolved()
+
+    def test_cad_hex_aliases_share_identity(self):
+        for handle in ("D1", "000d1", "0D1"):
+            with self.subTest(handle=handle):
+                self.bind_room(h=handle)
+                self.unresolved()
+
+    def test_frame_attribute_and_member_conflict(self):
+        self.native["frame"]["att"][0]["h"] = "d2line"
+        with self.assertRaisesRegex(ValueError, "identity"):
+            self.run_case()
+
+    def test_secondary_frame_cannot_shadow_native_attribute(self):
+        self.obs["sheets"]["plan"] = "d1label"
+        self.bind_room(frame="d1label")
+        self.unresolved()
+
+    def test_two_uncited_declarations_cannot_silently_collapse(self):
+        self.obs["texts"].extend([reference("free", "first"), reference("free", "second")])
+        self.unresolved()
+        self.obs["texts"].reverse()
+        self.legends.reverse()
+        self.unresolved()
+
+    def test_legend_label_insert_and_attributes_are_not_design_text(self):
+        for h in ("d1text", "d2icon", "d1iconlabel"):
+            with self.subTest(handle=h):
+                self.bind_room(h=h)
+                self.unresolved()
+
+    def test_spec_and_detail_cannot_borrow_native_identities(self):
+        spec = reference("spec", "verified specification", "legend")
+        self.catalog["meanings"][1]["spec"] = spec
+        self.obs["texts"].append(spec)
+        self.index_topics(legend_spec=spec)
+        self.assertEqual(self.run_case()["status"], "SUPPORTED_CANDIDATE")
+        spec.update(h="d2block")
+        self.index_topics(legend_spec=spec)
+        self.unresolved()
+        spec.update(h="spec")
+        detail = reference("frameunit", "descriptive detail")
+        self.obs["texts"].append(detail)
+        self.index_topics(detail=detail)
+        self.rule["basis"]["detail"] = detail
+        self.unresolved()
+
+    def test_one_declaration_multiple_legal_references(self):
+        spec = reference("spec", "common specification")
+        self.obs["texts"].append(spec)
+        self.index_topics(legend_spec=spec)
+        for meaning in self.catalog["meanings"]:
+            meaning["spec"] = deepcopy(spec)
+        self.catalog["rules"].append(dict(self.rule, purpose="other",
+                                          basis=dict(control=deepcopy(self.note), specific=reference("S", "rule"))))
+        specific = self.catalog["rules"][-1]["basis"]["specific"]
+        self.obs["texts"].append(specific)
+        self.index_topics(specific=specific)
+        result = self.run_case()
+        self.assertEqual(result["alternatives"], ["lighting_control", "other"])
+        self.assertFalse(result["missing"])
+
+    def test_database_scoped_reuse_including_two_distinct_texts(self):
+        self.foreign_room("path")
+        for h in ("path", "article", "d1text", "frame", "d1"):
+            with self.subTest(handle=h):
+                self.bind_room(h=h)
+                self.assertEqual(self.run_case()["status"], "SUPPORTED_CANDIDATE")
+        self.obs["texts"].reverse()
+        self.assertEqual(self.run_case()["alternatives"], ["lighting_control"])
+
+    def test_same_digest_under_other_source_key_does_not_split_identity(self):
+        self.catalog["sources"]["copy"] = pin(self.root / "copy.dwg", b"synthetic drawing")
+        self.bind_room(h="path", source="copy", source_file_sha256=self.dwg["sha256"])
+        self.unresolved()
+
+    def test_unbound_source_or_auxiliary_file_cannot_mint_database(self):
+        self.foreign_room("path", "notes.csv")
+        self.unresolved()
+        self.bind_room(source="missing")
+        self.unresolved()
+        self.bind_room(source="acquisition")
+        self.unresolved()
+        self.room.pop("source")
+        self.bind_room()
+        self.unresolved()
+
+    def test_foreign_snapshot_and_same_sheet_substitution(self):
+        self.foreign_room("path")
+        self.bind_room(snapshot=self.scope["snapshot"])
+        self.unresolved()
+        self.room.pop("snapshot")
+        self.bind_room(sheet="notes", frame="notesFrame")
+        self.unresolved()
+        self.obs["sheets"]["floor"] = "frame"
+        self.bind_room(sheet="floor", frame="frame")
+        self.unresolved()
+
+    def test_frame_tag_references_are_not_independent_declarations(self):
+        self.foreign_room("path")
+        self.bind_room(source_frame_tags={"tag":"plan"})
+        second = dict(self.room, h="second", text="other")
+        self.obs["texts"].append(second)
+        self.assertEqual(self.run_case()["status"], "SUPPORTED_CANDIDATE")
+        second["source_frame_tags"] = {"tag":"different"}
+        self.unresolved()
+        second.update(source_frame_tags=self.room["source_frame_tags"], h="tag")
+        self.unresolved()
+
+    def test_room_instance_and_registration_paths_cannot_be_texts(self):
+        self.foreign_room("roomObject")
+        self.bind_room(room_instance=["parent", "roomObject"])
+        self.unresolved()
+        self.bind_room(room_instance=["parent"], registration=dict(source_path=["d1", "article"],
+                                                                    target_path=["parent"]))
+        self.unresolved()
+
+    def test_text_identity_reuse_across_instance_paths_is_not_a_new_object(self):
+        self.obs["texts"].append(dict(self.room, text="another room", room_instance=["other"]))
+        self.unresolved()
+
+    def test_shared_native_references_do_not_redeclare_a_block(self):
+        self.native.update(root_insert=deepcopy(self.devices[0]), label_path=["d1", "sub"])
+        self.native["label_instances"] = [dict(h="ref", owner="roomDef", btr="roomSymbol",
+                                              t="INSERT", at=[attr("ref", "name", "A")])]
+        self.bind_room(room_instance=["d1", "sub", "ref"])
+        self.assertEqual(self.run_case()["status"], "SUPPORTED_CANDIDATE")
+        for handle in ("sub", "ref", "refname", "roomDef", "roomSymbol"):
+            with self.subTest(handle=handle):
+                self.bind_room(h=handle)
+                self.unresolved()
+
+    def test_valid_room_foreign_snapshot_and_foreign_tag_reuse(self):
+        self.foreign_room("d1")
+        self.bind_room(snapshot=self.room["source_file_sha256"], source_frame_tags={"frameunit":"unit"})
+        self.assertEqual(self.run_case()["status"], "SUPPORTED_CANDIDATE")
+        self.bind_room(source_frame_tags={"d1":"unit"})
+        self.unresolved()
+
+    def test_copied_frame_tag_must_match_owner_and_value(self):
+        self.obs["sheets"]["floor"] = "frame"
+        self.bind_room(sheet="floor", frame="frame", source_frame_tags={"frameunit":"mm"})
+        self.assertEqual(self.run_case()["status"], "SUPPORTED_CANDIDATE")
+        self.bind_room(source_frame_tags={"frameunit":"cm"})
+        self.unresolved()
+        self.bind_room(sheet="plan", frame="planFrame", source_frame_tags={"frameunit":"mm"})
+        self.unresolved()
+
+    def test_root_insert_projection_may_omit_xdata_but_not_change_instance(self):
+        self.native["root_insert"] = deepcopy(self.devices[0])
+        self.devices[0]["xd"] = {"observation": []}
+        self.members[0]["native"] = key_of(self.devices[0])
+        self.assertEqual(self.run_case()["status"], "SUPPORTED_CANDIDATE")
+        self.native["root_insert"]["p"][0] = 1
+        with self.assertRaisesRegex(ValueError, "identity"):
+            self.run_case()
+
+    def test_external_legend_identity_applies_to_insert_label_and_attributes(self):
+        src = pin(self.root / "legend.dwg", b"foreign legend database")
+        self.catalog["sources"]["symbols"] = src
+        foreign = dict(source="symbols", source_file_sha256=src["sha256"], snapshot=src["sha256"])
+        for icon, meaning in zip(self.legends, self.catalog["meanings"]):
+            icon["label"].update(foreign)
+            meaning["label"] = deepcopy(icon["label"])
+            icon.update(foreign)
+        icon = self.legends[0]
+        icon["insert"] = icon["attrs"][0]["owner"] = "path"
+        self.assertEqual(self.run_case()["status"], "SUPPORTED_CANDIDATE")
+        for part in (icon, icon["attrs"][0]):
+            part["snapshot"] = self.scope["snapshot"]
+            self.unresolved()
+            self.legends.reverse()
+            self.unresolved()
+            part["snapshot"] = src["sha256"]
+
+    def test_primary_insert_cannot_hide_behind_external_legend(self):
+        src = pin(self.root / "legend.dwg", b"external")
+        self.catalog["sources"]["icons"] = src
+        for icon, meaning in zip(self.legends, self.catalog["meanings"]):
+            icon.update(snapshot=self.scope["snapshot"])
+            icon["label"].update(source="icons", source_file_sha256=src["sha256"])
+            meaning["label"] = deepcopy(icon["label"])
+        self.legends[0]["insert"] = self.legends[0]["attrs"][0]["owner"] = "path"
+        self.unresolved()
+
+    def test_symbol_projection_cannot_introduce_an_unbound_identity(self):
+        for handle in ("00D1", "path", "d1label", "article"):
+            with self.subTest(handle=handle):
+                self.symbols[handle] = dict(self.symbols["d1"], definition="conflict")
+                self.unresolved()
+                del self.symbols[handle]
+
+    def test_duplicate_json_keys_rejected_before_last_record_wins(self):
+        self.run_case()
+        path = self.root / "catalog"
+        raw = (self.root / "extract").read_bytes()
+        shadow = b'{"texts": [], ' + raw[1:]
+        self.catalog["observations"] = pin(self.root / "extract", shadow)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            query(path, pin(path, self.catalog)["sha256"], self.ident)
+
+    def test_symbol_attributes_cannot_switch_to_room_database(self):
+        self.foreign_room("d1label")
+        self.assertEqual(self.run_case()["status"], "SUPPORTED_CANDIDATE")
+        db = self.room["source_file_sha256"]
+        self.symbols["d1"]["attrs"][1].update(source="plan", source_file_sha256=db, snapshot=db)
+        self.unresolved()
+        self.obs["texts"].reverse()
+        self.unresolved()
+
+    def test_native_projections_cannot_change_database_after_rehash(self):
+        self.foreign_room("d1block")
+        db = self.room["source_file_sha256"]
+        block = self.defs["d1block"]
+        for part in (block, block["members"][0], self.native["frame"], self.native["frame"]["att"][0],
+                     self.devices[0]["at"][0], self.devices[0], self.edge):
+            with self.subTest(handle=part["h"]):
+                part.update(source="plan", source_file_sha256=db)
+                self.symbols["d1"]["definition"] = key_of(block)
+                self.members[0]["native"] = key_of(self.devices[0])
+                with self.assertRaisesRegex(ValueError, "identity"):
+                    self.run_case()
+                del part["source"], part["source_file_sha256"]
+
+    def test_definition_and_symbol_must_not_claim_other_revision_or_snapshot(self):
+        self.symbols["d1"]["attrs"][0]["revision"] = "foreign"
+        self.unresolved()
+        del self.symbols["d1"]["attrs"][0]["revision"]
+        self.defs["d2block"]["snapshot"] = "other"
+        self.symbols["d2"]["definition"] = key_of(self.defs["d2block"])
+        with self.assertRaisesRegex(ValueError, "identity"):
+            self.run_case()
