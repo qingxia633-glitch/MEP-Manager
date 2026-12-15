@@ -565,3 +565,299 @@ class Transition(unittest.TestCase):
         self.survey.update(window=[6000,3000,7000,4000])
         with self.assertRaises(ValueError):
             self.inspect()
+
+    # All mutations go through inputs(), including every changed file and upstream pin.
+    def reject_native(self, reason="native"):
+        with self.assertRaisesRegex(ValueError, reason):
+            self.inspect()
+
+    def native_scene(self):
+        attr = dict(h="16", owner="15", k="tag", v="value")
+        nested = dict(h="15", t="INSERT", owner="12", btr="19", at=[attr])
+        definition = dict(h="12", name="lamp", members=[nested])
+        device = dict(h="11", owner="2", t="INSERT", btr="12",
+                      at=[dict(h="14", owner="11", k="a", v="b")])
+        label = dict(h="18", owner="19", t="INSERT", btr="1A", at=[])
+        self.survey.update(geometry_definitions={"lamp":definition},
+                           device_instances=[device], label_instances=[label],
+                           root_insert=copy.deepcopy(device), control_transforms=[copy.deepcopy(nested)],
+                           label_path=["11","15"])
+        self.survey["frame"]["att"][0]["h"]="1B"
+        self.assertEqual(self.inspect()["trial_mm"],"5250")
+        return definition, device, nested, label
+
+    def test_owner_self(self):
+        self.geo["owner"]=self.ident["owner"]="F"
+        self.reject_native()
+
+    def test_owner_self_normalized(self):
+        self.geo["owner"]=self.ident["owner"]="000f"
+        self.reject_native()
+
+    def test_null_handle(self):
+        self.geo["h"]=self.ident["handle"]="0"
+        self.reject_native()
+
+    def test_padded_null_handle(self):
+        self.geo["h"]=self.ident["handle"]="0000"
+        self.reject_native()
+
+    def test_invalid_native_handles(self):
+        for h in ("-F","FG","0xF","1.2"," 1","1_2","１","f"*17,False,12):
+            with self.subTest(h=h):
+                self.geo["h"]=self.ident["handle"]=h
+                self.reject_native()
+
+    def test_null_owner(self):
+        self.geo["owner"]=self.ident["owner"]="000"
+        self.reject_native()
+
+    def test_line_definition_collision(self):
+        self.survey["geometry_definitions"]={"lamp":dict(h="00f",name="lamp",members=[])}
+        self.reject_native()
+
+    def test_line_member_collision(self):
+        self.survey["geometry_definitions"]={"lamp":dict(h="A1",name="lamp",base=[0,0,0],
+            members=[dict(h="00f",owner="A1",t="LINE",hidden=False,v=[[0,0,0],[100,0,0]])])}
+        self.reject_native()
+
+    def test_line_nested_attrib_collision(self):
+        _,_,m,_ = self.native_scene()
+        m["at"][0]["h"]="0f"
+        self.survey["control_transforms"][0]=copy.deepcopy(m)
+        self.reject_native()
+
+    def test_line_label_collision(self):
+        self.native_scene()[3]["h"]="000f"
+        self.reject_native()
+
+    def test_duplicate_away_from_selected_line(self):
+        self.native_scene()[3]["at"]=[dict(h="001b",owner="18",k="tag",v="value")]
+        self.reject_native()
+
+    def test_shared_definition_is_reference(self):
+        self.native_scene()
+        self.survey["device_instances"].append(dict(h="20",owner="02",t="INSERT",btr="0012"))
+        self.assertEqual(self.inspect()["status"],"verified")
+
+    def test_external_dwg_equal_handle(self):
+        self.native_scene()
+        self.reg["fit"][0]["target"]["native_handle"]="00f"
+        self.assertNotEqual(self.ed["sha256"],self.sd["sha256"])
+        self.assertEqual(self.inspect()["status"],"verified")
+
+    def test_repeated_root_and_parent_references(self):
+        _,d,_,_ = self.native_scene()
+        d["xd"]={"tag":[]}
+        self.survey["all_wire_edges"].append(dict(self.geo,h="C"))
+        self.assertEqual(self.inspect()["additional_mm"],"250")
+
+    def test_foreign_frame_snapshot(self):
+        self.survey["frame"]["snapshot"]="0"*64
+        self.reject_native()
+
+    def test_foreign_frame_attribute_source(self):
+        a=self.survey["frame"]["att"][0]
+        a.update(source="dwg",source_file_sha256=self.ed["sha256"])
+        self.assertEqual(self.inspect()["status"],"verified")
+        a["source_file_sha256"]=self.sd["sha256"]
+        self.reject_native()
+
+    def test_nested_member_foreign_source(self):
+        self.native_scene()[2]["at"][0]["project_id"]="other"
+        self.reject_native()
+
+    def test_device_context_mismatch(self):
+        self.native_scene()[1]["space"]="PaperSpace"
+        self.reject_native()
+
+    def test_foreign_label_source(self):
+        self.native_scene()[3]["drawing_id"]="foreign"
+        self.reject_native()
+
+    def test_control_projection_divergence(self):
+        self.native_scene()
+        self.survey["control_transforms"][0]["at"][0]["v"]="changed"
+        self.reject_native()
+
+    def test_wrong_member_owner(self):
+        self.native_scene()[0]["members"].append(dict(h="20",owner="0019",t="LINE"))
+        self.reject_native()
+
+    def test_wrong_attribute_owner(self):
+        self.native_scene()[3]["at"]=[dict(h="20",owner="11",k="key",v="value")]
+        self.reject_native()
+
+    def test_btr_cannot_use_route_handle(self):
+        self.native_scene()[3]["btr"]="0F"
+        self.reject_native()
+
+    def test_owner_reserved_before_other_entities(self):
+        self.survey["frame"]["att"][0]["h"]="002"
+        self.reject_native()
+
+    def test_conflicting_observation_with_full_pins(self):
+        valid=self.inputs()[1]
+        self.survey["limitations"]=[dict(t="ELLIPSE",h="00F",reason="unsupported")]
+        request,digest,identity=self.inputs()
+        self.assertNotEqual(valid,digest)
+        self.assertEqual(hashlib.sha256(request.read_bytes()).hexdigest(),digest)
+        with self.assertRaisesRegex(ValueError,"native"):
+            query(request,digest,identity)
+
+    def test_wrong_source_on_unselected_edge(self):
+        self.survey["all_wire_edges"].append(dict(self.geo,h="10",revision="foreign"))
+        self.reject_native()
+
+    def test_wrong_source_path(self):
+        self.native_scene()[3]["parent_path"]=["11","99"]
+        self.reject_native()
+
+    def test_label_path_cannot_reference_line(self):
+        self.survey["label_path"]=["0f"]
+        self.reject_native()
+
+    def test_wrong_frame_owner_even_on_additional_tag(self):
+        self.survey["frame"]["att"].append(dict(h="C",owner="0c",k="other",v="x"))
+        self.reject_native()
+
+    def test_independent_duplicate_not_projection(self):
+        self.native_scene()
+        self.survey["device_instances"] *= 2
+        self.reject_native()
+
+    def test_control_snapshot_is_per_database(self):
+        p=self.reg["fit"][0]["target"]
+        p.update(snapshot=self.sd["sha256"],drawing_id="S1")
+        self.assertEqual(self.inspect()["status"],"verified")
+        p["snapshot"]=self.ed["sha256"]
+        self.reject_native()
+
+    def test_foreign_electrical_control(self):
+        self.reg["fit"][2]["source"]["drawing_id"]="foreign"
+        self.reject_native()
+
+    def test_frame_owner_reference_alias(self):
+        self.survey["frame"]["att"][0]["owner"]="0b"
+        self.assertEqual(self.inspect()["status"],"verified")
+
+    def test_projection_handle_alias(self):
+        self.native_scene()
+        self.survey["root_insert"].update(h="011",owner="02",btr="012")
+        self.survey["control_transforms"][0]["at"][0]["h"]="0016"
+        self.assertEqual(self.inspect()["status"],"verified")
+
+    def test_tag_only_does_not_hide_handle(self):
+        self.survey["frame"]["att"][0]["handle"]="f"
+        self.reject_native()
+
+    def test_label_must_be_insert(self):
+        self.survey["label_instances"]=[dict(h="14",owner="2",t="LINE")]
+        self.reject_native()
+
+    def test_conflicting_named_definition(self):
+        self.native_scene()
+        self.survey["device_instances"].append(dict(h="24",t="INSERT",owner="2",btr="30",name="lamp"))
+        self.reject_native()
+
+    def test_explicit_sheet_and_project(self):
+        for key in ("sheet","project","dwg_sha256"):
+            with self.subTest(key=key):
+                self.survey["frame"][key]="other"
+                self.reject_native()
+                del self.survey["frame"][key]
+
+    def test_source_control_vs_model_route(self):
+        self.reg["fit"][0]["source"]["native_handle"]="00f"
+        self.reject_native()
+
+    def test_control_contradictory_alias(self):
+        for side in ("source","target"):
+            p=self.reg["fit"][0][side]
+            for key in ("h","handle"):
+                with self.subTest(side=side,alias=key):
+                    p[key]="00f"
+                    self.reject_native()
+                    del p[key]
+
+    def test_control_self_owner(self):
+        self.reg["fit"][0]["target"]["owner"]="001"
+        self.reject_native()
+
+    def test_control_vs_own_placement(self):
+        self.reg["fit"][0]["target"]["native_handle"]="0b"
+        self.reject_native()
+
+    def test_control_definition_member_reference(self):
+        self.survey["device_instances"]=[dict(h="A",owner="2",t="INSERT",btr="D0")]
+        member=dict(h="C0",t="POINT",owner="D0")
+        self.survey["geometry_definitions"]={"s":dict(h="D0",members=[member])}
+        p=self.reg["fit"][0]["source"]
+        p.update(native_handle="00c0",owner="d0")
+        self.assertEqual(self.inspect()["status"],"verified")
+        p["owner"]="E1"
+        self.reject_native()
+
+    def test_tag_only_forbids_nested_entity(self):
+        self.survey["frame"]["att"][0]["at"]=[dict(h="00F",owner="B")]
+        self.reject_native()
+
+    def test_label_owner_by_explicit_path(self):
+        label=dict(h="E0",owner="D0",t="INSERT")
+        self.survey.update(label_path=["C0"],device_instances=[dict(h="C0",owner="2",t="INSERT",btr="D0")],
+                           label_instances=[label])
+        self.assertEqual(self.inspect()["status"],"verified")
+        label["owner"]="E1"
+        self.reject_native()
+
+    def test_unsupported_primitive_owner(self):
+        self.survey["limitations"]=[dict(h="EA",owner="f",t="ELLIPSE")]
+        self.reject_native()
+
+    def test_control_cannot_occupy_definition(self):
+        self.survey["device_instances"]=[dict(h="A",owner="2",t="INSERT",btr="D0")]
+        self.reg["fit"][0]["source"]["native_handle"]="00d0"
+        self.reject_native()
+
+    def test_control_owner_across_fit_holdout(self):
+        for side in ("source","target"):
+            first=self.reg["fit"][0][side]
+            last=self.reg["holdout"][1][side]
+            first["owner"]="D0"
+            last["owner"]="00d0"
+            self.assertEqual(self.inspect()["status"],"verified")
+            last["owner"]="E0"
+            self.reject_native()
+            del first["owner"],last["owner"]
+
+    def test_control_cannot_own_peer(self):
+        for side in ("source","target"):
+            for first,last in (("fit","holdout"),("holdout","fit")):
+                with self.subTest(side=side,first=first):
+                    row=self.reg[first][1][side]
+                    row["owner"]=self.reg[last][0][side]["native_handle"]
+                    self.reject_native()
+                    del row["owner"]
+
+    def test_projection_alternate_handle_spelling(self):
+        d=dict(h="A",native_handle="A",owner="2",t="INSERT",btr="D0")
+        self.survey.update(device_instances=[d],root_insert=dict(d,native_handle="00a"))
+        self.assertEqual(self.inspect()["status"],"verified")
+        self.survey["root_insert"]["native_handle"]="00f"
+        self.reject_native()
+
+    def test_typed_control_cannot_be_model_space(self):
+        self.survey["device_instances"]=[dict(h="A",owner="2",t="INSERT",btr="D0")]
+        self.reg["fit"][1]["target"].update(native_handle="0002",owner="D0")
+        self.assertEqual(self.inspect()["status"],"verified")
+        self.reg["fit"][1]["source"].update(native_handle="0002",owner="D0")
+        self.reject_native()
+
+    def test_registration_paths_use_normalized_references(self):
+        self.atlas.update(source_path=["00a"],target_path=["00b"])
+        self.assertEqual(self.inspect()["status"],"verified")
+        self.reg.update(source_instance_path=["0A"],target_instance_path=["0B"])
+        self.assertEqual(self.inspect()["status"],"verified")
+        self.reg["source_instance_path"]=["0C"]
+        with self.assertRaisesRegex(ValueError,"foreign frame"):
+            self.inspect()

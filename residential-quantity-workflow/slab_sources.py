@@ -5,6 +5,7 @@ import math
 from fractions import Fraction
 from pathlib import Path
 
+from branch_purpose import _handle, _primary
 from budget import load_evidence
 from dwelling_inventory import require
 from interval_geometry import ring, xy
@@ -43,7 +44,7 @@ def vector(values, n):
     return values
 
 
-def registration(base, manifest, scope, atlas):
+def registration(base, manifest, scope, atlas, registry):
     """Replay fit and holdout controls. Never extrapolate beyond their common hull."""
     pin = manifest["sources"]["spatial"]
     spatial = load(base, pin)
@@ -67,11 +68,16 @@ def registration(base, manifest, scope, atlas):
             snapshots["electrical-architectural-underlay"]["observed_sha256"] and
             snapshots["structural-standard-plan"]["observed_sha256"] == scope["structure"]["snapshot"],
             "foreign registration")
+    electrical = manifest["drawing"]
+    structural = dict(electrical, drawing_id=scope["structure"]["drawing_id"],
+                      revision=scope["structure"]["revision"], snapshot=scope["structure"]["snapshot"])
+    target = registry if electrical["snapshot"] == structural["snapshot"] else ({},{},None,{})
+    controls = {"source":manifest, "target":dict(drawing=structural, sources={"dwg":atlas["structure"]})}
     for side in ("source", "target"):
-        path = atlas[side+"_path"]
-        require(isinstance(path, list) and path and all(map(text, path)) and
-                path == witness[side+"_instance_path"] == transform[side+"_path"], "foreign frame")
-    require(atlas["target_path"][:-1] == scope["structure"]["parent_path"][:-1],
+        path = handles(atlas[side+"_path"])
+        require(path and path == handles(witness[side+"_instance_path"]) == handles(transform[side+"_path"]),
+                "foreign frame")
+    require(handles(atlas["target_path"])[:-1] == handles(scope["structure"]["parent_path"])[:-1],
             "different structural placement")
     require(type(transform["scale"]) in (float, int) and transform["scale"] == 1, "native mm only")
     for matrix in (transform["matrix"], transform["inverse"]):
@@ -83,8 +89,11 @@ def registration(base, manifest, scope, atlas):
             row = dict(group=group, forward_mm=w["residual_target_mm"], reverse_mm=w["reverse_error_mm"])
             for side in ("source", "target"):
                 p = w[side]
+                path = handles(atlas[side+"_path"])
+                native_context(p, controls[side], path)
+                h = control_handle(p, path, registry if side == "source" else target)
                 require(text(p["native_handle"]) and text(w["signature"]), "incomplete controls")
-                row[side] = dict(handle=handle(p["native_handle"]), signature=w["signature"], xy=vector(p["xy"], 2))
+                row[side] = dict(handle=h, signature=w["signature"], xy=vector(p["xy"], 2))
             rows.append(row)
     require(len({r["source"]["signature"] for r in rows}) == len(rows), "reused control signature")
     limit = transform["holdout_max_mm"]
@@ -126,9 +135,167 @@ def footprints(atlas, inverse):
 
 
 def handle(value):
-    require(text(value), "invalid native handle")
-    value = value.upper()
-    return (value.lstrip("0") or "0") if all(c in "0123456789ABCDEF" for c in value) else value
+    # PR #50 also accepts symbolic evidence IDs. Here only native DWG handles apply.
+    require(text(value) and all(c in "0123456789abcdefABCDEF" for c in value)
+            and 0 < len(value.lstrip("0")) <= 16, "invalid native handle")
+    return _handle(value)
+
+
+def handles(path):
+    require(isinstance(path, list), "invalid native instance path")
+    return [handle(h) for h in path]
+
+
+def native_context(item, project, path):
+    drawing = project["drawing"]
+    require(isinstance(item, dict) and _primary(item, project)
+            and all(item.get(key, drawing[field]) == drawing[field] for key, field in (
+                ("unit","unit"), ("project","project_id"), ("sheet","drawing_id"),
+                ("dwg_sha256","snapshot")))
+            and handles(item.get("parent_path", path)) == path, "foreign native context")
+
+
+def placement(path, registry, owner=None):
+    """All observations under one INSERT must agree on the owning block record."""
+    roles, objects, model, blocks = registry
+    require(len(path) == len(set(path)), "repeated native placement")
+    parent = model
+    for i, h in enumerate(path):
+        require(roles.setdefault(h, "insert") == "insert", "conflicting native path")
+        record = objects.get(h, {})
+        if record and (parent is not None or i):
+            require(record["owner"] != model if i else record["owner"] == model,
+                    "wrong native placement space")
+            if parent is not None:
+                require(record["owner"] == parent, "wrong native placement owner")
+        parent = record.get("btr", blocks.get(h))
+    if owner is not None:
+        require(owner not in path and roles.setdefault(owner, "definition") == "definition"
+                and (parent is None or parent == owner), "invalid native placement owner")
+        blocks[path[-1]] = owner
+
+
+def control_handle(point, path, registry):
+    roles, objects, model, _ = registry
+    h = handle(point["native_handle"])
+    require(h not in path and all(handle(point.get(k, h)) == h for k in ("h","handle")),
+            "conflicting native control handle")
+    # References alone do not declare entities. Check known roles and instance membership.
+    record = objects.get(h, {})
+    role = roles.setdefault(h, "control")
+    require(role in ("control","space","member","insert","unsupported")
+            and (not record or record.get("owner") != model), "incompatible native control role")
+    owner = record.get("owner")
+    if role == "space":
+        # Older controls give only a handle and coordinates, without an entity declaration.
+        require(not {"owner","t","type"}.intersection(point), "native space is not a control entity")
+    if "owner" in point:
+        explicit = handle(point["owner"])
+        require(h != explicit and (owner is None or owner == explicit), "invalid native control owner")
+        owner = explicit
+    placement(path, registry, owner)
+    return h
+
+
+def native_objects(survey, project, identity):
+    """One pinned electrical database. Reserve roles for references, declare objects once."""
+    definitions = survey.get("geometry_definitions", {})
+    model = handle(identity["owner"])
+    roles, objects = {model:"space"}, {}
+
+    def reference(value, role):
+        h = handle(value)
+        require(roles.setdefault(h, role) == role, "conflicting native reference")
+        return h
+
+    def normalized(item, path):
+        native_context(item, project, path)
+        result = dict(item)
+        for field in ("h", "owner", "btr"):
+            if field in item:
+                result[field] = handle(item[field])
+        for alias in ("handle", "native_handle"):
+            if alias in item:
+                require(handle(item[alias]) == result.get("h"), "conflicting native handle")
+                result[alias] = result["h"]
+        for key in ("at", "att"):
+            if key in item:
+                require(isinstance(item[key], list) and all(isinstance(a, dict) and
+                        not {"at","att","btr"}.intersection(a) for a in item[key]),
+                        "invalid native attributes")
+                result[key] = [normalized(a, path) for a in item[key]]
+        return result
+
+    def declare(item, role, owner, path, projection=False):
+        item = normalized(item, path)
+        h = reference(item.get("h"), role)
+        if role == "insert":
+            require(item.get("t", "INSERT") == "INSERT", "invalid native instance")
+            if item.get("name") in definitions:
+                require(item.get("btr") == handle(definitions[item["name"]]["h"]),
+                        "conflicting native block definition")
+        if owner is not None:
+            require(handle(item.get("owner")) == owner and h != owner, "wrong native owner")
+        elif "owner" in item:
+            require(handle(item["owner"]) != h, "self-owned native object")
+        if "btr" in item:
+            require(role in ("insert", "frame") and reference(item["btr"], "definition") != owner,
+                    "invalid native block reference")
+        if h in objects:
+            # Capture may repeat an INSERT along the control path without its XDATA.
+            actual = objects[h]
+            require(projection and (item == actual or item == {k:v for k,v in actual.items() if k != "xd"}),
+                    "duplicate or divergent native object")
+            return h
+        objects[h] = item
+        for key in ("at", "att"):
+            for attr in item.get(key, []):
+                if role == "frame" and key == "att" and "h" not in attr:
+                    # Tag-only frame bindings have no independent handle to reserve.
+                    require(handle(attr.get("owner")) == h, "wrong native frame attribute owner")
+                else:
+                    declare(attr, "attribute", h, path)
+        return h
+
+    native_context(survey, project, [])
+    frame = survey["frame"]
+    frame_id = declare(frame, "frame", model if "owner" in frame else None, [])
+    for edge in survey["all_wire_edges"]:
+        declare(edge, "edge", model, [])
+    for device in survey.get("device_instances", []):
+        declare(device, "insert", model, [])
+    for name, definition in definitions.items():
+        require(definition.get("name", name) == name, "wrong native definition name")
+        btr = declare(definition, "definition", None, [])
+        if "owner" in definition:
+            reference(definition["owner"], "block_table")
+        for item in definition["members"]:
+            declare(item, "insert" if item["t"] == "INSERT" else "member", btr, [])
+
+    path, owner = [], model
+    chain = ([survey["root_insert"]] if "root_insert" in survey else []) + survey.get("control_transforms", [])
+    for item in chain:
+        require(owner is not None, "invalid native control chain")
+        h = declare(item, "insert", owner, path, projection=True)
+        path.append(h)
+        owner = handle(item["btr"]) if "btr" in item else None
+    labels = handles(survey.get("label_path", path))
+    require(not chain or labels == path, "wrong native label path")
+    registry = roles, objects, model, {}
+    placement(labels, registry)
+    for label in survey.get("label_instances", []):
+        parent = handle(label.get("owner"))
+        if labels:
+            placement(labels, registry, parent)
+        elif parent != model:
+            reference(parent, "definition")
+        declare(label, "insert", parent, labels)
+    for item in survey.get("limitations", []):
+        if any(k in item for k in ("h","handle","native_handle")):
+            declare(item, "unsupported", None, [])
+            if "owner" in item and handle(item["owner"]) != model:
+                reference(item["owner"], "definition")
+    return objects[frame_id], registry
 
 
 def read_inputs(catalog, digest, identity):
@@ -151,7 +318,7 @@ def read_inputs(catalog, digest, identity):
     drawing = project["drawing"]
     sid = scope["structure"]
     require(sid["space"] == "ModelSpace" and text(sid["revision"]) and text(sid["drawing_id"])
-            and isinstance(sid["parent_path"],list) and sid["parent_path"] and all(map(text,sid["parent_path"]))
+            and handles(sid["parent_path"])
             and sid["snapshot"] == atlas["structure"]["sha256"], "invalid structural identity")
     load_evidence((path.parent / req["atlas"]["path"]).parent, atlas["structure"], binary=True)
     base = (path.parent / req["manifest"]["path"]).parent
@@ -167,20 +334,14 @@ def read_inputs(catalog, digest, identity):
     load_evidence(base, src["dwg"], binary=True)
     for ref in project.get("survey_sources", []):
         load_evidence(base, ref, binary=True)
-    frame_binding(native, context, drawing)
     window = project["dwellings"][scope["dwelling"]]["locator"]["window"]
     x,y,u,v = vector(window,4)
     require(x < u and y < v, "invalid dwelling window")
     if "window" in native:
         a,b,c,d = vector(native["window"],4)
         require(a <= x < u <= c and b <= y < v <= d, "dwelling beyond survey scope")
-    records = native["all_wire_edges"] + native.get("device_instances",[])
-    require({r["owner"] for r in records} == {identity["owner"]} and
-            len({handle(r["h"]) for r in records}) == len(records), "duplicate entity or owner conflict")
-    for parent in [native["frame"], *native.get("device_instances",[])]:
-        require(all(handle(r["h"]) != handle(identity["handle"]) for r in
-                    [parent, *parent.get("at",[]), *parent.get("att",[])] if "h" in r),
-                "route occupied by frame, symbol or attribute")
+    frame, registry = native_objects(native, project, identity)
+    frame_binding(dict(native, frame=frame), context, drawing)
     matches = [r for r in native["all_wire_edges"] if handle(r["h"]) == handle(identity["handle"])]
     require(len(matches) == 1, "missing or duplicate native observation")
     line = matches[0]
@@ -198,7 +359,7 @@ def read_inputs(catalog, digest, identity):
         require(extraction["scope"] == scope, "foreign extraction")
         for ref in extraction["source_files"]:
             load_evidence(base, ref, binary=True)
-    domain, transform = registration(base, project, scope, atlas)
+    domain, transform = registration(base, project, scope, atlas, registry)
     zones, polygons = footprints(atlas, transform["inverse"])
     sources = dict(catalog_sha256=digest, manifest=req["manifest"]["sha256"],
                    atlas=req["atlas"]["sha256"], case=req["case"]["sha256"], native=key_of(line),
