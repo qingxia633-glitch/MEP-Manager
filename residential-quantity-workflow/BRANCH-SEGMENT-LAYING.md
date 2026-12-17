@@ -92,3 +92,29 @@ An existing vertical entry or explicit case hold withholds the alternative sum.
 A study without a complete ledger is strictly an isolated comparison, never additive.
 The separate WC drop does not automatically inherit plan linst. Mixed or noncanonical
 pipe spelling cannot excuse a prohibition. Screen purpose-only text too.
+
+## Conduit-limited local instructions
+
+Only the pinned route's unique code-1000 lmeth and ldm observation can be
+compared with a literal pipe condition. Reuse the direct check's record validation,
+native digest and history checks. Require exactly one history row for the route
+when a view is supplied. Count aliases by DWG snapshot and normalized handle,
+including rows that disagree on ownership. Reject contradictory source pins.
+When supplied, the view's native conduit option must reproduce the same
+code, size, methods and evidence. System and ordinary clause alternatives are
+independent. Do not fill gaps with a schedule, wire field or caller vocabulary.
+The v1 comparison vocabulary is deliberately narrow. It uses exact type and
+diameter pairs documented in the project branch notes (§7.8), conduit table and
+panel rows (PC20/25, SC15/20/25, JDG20/25, RPE20/25/32). It establishes spelling
+for comparison only. Other pairs need evidence and review before recognition.
+There is no case folding, trimming, size conversion or synonym substitution.
+
+A dependent interval reports pipe_conditions with source, observed and required
+pairs, their states and the decision. Unreliable records (including competing
+group names), invalid format and unrecognized pairs cannot prove a match or
+exclude a restriction. Only two recognized pairs can be matched or mismatched.
+A match applies the instruction, a mismatch excludes it, and unresolved holds
+the affected interval even alongside unconditional support. Unparsed local
+instructions still fail binding. An independent interval needs no pipe.
+Reviewable rise requires whole-route support. The nested structural check
+remains separate. No material selection, authorization or new budget follows.

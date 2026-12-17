@@ -5,6 +5,7 @@ from fractions import Fraction
 from itertools import combinations, pairwise
 from pathlib import Path
 import re
+import unicodedata
 
 import laying_applicability as laying
 import slab_sources
@@ -157,7 +158,65 @@ def screen(req, texts, book, observed, rules, kind, here):
     return laying.unmapped_instruction(texts,book,observed["system_rows"],accounted)
 
 
-def intervals(limit, rules, drop, native, legends, conduit, holds):
+# Exact conduit designations in the project's branch notes and schedules.
+# Recognition is lexical only. Never infer a route's material from a schedule.
+PIPE_SIZES = {"PC": ("20","25"), "SC": ("15","20","25"),
+              "JDG": ("20","25"), "RPE": ("20","25","32")}
+
+
+def pipe_state(pair):
+    kind, diameter = pair
+    if not (isinstance(kind,str) and isinstance(diameter,str)
+            and re.fullmatch("[A-Z]+",kind) and re.fullmatch("[1-9][0-9]*",diameter)):
+        return "invalid_format"
+    return "recognized" if diameter in PIPE_SIZES.get(kind,()) else "unrecognized"
+
+
+def check_pipe_history(base, cat, identity, wire):
+    # The direct query already bound one exact row. Alternate spellings or
+    # conflicting owners cannot create a second native object in that DWG.
+    view = load(base,cat["history"])
+    same = []
+    for row in view["rows"]:
+        ref = row["identity"]
+        require(re.fullmatch("[0-9A-Fa-f]{64}",ref["snapshot"]), "invalid history snapshot")
+        if (ref["snapshot"].lower() == identity["snapshot"].lower() and
+                handle(ref["handle"]) == handle(identity["handle"])):
+            same.append(row)
+    require(len(same)==1, "duplicate native history")
+    row = same[0]
+    if "conduits" not in row:
+        return
+    options = row["conduits"]
+    require(isinstance(options,list) and all(o["scheme"] in ("native","system","ordinary_clause")
+            for o in options), "invalid native conduit history")
+    # Only design_budget.conduit_options' native projection repeats XDATA.
+    native = [o for o in options if o["scheme"]=="native"]
+    methods = [wire["laying"]] if wire["laying"] else []
+    expected = bool(wire["conduit"] and wire["diameter"])
+    require(len(native)==int(expected) and all(o["code"]==wire["conduit"] and
+            o["size"]==wire["diameter"] and o["methods"]==methods and o["evidence"]==wire
+            for o in native), "contradictory native conduit history")
+
+
+def pipe_group(key):
+    normalized = unicodedata.normalize("NFKC",key).casefold()
+    return "".join(c for c in normalized if unicodedata.category(c) not in ("Cf","Cc")).strip()
+
+
+def pipe_evidence(line, wire, missing, conflicts):
+    observed = [wire["conduit"], wire["diameter"]]
+    keys = {laying.XDATA_FIELDS[k] for k in ("conduit","diameter")}
+    # Aliases can signal competing evidence. Never correct a raw value by folding.
+    alias = any(k not in keys and pipe_group(k) in keys
+                for k in line.get("xd",{}))
+    if alias or "material_competition" in conflicts or missing & {"unreliable_conduit","unreliable_diameter"}:
+        return observed, "unreliable"
+    return observed, pipe_state(observed)
+
+
+def intervals(limit, rules, drop, native, legends, evidence, holds):
+    observed, state_of_pipe = evidence
     cuts = sorted({0,limit} | {v for r in rules if r["span"] for v in r["span"]})
     ranges = list(pairwise(cuts)) + ([None] if drop else [])
     result = []
@@ -165,14 +224,22 @@ def intervals(limit, rules, drop, native, legends, conduit, holds):
         applicable = [r for r in rules if (part is None and not r["span"]) or
                       (part and r["span"] and r["span"][0] <= part[0] < r["span"][1])]
         yes, no, reasons = set(), set(), set(holds)
+        conditions = []
         for rule in applicable:
+            if rule["pipe"]:
+                required = list(rule["pipe"])
+                required_state = pipe_state(required)
+                if state_of_pipe != "recognized" or required_state != "recognized":
+                    decision = "unresolved"
+                    reasons.add("pipe_condition_unverified")
+                else:
+                    decision = "matched" if observed == required else "mismatched"
+                conditions.append(dict(source=rule["source"], observed=observed, observed_state=state_of_pipe,
+                                       required=required, required_state=required_state, decision=decision))
+                if decision != "matched":
+                    continue
             if rule["method"] not in legends:
                 reasons.add("unknown_method_legend")
-            if rule["pipe"] and not conduit:
-                reasons.add("pipe_condition_unverified")
-                continue
-            if rule["pipe"] and rule["pipe"] != conduit:
-                continue
             if rule["verb"] == "未注明时采用" and native:
                 continue
             (no if rule["verb"] == "本段不得采用" else yes).add(rule["method"])
@@ -190,6 +257,8 @@ def intervals(limit, rules, drop, native, legends, conduit, holds):
         result.append(dict(part="plan" if part else "switch_drop",span=list(map(str,part)) if part else None,
                            status=state,methods=sorted(yes),prohibited=sorted(no),holds=sorted(reasons),
                            sources=[r["source"] for r in applicable]))
+        if conditions:
+            result[-1]["pipe_conditions"] = conditions
     return result
 
 
@@ -216,6 +285,8 @@ def evaluate(base, req, identity):
     project,survey,line,registry,target,book,_ = laying.sources(path.parent,cat,identity)
     verify_scope(req,target,"segment")
     old = laying.evaluate(path.parent,cat,identity)
+    if "history" in cat:
+        check_pipe_history(path.parent,cat,identity,old["wire_fields"])
     ends,kind = endpoints(project,survey,old,req["ends"])
     wire = old["wire_fields"]
     missing = set(old["missing"])
@@ -234,10 +305,8 @@ def evaluate(base, req, identity):
         holds.add("outgoing_only" if old["member"] or kind=="panel_endpoint" else "unresolved_ends")
     if conflicts:
         holds.update(conflicts)
-    conduit = None
-    if not missing & {"unreliable_conduit","unreliable_diameter"} and (
-            re.fullmatch("[A-Z]+",wire["conduit"]) and re.fullmatch("[1-9][0-9]*",wire["diameter"])):
-        conduit = wire["conduit"],wire["diameter"]
+    evidence = pipe_evidence(line,wire,missing,conflicts)
+    conduit = evidence[0] if evidence[1]=="recognized" else None
     conductor = None if missing & {"unreliable_wire_type","unreliable_wire_size"} else [
         wire["wire_type"],wire["wire_size"]]
     texts = laying.Texts((path.parent/cat["evidence"]["path"]).parent,book["sheets"],
@@ -247,7 +316,7 @@ def evaluate(base, req, identity):
     if screen(req,texts,book,old,rules,kind,path.parent):
         holds.add("unmapped_laying_text")
     codes = old["native"]["methods"]
-    parts = intervals(limit,rules,kind=="lamp_switch",codes,old["legend"],conduit,holds)
+    parts = intervals(limit,rules,kind=="lamp_switch",codes,old["legend"],evidence,holds)
     status = status_of(parts,codes,conflicts)
     if old["member"] or kind=="panel_endpoint":
         # Direct panel results remain in the original output. Never use device rules as a fallback.

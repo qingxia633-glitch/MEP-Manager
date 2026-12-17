@@ -466,3 +466,196 @@ class Component(unittest.TestCase):
         sv=dict(root_insert=dict(h="1",p=[0,0,0]),snapshot="s")
         with self.assertRaisesRegex(ValueError,"wall evidence"):
             wall_point(dict(p=[2,0,0]),sv,overlay,"F",spatial)
+
+
+class ConditionalPipe(unittest.TestCase):
+    def sample(self, material="PC", size="20", *, clause="PC20", allow=False, mutate=None):
+        b = Branch()
+        b.setUp()
+        self.addCleanup(b.doCleanups)
+        xd = b.t.line["xd"]
+        for k, value in (("lmeth", material), ("ldm", size)):
+            if value is None:
+                del xd[k]
+            else:
+                xd[k][0]["v"] = value
+        if mutate:
+            mutate(xd)
+        s = b.slab()
+        if allow:  # exercise the positive clause alone
+            b.t.sheet["texts"].pop()
+            b.notes.clear()
+        if clause is not None:
+            b.note(f"限{clause}管本段{'采用' if allow else '不得采用'}CC敷设")
+        _, b.t.slab["sha256"], _ = s.inputs()
+        return b
+
+    def verify(self, b, status, decision):
+        r = b.check(status)
+        self.assertEqual(r["slab"]["status"], "verified")
+        self.assertEqual(r["reviewable_rise_mm"], "250" if status=="SUPPORTED_CANDIDATE" else None)
+        part, = r["intervals"]
+        if decision is None:
+            self.assertNotIn("pipe_conditions", part)
+            return
+        cond, = part["pipe_conditions"]
+        self.assertEqual(cond["decision"], decision)
+        self.assertEqual(cond["source"], b.notes[-1]["source"])
+        if decision=="unresolved":
+            self.assertEqual(part["holds"], ["pipe_condition_unverified"])
+            self.assertEqual(part["status"], "held")
+
+    def held(self, *args, **kw):
+        self.verify(self.sample(*args, **kw), "INSUFFICIENT_EVIDENCE", "unresolved")
+
+    def test_unknown_cannot_exempt_ban(self):
+        for v in ("UNKNOWN", "UNRESOLVED", "NULL", "TBD", "XPIPE", "MISSING", "PCSC"):
+            with self.subTest(v=v):
+                self.held(v)
+
+    def test_same_unknown_in_both_sources(self):
+        for v in ("UNKNOWN", "EXPERIMENTAL", "ZZZ"):
+            with self.subTest(v=v):
+                self.held(v, clause=v+"20", allow=True)
+
+    def test_unrecognized_rule_is_not_a_nonmatch(self):
+        for text in ("UNRESOLVED20", "PC999", "SC1", "JDG15"):
+            with self.subTest(text=text):
+                self.held("SC", clause=text)
+
+    def test_observation_spelling_and_absence(self):
+        for v in ("pc", "pC", "PC ", "ＰＣ", "PC/SC", "PС", "", None):
+            with self.subTest(v=v):
+                self.held(v)
+
+    def test_missing_unconfirmed_or_invalid_size(self):
+        for size in (None, "0", "020", "20.0", "20mm", "20 ", "999", "1", "２０", "TBD"):
+            with self.subTest(size=size):
+                self.held("SC", size)
+
+    def test_invalid_exact_size_match(self):
+        self.held("PC", "999", clause="PC999", allow=True)
+
+    def test_duplicate_and_conflicting_records(self):
+        for key in ("lmeth","ldm"):
+            for duplicate in (True, False):
+                with self.subTest(key=key, duplicate=duplicate):
+                    def change(x):
+                        row = x[key][0].copy()
+                        if not duplicate:
+                            row["v"] = "PC" if key=="lmeth" else "25"
+                        x[key].append(row)
+                    self.held("SC", mutate=change)
+
+    def test_ambiguous_group_names(self):
+        for alias in ("LMETH", " ldm", "ｌｍｅｔｈ", "lmeth\u200b", "ldm\x00", "\ufefflmeth"):
+            with self.subTest(alias=alias):
+                self.held("SC", mutate=lambda x: x.update({alias:[dict(code=1000,v="PC")]}))
+
+    def test_bad_record_shape(self):
+        self.held("SC", mutate=lambda x: x["ldm"][0].update(code=1040))
+        self.held("SC", mutate=lambda x: x["lmeth"][0].update(other="PC"))
+
+    def test_incompatible_pinned_history(self):
+        b = self.sample("SC")
+        def change(req):
+            cat = json.loads((b.t.root/"p").read_bytes())
+            from dwelling_inventory import wire_fields
+            row = dict(identity=req["identity"], native_material=dict(wire_fields(b.t.line), conduit="PC"))
+            cat["history"] = b.t.put("contradiction", dict(inputs=dict(manifest=cat["manifest"]["sha256"]),
+                scope=dict(floor="3", dwelling="east", building="west"), rows=[row]))
+            req["catalog"] = b.t.put("inconsistent",cat)
+        b.change = change
+        b.reject("foreign history row")
+
+    def test_malformed_clause_is_not_silently_skipped(self):
+        for text in ("Pc20", "PC 20", "PC020", "PC0", "PC20/SC20"):
+            with self.subTest(text=text):
+                self.sample(clause=text).reject("unbound instruction")
+
+    def test_matching_prohibition(self):
+        self.verify(self.sample(), "AMBIGUOUS", "matched")
+
+    def test_recognized_distinct_material_or_size(self):
+        for mat, size in (("SC","20"), ("JDG","20"), ("PC","25")):
+            with self.subTest(mat=mat, size=size):
+                self.verify(self.sample(mat,size), "SUPPORTED_CANDIDATE", "mismatched")
+
+    def test_conditional_support_needs_exact_pair(self):
+        self.verify(self.sample(allow=True), "SUPPORTED_CANDIDATE", "matched")
+        self.verify(self.sample("SC",allow=True), "INSUFFICIENT_EVIDENCE", "mismatched")
+
+    def test_unconditional_rule_does_not_need_material(self):
+        for mat, size in ((None,None), ("UNKNOWN","20"), ("PC",None)):
+            with self.subTest(mat=mat, size=size):
+                self.verify(self.sample(mat,size,clause=None), "SUPPORTED_CANDIDATE", None)
+
+    def with_history(self, edit=None, **identity):
+        from dwelling_inventory import wire_fields
+        b = self.sample("SC")
+        def change(req):
+            cat = json.loads((b.t.root/"p").read_bytes())
+            row = dict(identity=req["identity"], native_material=wire_fields(b.t.line),
+                       system_fields={}, classification="candidate", full_body=True, reasons=[],
+                       geometry_competition=dict(gaps=[],overlaps=[]), system_applicability="unresolved",
+                       region_classes=[])
+            if edit:
+                from design_budget import conduit_options
+                row["conduits"] = conduit_options(row["native_material"],
+                    dict(conduit_code=dict(value="RPE"),conduit_size=dict(value="20")),
+                    [dict(code="PC",size="20")], None, True)
+                edit(row["conduits"])
+            other = deepcopy(row)
+            other["identity"].update(identity)
+            if other["identity"]["snapshot"] == "uppercase":
+                other["identity"]["snapshot"] = req["identity"]["snapshot"].upper()
+            other["native_material"]["conduit"] = "PC"
+            cat["history"] = b.t.put("view",dict(inputs=dict(manifest=cat["manifest"]["sha256"]),
+                scope=dict(floor="3", dwelling="east", building="west"), rows=[row,other]))
+            req["catalog"] = b.t.put("with-view",cat)
+        b.change = change
+        return b
+
+    def test_contradictory_alias_in_history(self):
+        for alt in (dict(handle="af"), dict(handle="00AF"), dict(owner="02"),
+                    dict(owner="3"), dict(snapshot="uppercase"), dict(handle="00af",drawing_id="renamed")):
+            with self.subTest(alt=alt):
+                self.with_history(**alt).reject("duplicate native history")
+
+    def test_other_native_history_is_independent(self):
+        for alt in (dict(handle="100"), dict(snapshot="a"*64)):
+            with self.subTest(alt=alt):
+                self.verify(self.with_history(**alt), "SUPPORTED_CANDIDATE", "mismatched")
+
+    def test_inconsistent_native_conduit_copy(self):
+        for defect in ("code","size","evidence","duplicate","missing","scheme","methods"):
+            with self.subTest(defect=defect):
+                def corrupt(options):
+                    first = options[0]
+                    if defect=="code":
+                        first["code"] = "PC"
+                    elif defect=="size":
+                        first["size"] = "25"
+                    elif defect=="evidence":
+                        first["evidence"] = dict(first["evidence"],conduit="PC")
+                    elif defect=="duplicate":
+                        options.append(deepcopy(first))
+                    elif defect=="missing":
+                        options.pop(0)
+                    elif defect=="scheme":
+                        first["scheme"] = "NATIVE"
+                    else:
+                        first["methods"] = ["FC"]
+                self.with_history(corrupt,handle="100").reject("native conduit history")
+
+    def test_compatible_native_copy_with_other_schemes(self):
+        self.verify(self.with_history(lambda options: None,handle="100"), "SUPPORTED_CANDIDATE", "mismatched")
+
+    def test_irrelevant_prohibition_does_not_need_its_own_legend(self):
+        b = self.sample("SC", clause=None)
+        b.note("限PC20管本段不得采用FC敷设")
+        pair, = [r for r in b.t.legend if b.t.obj(r[0])["value"]=="FC"]
+        b.t.legend.remove(pair)
+        for ref in pair:
+            b.t.sheet["texts"].remove(b.t.obj(ref))
+        self.verify(b, "SUPPORTED_CANDIDATE", "mismatched")
