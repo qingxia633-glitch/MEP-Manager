@@ -4,6 +4,7 @@ from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 import re
+import unicodedata
 
 import branch_purpose
 import slab_transition
@@ -475,6 +476,64 @@ def comparison(wire,codes,rows,context):
     return dict(same_label_rows=near,other_label_mentions=mentions,authority=None)
 
 
+# These cues can withhold a candidate, never assign a method or a scope.
+DIRECTIVE = re.compile(
+    r"[不勿莫]|(?<!门)禁|禁[止用穿入埋走设]|避让|避免|无需|无须|取消|废止|作废|停用|无效|拒绝|"
+    r"限[制于用走设埋经穿定采]|仅|只[许能准可走]|唯有|须|应[当按由走经设改在从穿埋用此以]|排除|避开|绕行|"
+    r"采用|敷|暗埋|预埋|明配|暗配|改|替|换[为成用]|更换|变更|转为|转入|调整|"
+    r"除(?!湿机)|例外|特殊|未注|未标|另|详(?!图$)|(?<!意)见|参照|依照|按(?!钮)|同上|同下|余同|"
+    r"本段|此段|该段|本线|该线|本回路|该回路|顶板|底板|楼板|吊顶|板内|屋面|[墙梁板顶地][内中]|穿墙|"
+    r"沿|布管|布线|[走经入穿转贴][线管墙顶地板梁]|埋管|管路|线槽|走向|转走|上翻|下翻"
+)
+ENGLISH_DIRECTIVE = re.compile(
+    r"(?<![a-z])(?:no(?!\s*\.\s*\d)|not|never|without|avoid|omit|except[a-z]*|unless|only|instead|"
+    r"shall|must|forbid[a-z]*|prohibit[a-z]*|banned|ban|exclud[a-z]*|restrict[a-z]*|"
+    r"replac[a-z]*|rerout[a-z]*|substitut[a-z]*|alternat[a-z]*|see|refer[a-z]*|per\s+detail)(?![a-z])"
+)
+METHOD_MENTION = re.compile(r"(?<![a-z])[cfw][^a-z0-9]*c(?![a-z])")
+
+
+def compact_text(value):
+    return "".join(c for c in unicodedata.normalize("NFKC", value).casefold() if c.isalnum())
+
+
+def possible_instruction(value, subject, label):
+    """Screen unassigned text. Never normalize evidence used by clauses()."""
+    folded = unicodedata.normalize("NFKC", value).casefold()
+    compact = compact_text(folded)
+    # A qualified mention of the bound outgoing label cannot be cleared by
+    # failing to recognize its verb. An exact repeated label is just a reference.
+    return bool((subject and subject in compact and compact not in (subject, label))
+                or DIRECTIVE.search(compact) or ENGLISH_DIRECTIVE.search(folded)
+                or METHOD_MENTION.search(folded))
+
+
+def unmapped_instruction(texts, book, rows, rules):
+    """Only identified, exact structural fields can account for a method mention."""
+    covered = {(r["source"][0], handle(r["source"][1])) for r in rules}
+    for pair in book["legends"]:
+        a, b = pair
+        symbol, meaning = texts.get(a)["value"], texts.get(b)["value"]
+        if a[0] == b[0] and (LEGEND.get(symbol) == meaning or
+                            (symbol, meaning) == ("CT", "在桥架内敷设")):
+            covered.update((sheet, handle(h)) for sheet, h in pair)
+    for sheet, h in book["templates"]:
+        if tokens(texts.get([sheet, h])["value"]):
+            covered.add((sheet, handle(h)))
+    # A parsed specification already accounts for its exact methods suffix.
+    materials = {}
+    for row in rows:
+        if row["methods"]:
+            sheet, h = row["address"]["material"]
+            materials[sheet, handle(h)] = row["material"]
+    member = book["member"]
+    label = texts.get(member["source"])["value"] if member else ""
+    subject = compact_text(label.removesuffix(" " + member["system"])) if member else ""
+    label = compact_text(label)
+    return any(possible_instruction(materials.get(key, item["value"]), subject, label)
+               for key, item in texts.values.items() if key not in covered)
+
+
 def evaluate(base, req, identity):
     project,survey,line,registry,target,book,inside = sources(base,req,identity)
     texts = Texts((base/req["evidence"]["path"]).parent,book["sheets"],project["drawing"],survey,registry)
@@ -532,13 +591,7 @@ def evaluate(base, req, identity):
     used = {k for part in segments for k in part["methods"]}
     if not rules:
         missing.add("no_scoped_laying_rule")
-    covered = {(r["source"][0],handle(r["source"][1])) for r in rules}
-    other_legends = {(b[0],handle(b[1])) for a,b in book["legends"]
-                     if re.fullmatch(r"[A-Z]{2,4}",texts.get(a)["value"]) and
-                     re.fullmatch(r"在[\u4e00-\u9fff]{1,12}内敷设",texts.get(b)["value"])}
-    if any(k not in covered | other_legends and re.search(r"采用|不得|禁止|另详|同上|其余同|未注明|敷设",
-                                         re.sub(r"\s+","",t["value"]))
-           and t["value"] not in LEGEND.values() for k,t in texts.values.items()):
+    if unmapped_instruction(texts, book, rows, rules):
         missing.add("unmapped_laying_text")
     if conflicts:
         status = "AMBIGUOUS"

@@ -36,3 +36,21 @@ The supported expressions are the exact Chinese forms in CLAUSE and the explicit
 PR #50 purpose conflicts and PR #51 projection-only or unresolved laying remain independent holds. An unconfirmed purpose alone is not competing positive evidence. A clean along_slab observation with only the ledger incomplete may be flagged for ledger review. That flag has no accounting authority. Compare independently serialized text locations only within 1e-7 drawing mm after identity and quotation checks. This has no effect on contour contact or route measurement.
 
 Query errors reject the request. A valid observation with missing evidence returns its missing and conflict lists. possible_intervals contains unconfirmed claims for inspection. Only intervals contains evaluated scope. A schedule match is still a design hypothesis. The grants map stays null in every field. Examples in the tests are synthetic.
+
+## Screening unassigned notes
+
+Both query and CLI screen every supplied sheet text, including unreferenced records.
+Only the exact mapped clauses and linked references can assign scope. The screening
+copy folds width and case and ignores separators in Chinese instructions. A method
+mention, prohibition, restriction, substitution, exception or unresolved reference
+can only withhold support (`unmapped_laying_text`). It cannot create a rule,
+approve an alternative, or clear an existing conflict. Source quotes stay literal.
+
+Exemptions use text addresses, not topic labels. The verified method legend pairs,
+the descriptive CT bridge legend, exact template codes and the parsed methods suffix
+of a system specification are structural fields. Other text, including the rest of
+a specification, is still screened. Context topics, a sheet title or "fire only"
+wording cannot prove independent system scope in v1. Keep such directions unresolved
+until independently scoped evidence is available. Neutral titles and room names
+do not by themselves impose a hold. Screening is conservative, not a complete
+natural-language parser or a guarantee that all drawing text was captured.

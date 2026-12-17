@@ -668,3 +668,143 @@ class Laying(unittest.TestCase):
     def test_optional_cross_database_alias(self):
         self.joint("0b")
         self.assertIn("purpose_unconfirmed",self.check("INSUFFICIENT_EVIDENCE")["missing"])
+
+    def unscoped(self, note, *, topic="extra", reverse=False, linked=True):
+        address = self.add(note)
+        if linked:
+            self.book["context"].append(dict(topic=topic, refs=[address]))
+        if reverse:
+            self.sheet["texts"].reverse()
+            self.book["context"].reverse()
+        self.prepare_slab()
+        out = self.check("INSUFFICIENT_EVIDENCE")
+        self.assertIn("unmapped_laying_text", out["missing"])
+        self.assertFalse(out["along_slab_candidate"])
+        self.assertEqual(out["intervals"], [])
+        self.assertEqual(out["circuit_state"], "unconfirmed")
+
+    def test_unmapped_prohibitions_and_replacements(self):
+        for note in ("禁止CC", "严禁CC", "禁用CC", "不得使用CC", "不允许使用CC",
+                     "禁用CC，改为WC", "仅限WC"):
+            with self.subTest(note=note):
+                t = Laying()
+                t.setUp()
+                try:
+                    t.unscoped("P3/L1 照明 本段" + note)
+                finally:
+                    t.doCleanups()
+
+    def test_note_forms_and_order(self):
+        for note in ("CC: 本 段 严，禁", "w.c. ONLY", "改\n敷（顶板除外）", "仅 限\nＷＣ",
+                     "p3/l1: NOT allowed to use c-c!", "本路，C\u200bC → W C",
+                     "本段非顶板走向", "NO ceiling run", "P3/L1: use wall instead",
+                     "不\u3000允\u3000许穿顶板", "局部例外，见大样", "参照节点表",
+                     "该段改走墙内", "ＷＣ代替ＣＣ", "另见变更单", "其余同图二",
+                     "除特别标明者外", "管线由墙内暗埋", "不再执行原做法", "此处不用上板"):
+            with self.subTest(note=note):
+                t = Laying()
+                t.setUp()
+                try:
+                    t.unscoped(note, reverse=True)
+                finally:
+                    t.doCleanups()
+
+    def test_unreferenced_note_still_held(self):
+        self.unscoped("本段改用 WC", linked=False)
+
+    def test_topic_cannot_exclude_a_prohibition(self):
+        self.unscoped("P3/L1 照明段只能走墙", topic="仅消防系统")
+
+    def test_unverified_foreign_scope_still_held(self):
+        self.unscoped("仅消防报警系统采用金属管敷设", topic="其他专业")
+
+    def test_unknown_legend_cannot_mask_restriction(self):
+        self.legend.append([self.add("XY"), self.add("在禁止区内敷设")])
+        self.prepare_slab()
+        out = self.check("INSUFFICIENT_EVIDENCE")
+        self.assertIn("unmapped_laying_text", out["missing"])
+        self.assertFalse(out["along_slab_candidate"])
+
+    def test_neutral_text_and_bound_legends(self):
+        self.book["context"].append(dict(topic="索引", refs=[
+            self.add("图纸比例 1:100"), self.add("餐厅"), self.add("Office access"),
+            self.add("绘图日期 2025.04"), self.add("图纸名称：四层电气平面图")]))
+        self.legend.append([self.add("CT"), self.add("在桥架内敷设")])
+        self.prepare_slab()
+        self.assertTrue(self.check()["along_slab_candidate"])
+
+    def test_scoped_denial_not_reclassified_as_unmapped(self):
+        self.obj(self.rule["source"])["value"] = self.rule["quote"] = "本段不得采用CC敷设"
+        self.prepare_slab()
+        out = self.check("NOT_APPLICABLE")
+        self.assertNotIn("unmapped_laying_text", out["missing"])
+        self.assertFalse(out["along_slab_candidate"])
+
+    def test_unmapped_holds_partial(self):
+        self.rule["span"][1] = "1/2"
+        self.unscoped("下半段只许吊顶内明配")
+
+    def test_note_held_by_cli(self):
+        self.add("本处不准沿板")
+        self.prepare_slab()
+        path, pin, ident = self.inputs()
+        self.put("id", ident)
+        cmd = [sys.executable, "-B", str(ROOT/"laying_applicability.py"), "--catalog", str(path),
+               "--sha256", pin, "--identity", str(self.root/"id"), "--output", str(self.root/"result")]
+        subprocess.run(cmd, check=True, capture_output=True)
+        out = json.loads((self.root/"result").read_bytes())
+        self.assertEqual(out["status"], "INSUFFICIENT_EVIDENCE")
+        self.assertIn("unmapped_laying_text", out["missing"])
+        self.assertFalse(out["along_slab_candidate"])
+        self.assertTrue(all(v is None for v in out["grants"].values()))
+
+    def test_unresolved_route_and_detail(self):
+        for note in ("沿墙走管", "见大样", "余同", "非沿顶走线", "布管见大样", "按节点表",
+                     "走吊顶", "依原详图", "取消原做法", "非板内", "不经顶板", "改经墙身",
+                     "F.C./W.C.", "禁\n止走顶", "按变更单", "上翻，走线槽", "墙中穿管"):
+            with self.subTest(note=note):
+                t = Laying()
+                t.setUp()
+                try:
+                    t.unscoped("P3/L1 照明 " + note)
+                finally:
+                    t.doCleanups()
+
+    def test_unqualified_directions_without_subject(self):
+        for note in ("沿墙走管", "见大样", "余同", "非沿顶走线", "管路调整，按节点表",
+                     "避开梁侧", "走墙", "布管有变", "改经墙身", "转走吊顶"):
+            with self.subTest(note=note):
+                t = Laying()
+                t.setUp()
+                try:
+                    t.unscoped(note, linked=False)
+                finally:
+                    t.doCleanups()
+
+    def test_neutral_titles_and_separate_purpose(self):
+        for title in ("应急照明平面图", "门禁机房", "换热站", "电气设计有限公司", "DRAWING NO. 10"):
+            self.add(title)
+        self.book["rows"].append({k:self.add(v) for k,v in dict(configuration="X", circuit="L9",
+                                  purpose="应急照明", material="BV-3x2.5-PC20-WC").items()})
+        self.prepare_slab()
+        self.assertTrue(self.check()["along_slab_candidate"])
+
+    def test_neutral_title_cannot_hide_a_qualifier(self):
+        self.unscoped("应急照明平面图：门禁机房，管路改走墙")
+
+    def test_slab_restrictions_without_full_outgoing_label(self):
+        for value in ("楼板禁埋管线", "P3/L1 禁穿楼板", "禁入楼板", "限走墙体",
+                      "墙体内埋管", "P3/L1 取消既有线位", "避让结构梁", "门禁机房禁入"):
+            with self.subTest(value=value):
+                t = Laying()
+                t.setUp()
+                try:
+                    t.unscoped(value)
+                finally:
+                    t.doCleanups()
+
+    def test_ordinary_headings(self):
+        for title in ("除湿机房", "设计意见栏", "配电箱接线详图"):
+            self.add(title)
+        self.prepare_slab()
+        self.assertTrue(self.check()["along_slab_candidate"])
