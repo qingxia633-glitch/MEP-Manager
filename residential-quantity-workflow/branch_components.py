@@ -99,7 +99,12 @@ def subtotal_holds(case):
     return sorted(set(case["holds"]) | ({"existing_vertical"} if case["components"] else set()))
 
 
-def study(base, spec, result, cat, here, line, survey, inputs):
+def projected_top(section, offset_mm):
+    require(section.get("top_mm") is not None, "unknown switch top")
+    return D(section["top_mm"]) + offset_mm
+
+
+def study(base, spec, result, cat, here, line, survey, inputs, *, offset_mm=0):
     fields(spec,"view overlay wall lamp_path mount switch lamp binding","invalid comparison")
     require(result["kind"]=="lamp_switch" and inputs and "retraced_path" not in result["holds"] and
             all(v[2]==line["v"][0][2] for v in line["v"]), "unsupported switch path")
@@ -138,7 +143,7 @@ def study(base, spec, result, cat, here, line, survey, inputs):
             "inconsistent projected reference")
     section = projection["sections"][0 if i==0 else -1]
     datum,top,finish,height,side = levels(row,source,spec["mount"])
-    require(section.get("top_mm") is not None and top==D(section["top_mm"]),
+    require(top == projected_top(section, offset_mm),
             "unknown or contradictory switch top")
     drop = top-finish-height
     count = row["count"]

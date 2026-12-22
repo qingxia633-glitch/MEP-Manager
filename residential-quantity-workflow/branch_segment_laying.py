@@ -275,7 +275,7 @@ def status_of(parts, native, conflicts):
     return "INSUFFICIENT_EVIDENCE"
 
 
-def evaluate(base, req, identity):
+def evaluate(base, req, identity, *, offset_mm=0):
     fields(req,"version scope identity native_sha256 catalog ends notes exclusions","invalid request","study")
     require(type(req["version"]) is int and req["version"]==1 and
             all(isinstance(req[k],list) for k in ("notes","exclusions")), "invalid request version")
@@ -346,7 +346,7 @@ def evaluate(base, req, identity):
         additional_path=None, budget=None, construction=None)
     if "study" in req:
         from branch_components import study
-        study(base,req["study"],result,cat,path.parent,line,survey,inputs)
+        study(base,req["study"],result,cat,path.parent,line,survey,inputs,offset_mm=offset_mm)
     return result
 
 

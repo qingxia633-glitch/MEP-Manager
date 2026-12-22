@@ -213,6 +213,9 @@ def finish(group, case, rows, summary, view):
         require(len(prior) == len(complete) and {key(i) for i in prior} == complete.keys(),
                 "incompatible prior population")
         for row in complete.values():
+            if "control" in row:
+                require(proof.get("lighting_control") == row["control"]["identity"]["review"],
+                        "incompatible lighting control review")
             if "switch_count" in row:
                 require(proof.get("switch_counts") == row["switch_count"]["sha256"],
                         "incompatible prior switch count evidence")
