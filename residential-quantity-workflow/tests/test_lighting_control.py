@@ -353,3 +353,422 @@ class SelectedScenario(unittest.TestCase):
         self.view["version"]=True
         with self.assertRaises(ValueError):
             self.select()
+
+
+class InstructionReview(unittest.TestCase):
+    def test_conflicting_general(self):
+        for note in ("住宅灯具与开关之间的导管不得暗敷", "住宅灯具至墙面开关的导管一律明敷",
+                     "住宅灯具至墙面开关的导管均在吊顶内明敷", "住宅灯具与开关之间的导管仅可明敷",
+                     "住宅灯具与开关之间的导管严禁暗敷"):
+            with self.subTest(note=note), self.assertRaises(ValueError):
+                lc.check_general(note)
+
+    def test_subject_and_order(self):
+        for note in ("全部改走吊顶，住宅开关接灯导管", "灯 控 回 路 导 管：禁 止 暗 配",
+                     "明装（住户照明管路）", "导管不得埋设", "住户开关的导管只能沿线槽安装",
+                     "住宅开关至灯的导管不许暗埋", "灯至双联开关，导管须沿梁底",
+                     "导管:住户灯控\n仅　可　外露安装", "灯控线管不得隐蔽，采用明装",
+                     "室内控制线的导管应另行走吊顶", "导管，灯具支线全部穿地板",
+                     "管道仅限走线槽", "导管不得暗装", "导管一律走桥架", "仅许桥架布线",
+                     "照明，开关配管必须用Ｆ．Ｃ．", "导管 lighting switch: exposed wiring only"):
+            with self.subTest(note=note), self.assertRaises(ValueError):
+                lc.check_general(note)
+
+    def test_mixed_background_cannot_override(self):
+        for note in ("消防电缆可在竖井内明敷，另住宅开关导管不应暗敷。",
+                     "仅许明敷！楼板内应分散布置。", "电缆沿地下室电缆托盘敷设；其余管线统一明走",
+                     "导管禁止暗敷；照明开关支路除外", "金属管仅走吊顶，灯具及其开关同上"):
+            with self.subTest(note=note), self.assertRaises(ValueError):
+                lc.check_general(note)
+
+
+    def test_unparsed_routing_between_devices(self):
+        for note in ("住宅灯具与开关间穿金属管于墙外架空", "灯具与墙面开关之间穿金属管，均明铺",
+                     "住宅灯具与开关间穿金属管贴壁明铺", "导管不暗敷", "单联单控回路采用明配管",
+                     "开关到壁灯按图索引Z，保护管随详图", "灯至开关金属管，参见本页特殊处理"):
+            with self.subTest(note=note), self.assertRaises(ValueError):
+                lc.check_general(note)
+
+    def test_method_only_and_cross_reference(self):
+        for note in ("导管明线安装", "导管应明配", "所有导管只能沿墙表面安装", "住宅灯控回路经天花龙骨上方安装，防火保护",
+                     "住宅灯控回路穿金属线管贴墙安装，阻燃保护",
+                     "灯具吸吊顶安装时，从接线盒至灯具的导线穿金属软管。开关回路同上。"):
+            with self.subTest(note=note), self.assertRaises(ValueError):
+                lc.check_general(note)
+
+    def test_count_note_does_not_cover_appended_direction(self):
+        note = "除灯具到单联单控开关（接线盒内无N、PE线）代表2根外，均代表3根线。"
+        lc.check_general(note)
+        with self.assertRaises(ValueError):
+            lc.check_general(note + "本类均架空。")
+
+    def test_unrelated_protection(self):
+        for note in ("消防配电线路采用矿物绝缘电缆时，可在竖井内明敷。",
+                     "明敷时，应穿金属导管或采用封闭式金属槽盒保护。",
+                     "电气管线暗敷于楼板内应分散布置。", "电缆沿地下室电缆托盘敷设。"):
+            lc.check_general(note)
+
+    def test_undisposed_universal_directive(self):
+        from unittest.mock import patch
+        book = dict(member=None, rules=[], rows=[], sheets=[])
+        catalog = dict(manifest=dict(sha256="M"), evidence=dict(path="book"))
+        for note in ("所有导管明装", "所有导管外露安装", "所有导管不暗敷", "所有导管不准隐蔽",
+                     "住宅灯控回路经天花龙骨上方安装，防火保护"):
+            with self.subTest(note=note), patch.object(lc, "load", return_value=catalog), \
+                 patch.object(lc, "check_project"), patch.object(lc.laying, "sources", return_value=(
+                     {"drawing":{}}, {}, None, None, None, book, None)), \
+                 patch.object(lc.laying, "unmapped_instruction", return_value=False), \
+                 patch.object(lc.laying, "Texts") as texts:
+                texts.return_value.values = {"a":{"value":note}}
+                with self.assertRaisesRegex(ValueError, "directed routing instruction"):
+                    lc.check_instructions(Path("request"), {"catalog":{"path":"file"}}, {}, [])
+
+    def test_pinned_corpus_cannot_veto_original(self):
+        import json
+        from unittest.mock import patch
+        for scope in ("compatible", "other_system", "other_circuit", "non_route"):
+            for note in ("开关与灯具间导管只准明装", "导管不得暗敷"):
+                entry = dict(scope=scope, source=["S", "A"], reason="reviewed", quote=note)
+                book = dict(member=None, rules=[], templates=[], rows=[], legends=[], sheets=[note])
+                catalog = dict(manifest=dict(sha256="M"), evidence=dict(path="book"))
+                baseline = lc.project_scope(book, [entry], "M")
+                with self.subTest(scope=scope, note=note), patch.object(lc, "load", return_value=catalog), \
+                     patch.object(lc.laying, "sources", return_value=(
+                         {"drawing":{}}, {}, None, None, None, book, None)), \
+                     patch.object(lc, "authority_bytes", return_value=json.dumps(baseline).encode()), \
+                     patch.object(lc.laying, "Texts") as texts:
+                    texts.return_value.get.return_value = {"value":note}
+                    with self.assertRaisesRegex(ValueError, "routing instruction"):
+                        lc.check_instructions(Path("request"), {"catalog":{"path":"file"}},
+                                              {"drawing_id":"P"}, [entry])
+
+
+class DatumReview(unittest.TestCase):
+    def record(self, architect="250", structure="250.25"):
+        record = dict(structure_scope={"structure":{"snapshot":"3"*64}, "datum":"P"}, design="D",
+                      projection="P", unit="m", relation="absolute_elevations", building_source="A")
+        for role, h, value in (("architectural","1",architect), ("structural","2",structure),
+                               ("floor_table","3",structure)):
+            record[role] = dict(handle=h, owner="A", snapshot=h*64, value=value, text=value,
+                                entities={h:{"1":value,"330":"A"}})
+            self.label(record, role, "±0.000绝对标高")
+        return record
+
+    def label(self, record, role, label):
+        record[role]["label"] = label
+        record[role]["entities"]["B"] = {"1":label, "330":"A"}
+
+    def delta(self, r):
+        return lc.datum_offset(r, {"scope":r["structure_scope"]}, dict(datum="D",projection_datum="P"))
+
+    def test_each_role_nonzero(self):
+        for role in ("architectural", "structural", "floor_table"):
+            for token in ("10.000", "-10.000", "+20.000", "±0.0001", "０．０００８", "10.0000"):
+                r = self.record()
+                self.label(r, role, token+"绝对标高")
+                with self.subTest(role=role, token=token), self.assertRaises(ValueError):
+                    self.delta(r)
+
+    def test_ambiguous_or_negated(self):
+        for label in ("10.000绝对标高；±0.000", "本子项建筑±0.000不等于绝对标高",
+                      "±0.000或+3.000相当于绝对标高", "±0.000绝对标高：249.0",
+                      "取消±0.000绝对标高", "±0.000绝对标高（mm）", "±0.000绝对标高：250mm"):
+            r = self.record()
+            self.label(r, "architectural", label)
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.delta(r)
+
+    def test_dxf_and_fullwidth_zero(self):
+        r = self.record()
+        self.label(r, "architectural", "本子项建筑±０．０００相当于绝对标高：   。")
+        self.label(r, "structural", "3.2 本工程%%P0.000标高相当于绝对标高    米；")
+        self.assertEqual(self.delta(r), 250)
+
+    def test_units_and_direction(self):
+        self.assertEqual(self.delta(self.record("250.25", "250")), -250)
+        self.assertEqual(self.delta(self.record("-25", "-24.999")), 1)
+        self.assertEqual(self.delta(self.record("2", "2.000")), 0)
+        r = self.record()
+        r["unit"]="mm"
+        with self.assertRaises(ValueError):
+            self.delta(r)
+
+    def test_wrong_source_role(self):
+        for role, label in (("structural", "本子项建筑±0.000相当于绝对标高"),
+                            ("architectural", "结构±0.000对应绝对标高")):
+            r = self.record()
+            self.label(r, role, label)
+            with self.subTest(role=role), self.assertRaises(ValueError):
+                self.delta(r)
+
+    def test_same_amount_wrong_source(self):
+        r = self.record("1","1")
+        r["floor_table"] = deepcopy(r["structural"])
+        r["structure_scope"]["structure"]["snapshot"] = r["structural"]["snapshot"]
+        with self.assertRaises(ValueError):
+            self.delta(r)
+
+    def test_foreign_building(self):
+        r = self.record()
+        r["structure_scope"]["building"] = "7#住宅楼"
+        self.label(r,"floor_table","8号楼 %%P0.000标高对应绝对标高：250.25")
+        with self.assertRaises(ValueError):
+            self.delta(r)
+
+    def test_same_value_wrong_text(self):
+        r = self.record()
+        source = r["architectural"]
+        source["text"] = source["entities"]["1"]["1"] = "消防入口标高：250"
+        with self.assertRaises(ValueError):
+            self.delta(r)
+
+
+class DatumPlacement(unittest.TestCase):
+    """Independent source layout with two instances of a numeric fill."""
+    def setUp(self):
+        self.blocks = {"1":"*Model_Space", "2":"notes", "3":"row", "4":"fill"}
+        self.data = dict(handle="F", label="建筑±0.000对应绝对标高", instance="A", entities={})
+        def entity(h, kind, parent, x, y, name="", value=""):
+            self.data["entities"][h] = {"0":kind, "5":h, "330":parent, "10":str(x), "20":str(y),
+                                        "40":"10", "2":name, "1":value}
+        entity("5","INSERT","1",0,0,"notes")
+        entity("A","INSERT","2",200,300,"fill")
+        entity("B","INSERT","2",100,300,"row")
+        entity("C","INSERT","3",0,0,"cell")
+        entity("D","ATTRIB","C",5,5,"NOTE",self.data["label"])
+        entity("E","INSERT","2",200,320,"fill")
+        entity("F","TEXT","4",0,4,value="250.0")
+
+    def test_separate_label_fill(self):
+        lc.check_placement(self.data,"architectural",self.blocks)
+
+    def test_wrong_instance_same_value(self):
+        self.data["instance"] = "E"
+        with self.assertRaises(ValueError):
+            lc.check_placement(self.data,"architectural",self.blocks)
+
+    def test_foreign_definition_or_parent(self):
+        for handle, code, wrong in (("A","2","row"),("F","330","3"),("A","330","1"),
+                                    ("C","330","4"),("D","2","NO"),("A","50","90")):
+            data = deepcopy(self.data)
+            data["entities"][handle][code] = wrong
+            with self.subTest(h=handle, k=code), self.assertRaises(ValueError):
+                lc.check_placement(data,"architectural",self.blocks)
+
+    def test_table_requires_own_insert(self):
+        self.data["entities"]["F"]["1"] = self.data["label"] = "7号楼±0.000绝对标高：250"
+        self.data["entities"]["A"]["330"] = "1"
+        lc.check_placement(self.data,"floor_table",self.blocks)
+        self.data["instance"] = "B"
+        with self.assertRaises(ValueError):
+            lc.check_placement(self.data,"floor_table",self.blocks)
+
+    def test_structural_label_cannot_be_from_another_row(self):
+        e = self.data["entities"]
+        e["D"].update({"330":"3", "0":"TEXT", "1":"本工程±0.000相当于绝对标高"})
+        self.data.update(instance="B", label=e["D"]["1"])
+        e["B"]["330"] = "1"
+        e["F"].update({"330":"1", "10":"160", "20":"305"})
+        lc.check_placement(self.data,"structural",self.blocks)
+        e["D"]["20"] = "155"
+        with self.assertRaises(ValueError):
+            lc.check_placement(self.data,"structural",self.blocks)
+
+    def test_primary_sheet_only(self):
+        def check(title):
+            attr = {"0":"ATTRIB","2":"图号","1":"AW-0002","330":"b"}
+            frame = {"图名":title,"子项名称":"测试楼","版本":"A"}
+            scope = {"building":"测试楼","revision":"A"}
+            lc.check_sheet({"entities":{"a":attr}}, "architectural", scope, {}, {}, {"b":frame}, None)
+        with self.assertRaisesRegex(ValueError, "unresolved datum sheet"):
+            check("建施设计说明（二）")
+
+    def test_viewport_must_contain_both_anchors(self):
+        items = {"a":{"0":"ATTRIB","2":"图号","1":"SW-0001","330":"b"}, "c":{"0":"VIEWPORT","5":"c"}}
+        frame = {"图名":"结构设计总说明","子项名称":"测试楼","版本":"A"}
+        scope = {"building":"测试楼","revision":"A"}
+        viewport = {"330":"1","51":"0","69":"2","45":"100","40":"2","41":"1",
+                    "12":"0","22":"0","17":"0","27":"0"}
+        def check(points):
+            lc.check_sheet({"entities":items}, "structural", scope, {},
+                           {"b":{"330":"1"}, "c":viewport}, {"b":frame}, (None,points))
+        check([(0,0),(80,0)])
+        for x, y in [(110,0),(10,75)]:
+            with self.subTest(x=x,y=y), self.assertRaisesRegex(ValueError,"outside note viewport"):
+                check([(0,0),(x,y)])
+        viewport["330"]="2"
+        with self.assertRaisesRegex(ValueError,"unresolved datum sheet"):
+            check([(0,0),(80,0)])
+
+
+class GeneralDisposition(unittest.TestCase):
+    """The same physical text cannot acquire compatibility by re-signing it."""
+    scopes = (None, "compatible", "other_system", "other_circuit", "non_route")
+    prohibitions = ("所有导管均不得预埋在楼板内", "所有导管均不得在楼板内预埋",
+                    "所有导管均不得埋入楼板内", "所有导管不得预埋")
+    alternatives = ("所有导管均应沿梁底敷设", "所有导管均应沿吊顶内敷设",
+                    "所有导管均应敷设于吊顶内")
+    prefix = "从竖井至末端线路暗敷于楼板时穿PVC管，明敷时穿金属线槽或"
+    tail = "金属电线管沿梁底或吊顶内敷设。"
+
+    def check(self, notes, scope, *, positions=None, other_sheet=False, reverse=False, tail_scope=None):
+        import hashlib
+        import json
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as d:
+            base = Path(d)
+
+            def pin(name, content):
+                raw = json.dumps(content, ensure_ascii=False).encode()
+                (base / name).write_bytes(raw)
+                return dict(path=name, sha256=hashlib.sha256(raw).hexdigest())
+
+            drawing = dict(project_id="P", drawing_id="plan", space="ModelSpace",
+                           parent_path=[], revision="A", building="4#", snapshot="f"*64)
+            sheets, decisions = {}, []
+            for i, note in enumerate(notes):
+                sid = "other" if other_sheet and i else "notes"
+                if sid not in sheets:
+                    dwg = pin(sid, [sid, notes])
+                    sheets[sid] = dict(drawing, drawing_id=sid, dwg=dwg, snapshot=dwg["sha256"],
+                                       frame="B", texts=[])
+                h = format(100+i, "X")
+                point = positions[i] if positions else [10, 100-i*10]
+                sheets[sid]["texts"].append(dict(h=h, t="TEXT", owner="2", value=note, p=point))
+                if scope:
+                    decisions.append(dict(scope=(tail_scope if i and tail_scope else scope), reason="review", source=[sid, h], quote=note))
+            if reverse:
+                decisions.reverse()
+                sheets["notes"]["texts"].reverse()
+            book = dict(sheets=list(sheets.values()), templates=[], member=None, rules=[], rows=[], legends=[])
+            catalog = dict(manifest=dict(sha256="a"*64), evidence=pin("book", book))
+            request = dict(catalog=pin("catalog", catalog))
+            approval = lc.project_scope(book, decisions, catalog["manifest"]["sha256"])
+            # Replace external project and registry I/O only. Use actual Texts,
+            # project digest, lookup, method and unmapped instruction checks.
+            with patch.object(lc.laying, "sources", return_value=(
+                    {"drawing": drawing}, {}, None, ({}, None, "2"), None, book, None)), \
+                 patch.object(lc, "authority_bytes", return_value=json.dumps(approval).encode()):
+                lc.check_instructions(base / "query", request, drawing, decisions)
+
+    def blocked(self, notes):
+        for note in notes:
+            for scope in self.scopes:
+                with self.subTest(note=note, scope=scope), self.assertRaises(ValueError):
+                    self.check([note], scope)
+
+    def test_all_prohibitions(self):
+        self.blocked(self.prohibitions)
+
+    def test_all_alternative_paths(self):
+        self.blocked(self.alternatives)
+
+    def test_previous_controls(self):
+        self.blocked(("所有导管严禁预埋在楼板内。", "所有导管均不得在楼板内暗敷。",
+                      "所有导管必须沿梁底敷设。", "所有导管只准沿梁底敷设。"))
+
+    def test_no_subject_or_reversed_order(self):
+        self.blocked(("严禁将全部配管埋进混凝土板中", "楼板内禁止穿设导管", "不得在板内布管",
+                      "不应埋入结构层的为各类管道", "严禁埋置电气管线", "梁底敷设，适用于所有导管"))
+
+    def test_folding_and_mixed_directives(self):
+        self.blocked(("导 管：均 不 得\n预・埋", "导管不得埋（入）楼板", "全部导管，须经吊頂内敷设。",
+                      "电缆沿地下室电缆托盘敷设；所有导管不准埋入", "楼板内应分散布置。导管不许预埋",
+                      "导管应沿梁底配管；另见明敷保护规则", "导管必须使用线槽；其表面应做防火保护"))
+
+    def test_unqualified_method_without_universal(self):
+        self.blocked(("电线管沿梁底敷设", "导管敷设在吊顶内", "金属导管改从地沟内通过",
+                      "导管仅允许埋墙敷设", "电气配管不得浇入现浇板", "预埋导管一概取消"))
+
+    def test_scope_is_not_a_circuit_proof(self):
+        self.blocked(("消防配电说明。所有管道均应改走桥架", "卫生间电源，导管不得埋入楼板内",
+                      "导管 no embedding in slab", "导管ＭＵＳＴ use a suspended route",
+                      "导管不得预埋，其他回路除外"))
+
+    def test_backgrounds_and_positive_protection(self):
+        for note in ("电缆沿地下室电缆托盘敷设。", "明敷时，应穿金属导管或采用封闭式金属槽盒保护。",
+                     "楼板内应分散布置，在交叉处采用线盒等措施。", "导管保护层厚度不应小于30mm。",
+                     "消防配电线路采用矿物绝缘电缆时，可在竖井内明敷。",
+                     "明配管穿越结构墙体和楼板时应配合土建施工预埋套管。"):
+            with self.subTest(note=note):
+                self.check([note], "compatible")
+
+    def test_independent_note_not_hidden_by_background(self):
+        for scope in self.scopes:
+            for reverse in (True, False):
+                with self.subTest(scope=scope, reverse=reverse), self.assertRaises(ValueError):
+                    self.check(["电缆沿地下室电缆托盘敷设。", self.prohibitions[1]], scope, reverse=reverse)
+
+    def test_conditional_continuation(self):
+        for reverse in (True, False):
+            self.check([self.prefix, self.tail], "compatible", reverse=reverse)
+        self.check([self.prefix+self.tail], "compatible")
+
+    def test_continuation_requires_same_scope_and_order(self):
+        for options in ({"other_sheet": True}, {"positions": [[10, 1], [10, 2]]},
+                        {"positions": [[10, 2], [100, 1]]}, {"positions": [[10, 1], [10, 1]]}):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                self.check([self.prefix, self.tail], "compatible", **options)
+
+    def test_condition_cannot_absorb_extra_order(self):
+        for suffix in (self.tail, self.tail + self.alternatives[1], "所有导管均应沿梁底敷设"):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                notes = [suffix] if suffix == self.tail else [self.prefix, suffix]
+                self.check(notes, "compatible")
+
+    def test_unmapped_unqualified_orders(self):
+        self.blocked(("所有导管均需置于天棚下", "配管全部从梁下通过",
+                      "各类导管皆由吊架支承", "导管均设置于地沟内"))
+
+    def test_inconsistent_scope_or_intervening_note(self):
+        with self.assertRaises(ValueError):
+            self.check([self.prefix, self.tail], "compatible", tail_scope="other_system")
+        with self.assertRaises(ValueError):
+            self.check([self.prefix, "采取防火保护措施", self.tail], "compatible")
+        with self.assertRaises(ValueError):
+            self.check([self.prefix, self.tail, self.tail], "compatible",
+                       positions=[[1, 5], [1, 4], [1, 4]])
+
+    def test_remote_column_and_ambiguous_lines(self):
+        cases = ([[1, 10], [30, 5], [1, 0]], [[1, 10], [8, 10], [1, 0]],
+                 [[1, 10], [8, 0], [1, 0]], [[1, 20], [10, 10], [10, 9]])
+        for positions in cases:
+            with self.subTest(positions=positions), self.assertRaises(ValueError):
+                if positions == cases[-1]:
+                    notes = [self.prefix, self.tail, "采取防火保护措施"]
+                else:
+                    notes = [self.prefix, "采取防火保护措施", self.tail]
+                self.check(notes, "compatible", positions=positions)
+
+    def test_unassigned_universal_and_method_synonyms(self):
+        self.blocked(("所有电气管线均需设置在桥架上", "所有电气管线均需置于梁下",
+                      "所有管线均经桥架", "各类配线全部放在夹层", "管道均设于天棚下",
+                      "所有金属管道、金属构件应与LEB可靠连接。所有线管均置于梁下"))
+
+    def test_wrapped_material_needs_both_parts(self):
+        header = "楼板内暗埋导管"
+        tail = "直径不超过楼板厚度的1/3，管道重叠不超过两层。"
+        self.blocked((header, header+"。说明要求严格执行。"))
+        for reverse in (False, True):
+            self.check([self.prefix, self.tail+header, tail], "compatible", reverse=reverse)
+
+    def test_unassigned_split_directive(self):
+        for notes in (["所有电气管线", "均需设置在桥架上"], ["所有管线", "均经桥架"]):
+            with self.assertRaises(ValueError):
+                self.check(notes, None)
+
+    def test_other_row_must_exclude_neighbour(self):
+        from types import SimpleNamespace
+        data = [dict(drawing_id="diagram", value=v, p=[x, y])
+                for v, x, y in (("WL1", 1, 40), ("WL2", 1, 30), ("WL5", 1, 10),
+                                ("CC", 2, 10), ("卫生间电源", 3, 11))]
+        texts = SimpleNamespace(values=dict(enumerate(data)), get=lambda ref: data[ref[1]])
+        rows = [dict(circuit="WL1", observations=dict(circuit=data[0]))]
+        item = dict(source=["diagram", 3], circuit=["diagram", 2], purpose=["diagram", 4])
+        lc.check_other_row(item, texts, rows, texts.values.values())
+        for y in (20, 21):
+            data[4]["p"][1] = y
+            with self.subTest(y=y), self.assertRaises(ValueError):
+                lc.check_other_row(item, texts, rows, texts.values.values())
