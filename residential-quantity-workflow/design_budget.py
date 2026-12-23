@@ -150,6 +150,12 @@ def verify_drop_source(base, witness, member, chosen, instance, registration_sha
 
 
 def apply_wire_combination(base, pin, scope, manifest_sha256, native, rows, summary, *, fact_registers):
+    if any("control" in r or r.get("vertical_choice") == "lighting_control_A" for r in rows):
+        raise ValueError("external control rows cannot enter the wire combination")
+    _combine(base, pin, scope, manifest_sha256, native, rows, summary, fact_registers=fact_registers)
+
+
+def _combine(base, pin, scope, manifest_sha256, native, rows, summary, *, fact_registers):
     """An opt-in design-wire case for independently located, straight switch routes."""
     case = load_evidence(base, pin)
     case_dir = (base / pin["path"]).parent
@@ -173,6 +179,16 @@ def apply_wire_combination(base, pin, scope, manifest_sha256, native, rows, summ
     for identity, row in drops.items():
         member, witness = members[identity], witnesses[identity]
         selected = [s for s in row["vertical_alternatives"] if s["id"] == row["vertical_choice"]]
+        control = row.get("control")
+        if control:
+            binding = control["identity"]
+            if (selected or binding["route"] != row["identity"]
+                    or binding["switch"] != row["vertical_sources"]["device"]
+                    or case.get("lighting_control") != binding["review"]
+                    or witness.get("lighting_control") != binding["review"]
+                    or witness["selected_scenario"] != binding["source"]):
+                raise ValueError("wire combination lacks the reviewed lighting control")
+            selected = [control["selection"]]
         if len(selected) != 1:
             raise ValueError("ambiguous selected vertical case")
         chosen = selected[0]
@@ -185,7 +201,7 @@ def apply_wire_combination(base, pin, scope, manifest_sha256, native, rows, summ
             audit = row["switch_count"]
             if (audit["manifest_sha256"] != manifest_sha256 or case.get("switch_counts") != audit["sha256"]
                     or witness.get("switch_counts") != audit["sha256"]
-                    or witness["selected_scenario"]["sha256"] != src["sheet"]["sha256"]):
+                    or (not control and witness["selected_scenario"]["sha256"] != src["sheet"]["sha256"])):
                 raise ValueError("wire combination lacks the switch count binding")
         if chosen.get("axis_basis") == "budget_axis":
             audit = chosen["axis_review"]
@@ -194,21 +210,26 @@ def apply_wire_combination(base, pin, scope, manifest_sha256, native, rows, summ
                     or witness.get("budget_axes") != audit["sha256"]
                     or witness["selected_scenario"]["sha256"] != src["sheet"]["sha256"]):
                 raise ValueError("wire combination lacks the reviewed axis binding")
-        elif not chosen["standard_case"]:
+        elif not control and not chosen["standard_case"]:
             raise ValueError("wire combination does not bind the selected drop")
         if (member != actual or reviewed != actual or chosen["purpose"] != "candidate"
                 or chosen["status"] != "conditional"
                 or chosen["conditional_path_m"] is None or chosen["conditional_path_m"] != row["path_m"]):
             raise ValueError("wire combination does not bind the selected drop")
-        verify_drop_source(proof_dir, witness, member, chosen, instance,
-                           src["registration"]["sha256"], fact_registers[identity])
+        if not control:  # A was replayed against the pinned, unextended view before aggregation.
+            verify_drop_source(proof_dir, witness, member, chosen, instance,
+                               src["registration"]["sha256"], fact_registers[identity])
         devices.add(key(src["device"]))
         datums.add(chosen["datum"])
         parts = segments(native[identity])
         if len(parts) != 1 or parts[0].sweep or parts[0].a[2] != parts[0].b[2]:
             raise ValueError("wire combination needs a supported planar straight route")
         a, b = parts[0].a, parts[0].b
-        bounds.append([sorted((a[i], b[i])) for i in (0, 1)])
+        points = [a, b]
+        if control:
+            from fractions import Fraction
+            points.extend(tuple(map(Fraction, control[k])) for k in ("switch","center"))
+        bounds.append([(min(p[i] for p in points), max(p[i] for p in points)) for i in (0, 1)])
 
     if len(devices) != len(drops) or len(datums) != 1:
         raise ValueError("shared switch or different vertical datum")
@@ -489,7 +510,8 @@ def spatial_only(source, states):
 def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=None, switch_params=None, survey=None):
     from route_intervals import run as spatial_query
     from json import loads
-    view = loads(view_path.read_bytes())
+    raw_view = view_path.read_bytes()
+    view = loads(raw_view)
     if view.get("version") != 1 or view["scope"] != {
             k:result[k] for k in ("identity","building","floor","dwelling","locator")}:
         raise ValueError("foreign design budget scope")
@@ -566,10 +588,14 @@ def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=No
     if added - {key(r["identity"]) for r in rows if r["vertical_sources"]}:
         raise ValueError("unobserved budget axis route")
     frozen = historical(base, view.get("historical"), result, window_keys, replay_frozen=replay_frozen)
+    if "lighting_control" in view:
+        from lighting_control import apply
+        from slab_sources import decode
+        apply(decode(raw_view), result["inputs"], rows)
     summary = aggregate(rows)
     if "wire_combination" in view:
         geometry = {key(r["identity"]): r["native"] for r in spatial["routes"].values()}
-        apply_wire_combination(base, view["wire_combination"], view["scope"],
+        _combine(base, view["wire_combination"], view["scope"],
                                result["inputs"]["manifest"], geometry, rows, summary,
                                fact_registers={k: v["fact_register"] for k, v in verticals.items()})
     if parents:

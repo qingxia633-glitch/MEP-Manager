@@ -143,15 +143,21 @@ def calculation_book(view):
             devices.append("/".join(d["identity"]["handle"] for d in ep["devices"]) or "开放")
         choice = next((x for x in r["vertical_alternatives"] if x["id"] == r["vertical_choice"]), {})
         drop = choice.get("distance_m", "0" if r["path_m"] is not None else None)
+        horizontal, horizontal_wire = r["horizontal_m"], r["horizontal_wire_m"]
+        if r.get("control", {}).get("events"):
+            c = r["control"]
+            horizontal, horizontal_wire, drop = c["horizontal_m"], c["horizontal_wire_m"], c["conditional_drop_m"]
         count = str(r["count"]) if r["count"] is not None else "未定"
         basis = {"direct":"直接标注","conditional":"条件解释"}.get(r["count_basis"], "")
         details.append([r["identity"]["handle"], " → ".join(devices), LABEL[r["classification"]],
-                        num(r["horizontal_m"]), num(drop), num(r["path_m"]), count+" "+basis,
-                        f"{r['model'] or '？'} / {r['section_mm2'] or '？'}", num(r["horizontal_wire_m"]),
+                        num(horizontal), num(drop), num(r["path_m"]), count+" "+basis,
+                        f"{r['model'] or '？'} / {r['section_mm2'] or '？'}", num(horizontal_wire),
                         num(r["wire_m"]), num(r["contract"]["pipe_basis_m"])])
     lines += table(["段","图形端点","状态","水平","净引下","条件路径","根数","自身型号 / mm²",
                     "水平单线分量","全段单线米","配管图示候选"], details)
-    lines += ["水平分量已包含在全段中。全段单线米＝（原生水平＋条件净引下）×全程同行根数。"
+    lines += [("水平分量已包含在全段中。方案 A 仅使用换端水平、板顶逐次高差及一次引下，其他段沿用原口径。"
+               if any("control" in r for r in view["rows"]) else
+               "水平分量已包含在全段中。全段单线米＝（原生水平＋条件净引下）×全程同行根数。") +
               "未决短段、断口和旁系保留独立身份。", "", "## 导管替代方案", ""]
     names = dict(native="自身字段", system="系统行", ordinary_clause="普通照明条款（优先送审）")
     for opt in s["exclusive_conduit_schemes"]:
@@ -165,6 +171,13 @@ def calculation_book(view):
             continue
         lines += [f"### {r['identity']['handle']}", "",
                   f"水平原精度 {r['horizontal_m']} m。局部来源 {r['vertical_sources']['sheet']['sha256']}。", ""]
+        if "control" in r:
+            c = r["control"]
+            lines += [f"方案 A · 审核 {c['identity']['review']}。原生 FC 保留，CC 与 WC 仅作预算解释。",
+                      f"灯心至贴墙 {c['horizontal_m']} m。引下参考 ({c['top_mm']} − {c['finish_mm']} − "
+                      f"{c['mount_mm']}) / 1000 = {c['conditional_drop_m']} m。",
+                      f"板顶累计高差 {c['rise_m']} m。" if c["events"] else "支承或板顶未决，未列全段。",
+                      "施工待核　" + "；".join(c["risks"]), ""]
         lines += table(["工况","用途","总板厚 m","板顶 m","完成面 m","管轴 m","孔口代理 m","净引下 m",
                         "几何相加 m","可列条件全段 m","自身根数敏感性（单线米）","构造未决"],
                        [[a["id"], {"candidate":"候选","sensitivity":"敏感性","proxy":"计长代理"}.get(a["purpose"],a["purpose"]),
