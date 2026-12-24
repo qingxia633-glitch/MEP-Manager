@@ -772,3 +772,420 @@ class GeneralDisposition(unittest.TestCase):
             data[4]["p"][1] = y
             with self.subTest(y=y), self.assertRaises(ValueError):
                 lc.check_other_row(item, texts, rows, texts.values.values())
+
+
+class BearingTerminal(unittest.TestCase):
+    """Synthetic floor, no project handles or budget expectations."""
+    def setUp(self):
+        import support_endpoint as ep
+        self.ep = ep
+        self.strip = [[0,0],[4,0],[4,2],[0,2]]
+        self.polygons = dict(beam=dict(kind="downstand",vertices=self.strip),
+                             deck=dict(kind="slab",vertices=[[-5,-5],[6,-5],[6,9],[-5,9]]))
+        self.face = [["beam",2]]
+        a = dict(segment=0, start=[1,1,0], end=[1,2,0], left=[], right=self.face,
+                 top_mm="3890", slabs=["deck"], support=["beam"], length_mm="1", issues=[])
+        b = dict(a, start=a["end"], end=[1,8,0], left=self.face, right=[], support=[], length_mm="6")
+        self.path = dict(sections=[a,b], events=[], issues=["support_endpoint"], cumulative_mm=None)
+        self.a, self.b = a,b
+
+    def check(self, end="start"):
+        strip = self.ep.continuous_area(self.polygons,"deck","beam")
+        return self.ep.crossing(self.path,end,"beam","deck",Decimal(3890),strip)
+
+    def test_one_face_only(self):
+        self.assertEqual(self.check(),(2,[1,2,0]))
+
+    def test_reverse_terminal(self):
+        self.path["sections"].reverse()
+        for r in self.path["sections"]:
+            r.update(start=r["end"],end=r["start"],left=r["right"],right=r["left"])
+        self.assertEqual(self.check("end"),(2,[1,2,0]))
+
+    def test_opposite_face(self):
+        self.face[0][1] = 0
+        self.a["end"] = self.b["start"] = [1,0,0]
+        self.b["end"] = [1,-3,0]
+        self.assertEqual(self.check(),(0,[1,0,0]))
+
+    def test_all_in_strip(self):
+        self.path["sections"].pop()
+        self.assertRaises(ValueError,self.check)
+
+    def test_extra_face(self):
+        self.face.append(["beam",0])
+        self.assertRaises(ValueError,self.check)
+
+    def test_ambiguous_tangent(self):
+        self.a["start"] = [1,0,0]
+        self.assertRaises(ValueError,self.check)
+
+    def test_unknown_terminal_level(self):
+        self.path["issues"].append("missing_top")
+        self.assertRaises(ValueError,self.check)
+
+    def test_support_does_not_erase_step(self):
+        for step in (-50,250,-350,350):
+            self.b["top_mm"] = str(3890+step)
+            with self.subTest(step=step), self.assertRaises(ValueError):
+                self.check()
+
+    def test_same_value_different_zone(self):
+        self.b["slabs"] = ["other"]
+        self.assertRaises(ValueError,self.check)
+
+    def test_upstand_or_unknown(self):
+        self.polygons["beam"]["kind"] = "unknown"
+        self.assertRaises(ValueError,self.check)
+
+    def test_untouched_face_inset(self):
+        self.polygons["wet"] = dict(kind="slab",vertices=[[2,-1],[3,-1],[3,0],[2,0]])
+        self.assertRaises(ValueError,self.check)
+
+    def test_hidden_local_change_inside_strip(self):
+        self.polygons["hole"] = dict(kind="void",vertices=[[1,1],[2,1],[2,1.5],[1,1.5]])
+        self.assertRaises(ValueError,self.check)
+
+    def test_unvisited_side_competing_support(self):
+        for kind in ("unknown","downstand","interface"):
+            self.polygons["other"] = dict(kind=kind,vertices=[[2,-1],[3,-1],[3,1],[2,1]])
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                self.check()
+
+    def test_missing_far_slab(self):
+        self.polygons["deck"]["vertices"] = [[-5,0],[6,0],[6,9],[-5,9]]
+        self.assertRaises(ValueError,self.check)
+
+    def test_same_net_is_not_same_traversal(self):
+        self.path["events"] = [crossing(3890,3540,1),crossing(3540,3890,2)]
+        self.assertRaises(ValueError,self.check)
+        other = path(*self.path["events"])
+        pairs,rise = lc.correspond(other,deepcopy(other))
+        self.assertEqual((len(pairs),rise),(2,700))
+        self.assertRaises(ValueError,lc.correspond,other,path())
+
+    def test_level_specific_title(self):
+        self.assertTrue(self.ep.covers("三~五层梁平法施工图","4"))
+        self.assertTrue(self.ep.covers("12层梁平法施工图","12"))
+        for title in ("2层梁平法施工图","13～16层梁平法施工图","4层板配筋图","未确认"):
+            self.assertFalse(self.ep.covers(title,"4"))
+
+    def test_already_measured(self):
+        for kind in lc.EVENTS:
+            inventory = dict.fromkeys(lc.EVENTS,"not_included")
+            inventory[kind] = "included"
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                lc.empty_inventory(inventory)
+
+
+class MultipleReviews(unittest.TestCase):
+    def setUp(self):
+        import hashlib
+        import json
+        from unittest.mock import patch
+        self.data = {}
+        self.rows = []
+        self.ids = []
+        self.seen = []
+        for name in ("east","south","west"):
+            data = json.dumps(dict(branch=dict(route=name))).encode()
+            h = hashlib.sha256(data).hexdigest()
+            self.data[h] = data
+            self.ids.append(h)
+
+        def read(p):
+            if p.stem not in self.data:
+                raise FileNotFoundError()
+            return self.data[p.stem]
+
+        def admit(review, digest, view, inputs, rows):
+            name = review["branch"]["route"]
+            self.seen.append(name)
+            if name == inputs.get("fail"):
+                raise ValueError("synthetic conflicting instruction")
+            complete = name != inputs.get("partial")
+            rows.append(dict(classification="complete" if complete else "partial",
+                             control=dict(identity=dict(review=digest),selection=complete)))
+        for k,fn in (("authority_bytes",read),("admit",admit)):
+            mock = patch.object(lc,k,fn)
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def apply(self, **inputs):
+        return lc.apply(dict(lighting_control=self.ids),inputs,self.rows)
+
+    def test_n_way_order(self):
+        self.assertEqual(self.apply(),[])
+        self.assertEqual(lc.selection(self.rows),sorted(self.ids))
+        before = self.rows
+        self.rows = []
+        self.ids.reverse()
+        self.apply()
+        self.assertEqual(before,self.rows)
+
+    def test_old_single_digest(self):
+        self.ids = self.ids[1]
+        self.apply()
+        self.assertEqual(lc.selection(self.rows),self.ids)
+
+    def test_repeat_review(self):
+        self.ids.append(self.ids[0])
+        self.assertRaises(ValueError,self.apply)
+        self.assertFalse(self.seen)
+
+    def test_distinct_reviews_one_route(self):
+        import hashlib
+        data = self.data[self.ids[0]] + b" "
+        h = hashlib.sha256(data).hexdigest()
+        self.data[h] = data
+        self.ids.append(h)
+        self.assertRaises(ValueError,self.apply)
+
+    def test_missing_review(self):
+        del self.data[self.ids[1]]
+        self.assertEqual(self.apply(),self.ids[1:2])
+        self.assertEqual(len(lc.selection(self.rows)),2)
+
+    def test_conflicting_member(self):
+        self.assertEqual(self.apply(fail="south"),self.ids[1:2])
+        self.assertEqual(lc.selection(self.rows),sorted(self.ids[::2]))
+
+    def test_unresolved_member(self):
+        self.assertEqual(self.apply(partial="east"),self.ids[:1])
+        self.assertEqual(lc.selection(self.rows),sorted(self.ids[1:]))
+
+    def test_change_digest(self):
+        self.data[self.ids[0]] = self.data[self.ids[2]]
+        self.assertEqual(self.apply(),self.ids[:1])
+        self.assertEqual(len(self.rows),2)
+
+
+class StructureWitness(unittest.TestCase):
+    def setUp(self):
+        import support_endpoint as ep
+        self.ep = ep
+        self.frame = dict(t="INSERT",block="*MODEL_SPACE",layer="title",name="f",p=[500,200])
+        self.lower = dict(self.frame,p=[500,-200])
+        self.outer = dict(self.frame,layer="plan",name="storey",p=[0,0])
+        self.another = dict(self.outer,p=[0,400])
+        self.rows = [self.frame,self.lower,self.outer,self.another]
+        self.vertices = [[0,0],[120,0],[120,10],[0,10]]
+        self.label = dict(value="10x20",p=[60,-8])
+        self.plan = {"A":dict(t="TEXT",fields=[[5,"A"],[10,"60"],[20,"-8"]])}
+
+    def row(self, instance):
+        self.ep.frame_row(self.rows,self.frame,instance,dict(p=[0,0]),self.vertices)
+
+    def size(self):
+        self.ep.section_position(self.plan,"A",self.label,self.vertices)
+
+    def test_correct_drawing_and_section(self):
+        self.row(self.outer)
+        self.size()
+
+    def test_same_definition_different_sheet(self):
+        self.assertRaises(ValueError,self.row,self.another)
+
+    def test_two_possible_insertions(self):
+        self.another["p"] = [1,1]
+        self.assertRaises(ValueError,self.row,self.outer)
+
+    def test_same_value_wrong_label(self):
+        self.label["p"][0] += 5
+        self.assertRaises(ValueError,self.size)
+
+    def test_both_labels_remote_from_span(self):
+        self.label["p"][0] = 150
+        self.plan["A"]["fields"][1][1] = "150"
+        self.assertRaises(ValueError,self.size)
+
+    def test_width_mismatch(self):
+        self.label["value"] = "20x30"
+        self.assertRaises(ValueError,self.size)
+
+    def test_local_override(self):
+        self.label.update(block="B",t="TEXT")
+        outer = dict(name="plan",p=[0,400])
+        inner = dict(name="B",p=[10,10])
+        def check(**kw):
+            self.ep.check_annotations([self.label,dict(self.label,**kw)],outer,inner,self.label,self.vertices)
+        check(value="(Hs+0.200)",p=[10,140])
+        for value in ("(Hs+0.200)", "本梁顶标高调整，管道须改道", "另见详图"):
+            for block,p in (("B",[60,-5]),("plan",[70,5]),("*MODEL_SPACE",[70,405])):
+                with self.subTest(value=value,block=block), self.assertRaises(ValueError):
+                    check(value=value,block=block,p=p)
+
+
+class BeamLevel(unittest.TestCase):
+    def setUp(self):
+        import support_endpoint as ep
+        self.ep = ep
+        self.frame = dict(h="F", owner="M", p=[300, 300])
+        self.beam = dict(title="九层梁平法施工图", drawing="B", frame="F", path=["P","Q"])
+        self.pin = dict(self.beam, convention="structural_floor_surface", table="T",
+                        storey="N", surface="H", slab_level="9")
+        self.note = "2号楼 ±0.000标高对应绝对标高：123.000"
+        layout = {"f":("主楼层号",0,0), "z":("标高（m）",20,0), "s":("结构板面",21,3),
+                  "h":("层高（m）",40,0), "datum":(self.note,5,-15), "D":("8",5,30),
+                  "L":("22.500",24,20), "H":("25.500",24,40), "N":("9",5,50),
+                  "U":("28.500",24,60), "J":("10",5,70)}
+        self.cells = {k:dict(h=k if k.isupper() else "header_"+k, block="levels", owner="X",
+                             t="TEXT", p=[x,y], value=value,
+                             on=True, plot=True, hidden=False) for k,(value,x,y) in layout.items()}
+        self.table = dict(t="INSERT",block="*MODEL_SPACE",owner="M",name="levels",h="T",
+                          p=[100,100],on=True,plot=True,hidden=False)
+        self.rows = [self.table,*self.cells.values()]
+        cells = [dict(raw=self.cells[k]["value"],xy_in_owner=self.cells[k]["p"][:],
+                      owner_definition="levels") for k in ("D","L","H")]
+        self.datum = dict(structure_scope=dict(floor="8",slab_level="9"),floor_table=dict(text=self.note),
+                          floor_evidence=dict(structural_table_cells=cells))
+
+    def verify(self, title=None):
+        if title:
+            self.beam["title"] = self.pin["title"] = title+"梁平法施工图"
+        self.ep.beam_level(self.rows,self.frame,0,self.beam,self.datum,self.pin)
+
+    def test_only_target_surface(self):
+        self.verify()
+
+    def test_dwelling_only_with_same_section(self):
+        for title in ("八层","七~八层"):
+            self.assertRaises(ValueError,self.verify,title)
+
+    def test_both_levels(self):
+        self.verify("8～10层")
+
+    def test_neither_level(self):
+        self.assertRaises(ValueError,self.verify,"6~7层")
+
+    def test_first_and_last_level(self):
+        for title in ("9~12层","六~九层"):
+            self.verify(title)
+
+    def test_special_or_unqualified_plan(self):
+        for title in ("屋面","构架层","夹层","标准层","九层局部"):
+            self.assertRaises(ValueError,self.verify,title)
+
+    def test_unknown_convention(self):
+        self.pin["convention"] = "dwelling_ceiling"
+        self.assertRaises(ValueError,self.verify)
+        self.pin = None
+        self.assertRaises(ValueError,self.verify)
+
+    def test_reused_title_or_plan(self):
+        for field,value in (("frame","G"),("drawing","C"),("path",["A","Q"])):
+            with self.subTest(field=field):
+                old = self.beam[field]
+                self.beam[field] = value
+                self.assertRaises(ValueError,self.verify)
+                self.beam[field] = old
+
+    def test_wrong_table_row(self):
+        self.table["p"][1] = -120
+        self.assertRaises(ValueError,self.verify)
+
+    def test_two_inserts(self):
+        self.rows.append(dict(self.table,h="duplicate"))
+        self.assertRaises(ValueError,self.verify)
+
+    def test_foreign_surface_or_level(self):
+        for field,value in (("surface","U"),("storey","D"),("slab_level","8"),("table","other")):
+            old = self.pin[field]
+            self.pin[field] = value
+            self.assertRaises(ValueError,self.verify)
+            self.pin[field] = old
+
+    def test_wrong_same_span_top(self):
+        self.cells["H"]["value"] = "25.550"
+        self.assertRaises(ValueError,self.verify)
+
+    def test_inconsistent_structural_zero(self):
+        self.cells["datum"]["value"] = self.note.replace("123","122")
+        self.assertRaises(ValueError,self.verify)
+
+    def test_wrong_header_unit(self):
+        self.cells["z"]["value"] = "标高（mm）"
+        self.assertRaises(ValueError,self.verify)
+
+    def test_wrong_owner_or_hidden(self):
+        self.cells["N"]["owner"] = "another"
+        self.assertRaises(ValueError,self.verify)
+        self.cells["N"].update(owner="X",hidden=True)
+        self.assertRaises(ValueError,self.verify)
+
+    def test_slab_level_needs_actual_row(self):
+        self.cells["N"]["value"] = "10"
+        self.assertRaises(ValueError,self.verify)
+
+    def test_same_value_outside_cell(self):
+        self.cells["H"]["p"][0] += 1
+        self.assertRaises(ValueError,self.verify)
+
+    def test_other_intervening_surface(self):
+        self.rows.append(dict(self.cells["H"], h="other", p=[24,42],value="25.600"))
+        self.assertRaises(ValueError,self.verify)
+
+    def test_target_on_wrong_side(self):
+        self.cells["N"]["p"][1] = 32
+        self.assertRaises(ValueError,self.verify)
+
+    def test_ambiguous_target(self):
+        self.rows.append(dict(self.cells["N"], h="other", p=[5,51]))
+        self.assertRaises(ValueError,self.verify)
+
+    def test_real_upper_storey_titles(self):
+        self.verify("七~十层")
+        for first,last,title in ((11,15,"十一~十五"),(16,19,"十六~十九"),(20,23,"二十~二十三"),
+                                 (24,27,"二十四~二十七"),(28,29,"二十八~二十九")):
+            for level in (first-1,first,last,last+1):
+                self.assertEqual(self.ep.covers(title+"层梁平法施工图",str(level)), first <= level <= last)
+        for title in ("零十","十零","零八","十十","二十十","二八","十~七"):
+            self.assertFalse(self.ep.covers(title+"层梁平法施工图","8"))
+
+    def test_conflicting_datum_or_unit(self):
+        for code, value in (("datum",self.note.replace("123","124")), ("z","标高（mm）"),
+                            ("s","建筑完成面"), ("U","29.500")):
+            self.rows.append(dict(self.cells[code],h="extra",value=value))
+            self.assertRaises(ValueError,self.verify)
+            self.rows.pop()
+
+    def test_separate_datum_conflict(self):
+        self.rows.append(dict(self.cells["datum"], h="extra",p=[4,-10],value=self.note.replace("123","124")))
+        self.assertRaises(ValueError,self.verify)
+
+    def test_nonphysical_upper_boundary(self):
+        for value in ("Infinity","NaN","2.9e1","28_500"):
+            self.cells["U"]["value"] = value
+            self.assertRaises(ValueError,self.verify)
+
+    def test_empty_chart_owner(self):
+        for item in self.cells.values():
+            item["owner"] = ""
+        self.assertRaises(ValueError,self.verify)
+
+    def test_repeated_reference_identity(self):
+        self.rows.append(dict(self.cells["N"],p=[5,10],value="7"))
+        self.assertRaises(ValueError,self.verify)
+        self.rows[-1] = dict(self.table,p=[100,400])
+        self.assertRaises(ValueError,self.verify)
+
+    def test_second_height_unit(self):
+        self.rows.append(dict(self.cells["h"],h="extra",p=[41,0],value="层高（mm）"))
+        self.assertRaises(ValueError,self.verify)
+
+    def test_stacked_frame_boundary(self):
+        frame = dict(t="INSERT",block="*MODEL_SPACE",name="frame",layer="title",p=[300,300])
+        plan = dict(frame,name="plan",layer="other",p=[70,80])
+        rows = [frame,dict(frame,p=[300,0]),plan]
+        def check():
+            self.ep.frame_row(rows,frame,plan,dict(p=[0,0]),[[0,0],[3,0],[3,4],[0,4]])
+        check()
+        for p in ([300,300],[300.000000000015,200],[300,200],[301,200],[300,0]):
+            with self.subTest(p=p):
+                rows.append(dict(frame,p=p))
+                self.assertRaises(ValueError,check)
+                rows.pop()
+
+    def test_alias_of_linked_source(self):
+        self.rows.append(dict(self.cells["N"],h="00n",p=[5,10],value="7"))
+        self.assertRaises(ValueError,self.verify)

@@ -619,7 +619,7 @@ def empty_inventory(inventory):
 
 
 def admit(review, digest, view, inputs, rows):
-    require(set(review) == {"version","kind","manifest","scope","request","branch","decision","datum",
+    require(set(review) - {"endpoint"} == {"version","kind","manifest","scope","request","branch","decision","datum",
                             "dispositions","inventory","histories","reviewer"}
             and type(review["version"]) is int and review["version"] == 1
             and review["kind"] == SCENARIO and text(review["reviewer"])
@@ -691,31 +691,69 @@ def admit(review, digest, view, inputs, rows):
                    issues=sorted((set(slab["issues"]) | set(changed["issues"])) -
                                  {"laying_unconfirmed","ledger_incomplete"}),
                    rise_m=None, events=None, construction=None, procurement=None, actual_circuit=None)
-    row["control"] = control
-    if control["issues"] or start["support"]:
+    if "endpoint" in review:
+        from support_endpoint import verify
+        control["terminal"] = verify(base, review["endpoint"], control, slab, changed, datum, offset)
+        control["projection_issues"] = control["issues"]
+        control["issues"] = []
+        pairs, rise = [], D(0)
+    elif control["issues"] or start["support"]:
+        row["control"] = control
         row["reasons"].append("方案 A 支承或板顶未决，水平与引下仅供独立研究")
         return
-    pairs, rise = correspond(slab, changed)
+    else:
+        pairs, rise = correspond(slab, changed)
     events = ledger(identity, pairs, start["slabs"], drop)
     rise_m = exact(rise, D("0.001"))
     length = total([h,drop_m,rise_m])
     control.update(rise_m=rise_m, events=events,
                    selection=dict(id=SCENARIO, datum=name, purpose="candidate", status="conditional",
                                   conditional_path_m=length))
-    row.update(vertical_choice=SCENARIO, classification="complete", path_m=length,
+    row.update(control=control, vertical_choice=SCENARIO, classification="complete", path_m=length,
                wire_m=exact(length,row["count"]), reasons=[], inputs_compatible=True,
                wire_hypothesis="方案 A，灯心沿顶板至贴墙点，沿墙一次引下，板顶逐次升降",
                formula="W = (H_wall_center + Σ|ΔZ_top| + Z_top − Z_finish − H_mount) × N")
 
 
+def selection(rows):
+    ids = sorted(r["control"]["identity"]["review"] for r in rows
+                 if r.get("control") and r["classification"] == "complete")
+    require(len(ids) == len(set(ids)), "duplicate selected control")
+    return ids[0] if len(ids) == 1 else ids
+
+
 def apply(view, inputs, rows):
-    digest = view["lighting_control"]
-    require(isinstance(digest,str) and re.fullmatch("[0-9a-f]{64}", digest), "invalid control review")
-    data = authority_bytes(REVIEWS / (digest + ".json"))
-    require(hashlib.sha256(data).hexdigest() == digest, "changed control review")
-    try:
-        with localcontext() as ctx:
-            ctx.prec = 80
-            admit(decode(data), digest, view, inputs, rows)
-    except (KeyError, TypeError, IndexError, ArithmeticError, AttributeError) as exc:
-        raise ValueError("invalid control evidence") from exc
+    value = view["lighting_control"]
+    multi = isinstance(value, list)
+    ids = value if multi else [value]
+    require((not multi or len(ids) >= 2)
+            and all(isinstance(h,str) and re.fullmatch("[0-9a-f]{64}", h) for h in ids)
+            and len(ids) == len(set(ids)), "invalid or duplicate control review")
+    pending, used = [], set()
+    for digest in sorted(ids):
+        try:
+            data = authority_bytes(REVIEWS / (digest + ".json"))
+            require(hashlib.sha256(data).hexdigest() == digest, "changed control review")
+            review = decode(data)
+            route = key_of(review["branch"]["route"])
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            if not multi:
+                raise ValueError("invalid control review") from exc
+            pending.append(digest)
+            continue
+        require(route not in used, "competing control scenarios for one route")
+        used.add(route)
+        try:
+            with localcontext() as ctx:
+                ctx.prec = 80
+                admit(review, digest, view, inputs, rows)
+            if multi and not any(r.get("control") and r["control"].get("selection")
+                                 and r["control"]["identity"]["review"] == digest for r in rows):
+                pending.append(digest)
+        except (OSError, KeyError, TypeError, IndexError, ArithmeticError, AttributeError, ValueError) as exc:
+            if not multi:
+                if isinstance(exc, ValueError):
+                    raise
+                raise ValueError("invalid control evidence") from exc
+            pending.append(digest)
+    return pending

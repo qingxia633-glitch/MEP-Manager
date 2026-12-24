@@ -155,6 +155,8 @@ def calculation_book(view):
                         num(r["wire_m"]), num(r["contract"]["pipe_basis_m"])])
     lines += table(["段","图形端点","状态","水平","净引下","条件路径","根数","自身型号 / mm²",
                     "水平单线分量","全段单线米","配管图示候选"], details)
+    if view["summary"].get("pending_controls"):
+        lines.append("方案 A 部分成员缺证，仅保留独立结果，组合总量留空。")
     lines += [("水平分量已包含在全段中。方案 A 仅使用换端水平、板顶逐次高差及一次引下，其他段沿用原口径。"
                if any("control" in r for r in view["rows"]) else
                "水平分量已包含在全段中。全段单线米＝（原生水平＋条件净引下）×全程同行根数。") +
@@ -173,6 +175,10 @@ def calculation_book(view):
                   f"水平原精度 {r['horizontal_m']} m。局部来源 {r['vertical_sources']['sheet']['sha256']}。", ""]
         if "control" in r:
             c = r["control"]
+            if "terminal" in c:
+                proof = c["terminal"]
+                lines.append(f"同顶支承带 {proof['support']}，实际仅过边 {proof['face']}。"
+                             "端部按同顶等价计长，原生投影未决及施工风险保留。")
             lines += [f"方案 A · 审核 {c['identity']['review']}。原生 FC 保留，CC 与 WC 仅作预算解释。",
                       f"灯心至贴墙 {c['horizontal_m']} m。引下参考 ({c['top_mm']} − {c['finish_mm']} − "
                       f"{c['mount_mm']}) / 1000 = {c['conditional_drop_m']} m。",
