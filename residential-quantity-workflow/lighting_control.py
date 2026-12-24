@@ -32,10 +32,11 @@ def check_route(row, segment, scope):
     study, material = segment["study"], row["native_material"]
     ends = {e["kind"]: e["identity"] for e in segment["ends"]}
     refs = study["references"]
+    overlap = "allocation" in segment
     require(row["identity"] == scope["route"] == segment["identity"]
             and row["full_body"] and row["layer"] == "lighting"
-            and row["category"] == "switch_drop" and row["classification"] == "partial"
-            and row["horizontal_wire_m"] is not None and row["path_m"] is row["vertical_choice"] is None
+            and row["category"] == "switch_drop" and row["classification"] == ("competing" if overlap else "partial")
+            and (overlap or row["horizontal_wire_m"] is not None) and row["path_m"] is row["vertical_choice"] is None
             and scope["use"] == "residential_lighting_control" and segment["kind"] == "lamp_switch"
             and ends["light_switch"] == refs["switch"] == scope["switch"] == row["vertical_sources"]["device"]
             and len(ends) == 2 and ends.get("ordinary_lamp", ends.get("wet_lamp")) == refs["lamp"] == scope["lamp"]
@@ -45,7 +46,7 @@ def check_route(row, segment, scope):
     require(raw["methods"] == ["FC"] and raw["source"] == "entity_xdata" and raw["status"] == "observed"
             and material["laying"] == "FC" and scope["method"] == "background_FC_only"
             and not segment["notes"] and not segment["exclusions"]
-            and set(segment["holds"]) <= {"unmapped_laying_text"}
+            and set(segment["holds"]) <= ({"unmapped_laying_text","independent_geometry_hold"} if overlap else {"unmapped_laying_text"})
             and not segment["direct_check"]["conflicts"] and segment["direct_check"]["member"] is None,
             "conflicting, special or unbound laying method")
     path = segment["native_path"]
@@ -524,6 +525,12 @@ def check_level_sources(datum, view, inputs):
             and all(scope[k] == view["scope"][k] for k in ("identity","floor","building","dwelling")),
             "foreign datum scope")
     top, finish = (datum[k]["evidence"][0] for k in ("top_fact","finish_fact"))
+    if "architectural_citation" in datum:
+        require(finish["sha256"] == top["sha256"]
+                and finish["path"] == [top["path"][0],"设计楼层基准","architectural_reference","raw"]
+                and finish["expected"] == datum["architectural_citation"]["expected"],
+                "different nominal surface")
+        finish = datum["architectural_citation"]
     docs = {}
     for ref in (top, finish):
         pin = one((p for p in review["sources"] if p["sha256"] == ref["sha256"]), "missing floor source")
@@ -619,7 +626,7 @@ def empty_inventory(inventory):
 
 
 def admit(review, digest, view, inputs, rows):
-    require(set(review) - {"endpoint"} == {"version","kind","manifest","scope","request","branch","decision","datum",
+    require(not ("exit" in review and "endpoint" in review) and set(review) - {"endpoint","exit"} == {"version","kind","manifest","scope","request","branch","decision","datum",
                             "dispositions","inventory","histories","reviewer"}
             and type(review["version"]) is int and review["version"] == 1
             and review["kind"] == SCENARIO and text(review["reviewer"])
@@ -644,7 +651,24 @@ def admit(review, digest, view, inputs, rows):
             "different inventory or missing combination")
     datum = decode(checked(base, review["datum"]))
     offset = zero_difference(datum)
-    segment = branch.evaluate(path.parent, request, route, offset_mm=offset)
+    options = {}
+    if "exit" in review:
+        require(re.fullmatch("[0-9a-f]{64}",digest), "invalid exit authority")
+        original = authority_bytes(base / (digest+".json"))
+        require(hashlib.sha256(original).hexdigest() == digest and key_of(decode(original)) == key_of(review),
+                "different exit review")
+        case = review["exit"]
+        require(set(case) == {"proof","materials","side"} and case["side"] == scope["side"]
+                and "architectural_citation" in datum, "invalid exit evidence")
+        seal = key_of([inputs["manifest"],route])
+        baseline = decode(authority_bytes(base / ("exit-" + seal + ".json")))
+        require(baseline == dict(review=digest,manifest=inputs["manifest"],route=route,
+                                 approval="ordinary_finish_no_branch_or_transfer"),
+                "missing independent wall-side and interval review")
+        options["_exit_case"] = case
+    else:
+        require("architectural_citation" not in datum, "unexpected surface source")
+    segment = branch.evaluate(path.parent, request, route, offset_mm=offset, **options)
     require(segment["sources"]["manifest"]["sha256"] == inputs["manifest"]
             and segment["native_sha256"] == request["native_sha256"]
             and not any(segment["grants"].values()), "different source or authorization")
@@ -658,7 +682,17 @@ def admit(review, digest, view, inputs, rows):
         anchor = datum[role]
         verify_anchor((base / review["datum"]["path"]).parent, anchor, role, slab["scope"])
     verify_floor(datum, view, inputs)
-    name, top, finish, height, side = levels(row, row["vertical_sources"], study["references"]["mount"])
+    if "exit" in review:
+        from control_overlap import ordinary
+        names, values = ordinary(row,study["references"],scope["side"])
+        peer, = (r for r in rows if r["identity"] == segment["allocation"]["short"])
+        require(segment["native_rows"] == [key_of(r) for r in (row,peer)]
+                and names == segment["selected_inputs"] and segment["allocation"]["native"]
+                == row["geometry_competition"]["overlaps"][0], "different replay")
+        name, top, finish, height, side = values
+    else:
+        names = row["vertical_alternatives"][0]["inputs"]
+        name, top, finish, height, side = levels(row, row["vertical_sources"], study["references"]["mount"])
     index = 0 if row["vertical_sources"]["end"] == "start" else -1
     start = changed["sections"][index]
     require(name == study["datum"] and side == study["side"] and datum["side"] == side
@@ -666,8 +700,8 @@ def admit(review, digest, view, inputs, rows):
             and datum["mount"] == study["references"]["mount"]
             and datum["installation_zone"] == start["slabs"]
             and datum["support"] == start["support"]
-            and datum["top_fact"] == row["vertical_sources"]["facts"][row["vertical_alternatives"][0]["inputs"]["top"]]
-            and datum["finish_fact"] == row["vertical_sources"]["facts"][row["vertical_alternatives"][0]["inputs"]["finish"]]
+            and datum["top_fact"] == row["vertical_sources"]["facts"][names["top"]]
+            and datum["finish_fact"] == row["vertical_sources"]["facts"][names["finish"]]
             and top == D(start["top_mm"]) + offset and top > finish + height,
             "unbound switch level or side")
     empty_inventory(review["inventory"])
@@ -691,7 +725,14 @@ def admit(review, digest, view, inputs, rows):
                    issues=sorted((set(slab["issues"]) | set(changed["issues"])) -
                                  {"laying_unconfirmed","ledger_incomplete"}),
                    rise_m=None, events=None, construction=None, procurement=None, actual_circuit=None)
-    if "endpoint" in review:
+    if "exit" in review:
+        from support_exit import verify
+        control["exit"], pairs = verify(base, case["proof"], control, slab, changed, datum, offset,
+                                               segment["transforms"])
+        control.update(allocation=segment["allocation"], prior_reasons=row["reasons"],
+                       projection_issues=control["issues"], issues=[])
+        rise = D(0)
+    elif "endpoint" in review:
         from support_endpoint import verify
         control["terminal"] = verify(base, review["endpoint"], control, slab, changed, datum, offset)
         control["projection_issues"] = control["issues"]
@@ -709,6 +750,9 @@ def admit(review, digest, view, inputs, rows):
     control.update(rise_m=rise_m, events=events,
                    selection=dict(id=SCENARIO, datum=name, purpose="candidate", status="conditional",
                                   conditional_path_m=length))
+    if "allocation" in control:
+        # No transfer of an old plan-only pipe basis into the wire-only scenario.
+        row["contract"] = dict(row["contract"],pipe_basis_m=None)
     row.update(control=control, vertical_choice=SCENARIO, classification="complete", path_m=length,
                wire_m=exact(length,row["count"]), reasons=[], inputs_compatible=True,
                wire_hypothesis="方案 A，灯心沿顶板至贴墙点，沿墙一次引下，板顶逐次升降",

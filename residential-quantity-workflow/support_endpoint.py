@@ -242,7 +242,10 @@ def corroborate(base, proof, atlas, raw, datum, zone, link):
         line = entity(k, "LINE")
         a,b = (band["vertices"][j] for j in ((0,1),(3,2))[i])
         require(line["owner"] == label["owner"] and line["block"] == insert["name"]
-                and line["s"] == a and line["e"] == b
+                and ((line["s"] == a and line["e"] == b) or
+                     # Independent DXF decimal export vs binary capture, never a geometry tolerance.
+                     ("wall" in proof and all(abs(D(str(x))-D(str(y))) <= D("1e-12")
+                                              for x,y in zip(line["s"]+line["e"],a+b,strict=True))))
                 and field(plan,h,330,"LINE") == field(plan,proof["size"],330)
                 and all(abs(D(str(v))-D(field(plan,h,code,"LINE"))) <= D("1e-9")
                         for code,v in zip((10,20,11,21),a+b,strict=True)), "different finite bearing faces")

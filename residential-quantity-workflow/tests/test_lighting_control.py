@@ -1189,3 +1189,418 @@ class BeamLevel(unittest.TestCase):
     def test_alias_of_linked_source(self):
         self.rows.append(dict(self.cells["N"],h="00n",p=[5,10],value="7"))
         self.assertRaises(ValueError,self.verify)
+
+
+class ContainedLightingRun(unittest.TestCase):
+    """No accepted conductor identity can be borrowed from the contained run."""
+
+    def setUp(self):
+        from control_overlap import CASES
+        self.basis = dict(identity={"handle":"R"}, material=["wire","4",4],
+                          interval=[0,1],scope="independent_entire_run", count="review")
+        self.claims = {k:dict(retained=deepcopy(self.basis), changes=[],short_pipe=p,short_wire=w)
+                       for k,(p,w) in CASES.items()}
+        self.line = [[0,0,9],[290,0,9]]
+        self.stub = [[29,0,9],[87,0,9]]
+
+    def decide(self):
+        from control_overlap import allocations
+        return allocations(self.basis,self.claims)
+
+    def test_distinct_bundle_not_counted(self):
+        audit = self.decide()
+        self.assertEqual(audit["scenarios"]["shared_pipe"]["short_wire"],"distinct")
+        self.assertIsNone(audit["short_wire_m"])
+        self.assertIsNone(audit["short_conduit_m"])
+        self.assertIsNone(audit["long_conduit_m"])
+
+    def test_duplicate_not_subtracted(self):
+        self.assertEqual(self.decide()["scenarios"]["duplicate"]["retained"]["interval"], [0,1])
+
+    def test_independent_pipe_not_automatically_included(self):
+        audit = self.decide()
+        self.assertEqual(audit["scenarios"]["independent"]["short_pipe"], "distinct")
+        self.assertIsNone(audit["actual_purpose"])
+
+    def test_missing_unassigned_hypothesis(self):
+        del self.claims["unassigned"]
+        self.assertRaises(ValueError,self.decide)
+
+    def test_changed_count(self):
+        self.claims["shared_pipe"]["retained"]["material"][-1] = 3
+        self.assertRaises(ValueError,self.decide)
+
+    def test_changed_wire_identity(self):
+        self.claims["duplicate"]["retained"]["identity"]["handle"] = "other"
+        self.assertRaises(ValueError,self.decide)
+
+    def test_lost_interval(self):
+        self.claims["symbol_link"]["retained"]["interval"] = [.01,1]
+        self.assertRaises(ValueError,self.decide)
+
+    def test_competing_tap(self):
+        self.claims["unassigned"]["changes"] = ["additional conductor on main"]
+        self.assertRaises(ValueError,self.decide)
+
+    def test_subinterval_with_prefix(self):
+        from control_overlap import interval
+        self.assertEqual(interval(self.line,self.stub)["long"],["1/10","3/10"])
+
+    def test_reversed_overlap(self):
+        from control_overlap import interval
+        self.assertEqual(interval(self.line[::-1],self.stub),
+                         dict(long=["7/10","9/10"],short=["0","1"],same_direction=False))
+
+    def test_adjusted_line_cannot_replace_native(self):
+        from control_overlap import interval
+        self.line[0][1] = 1
+        self.assertRaises(ValueError,interval,self.line,self.stub)
+
+    def test_partial_overlap(self):
+        from control_overlap import interval
+        self.stub[0][0] = -2
+        self.assertRaises(ValueError,interval,self.line,self.stub)
+
+    def test_different_z(self):
+        from control_overlap import interval
+        self.stub[1][2] = 0
+        self.assertRaises(ValueError,interval,self.line,self.stub)
+
+
+class SupportExit(unittest.TestCase):
+    def setUp(self):
+        import support_exit
+        self.m = support_exit
+        self.strip = [(1,7),(1,1),(5,1),(5,7)]
+        self.wall = [(5,-4),(5,1),(1,1),(1,-4)]
+        self.z = Decimal("4120")
+
+    def path(self, goal=(5,-2), edge=1, reverse=False):
+        a,b = (-2,5),goal
+        first, last = [["down",0]],[["down",edge]]
+        if reverse:
+            a,b = b,a
+            first,last = last,first
+        common = dict(top_mm=str(self.z),slabs=["S"],segment=0,length_mm="1",issues=[])
+        return dict(sections=[dict(common,start=a,support=[]),
+                              dict(common,support=["down"],left=first,right=last),
+                              dict(common,end=b,support=[])])
+
+    def cut(self, path, reverse=False, cap=True):
+        from fractions import Fraction
+        strip = [tuple(map(Fraction,p)) for p in self.strip]
+        return self.m.cut(path,strip,"down","S",self.z,"start" if reverse else "end",cap)
+
+    def test_switch_at_wall(self):
+        result,switch = self.cut(self.path())
+        self.assertEqual([p["edge"] for p in result],[0,1])
+        self.assertEqual(result[-1]["point_mm"],["2","1"])
+        self.m.wall_tail(self.strip,1,self.wall,switch,(2,1))
+
+    def test_reverse_switch_at_start(self):
+        self.assertEqual(self.cut(self.path(reverse=True),True), self.cut(self.path()))
+
+    def test_different_native_crossing(self):
+        path = self.path((6,3),2)
+        self.assertEqual(self.cut(path,cap=False)[0][-1]["edge"],2)
+        self.assertRaises(ValueError,self.cut,path)
+
+    def test_cap_is_not_native_event(self):
+        self.assertRaises(ValueError,self.cut,self.path(),False,False)
+
+    def test_tangent_corner(self):
+        self.assertRaises(ValueError,self.cut,self.path((4,-3)))
+
+    def test_exit_corner(self):
+        self.assertRaises(ValueError,self.cut,self.path((5,1)))
+
+    def test_on_cap(self):
+        self.assertRaises(ValueError,self.cut,self.path((3,1)))
+
+    def test_inside_endpoint(self):
+        self.assertRaises(ValueError,self.cut,self.path((3,2)))
+
+    def test_shifted_wall(self):
+        self.wall[1] = (5,0)
+        self.assertRaises(ValueError,self.m.wall_tail,self.strip,1,self.wall,(5,-2),(2,1))
+
+    def test_unattached_switch(self):
+        self.assertRaises(ValueError,self.m.wall_tail,self.strip,1,self.wall,(6,-2),(2,1))
+
+    def test_beyond_wall_end(self):
+        self.assertRaises(ValueError,self.m.wall_tail,self.strip,1,self.wall,(5,-5),(2,1))
+
+    def test_third_intersection(self):
+        p = self.path()
+        p["sections"].append(p["sections"][2])
+        self.assertRaises(ValueError,self.cut,p)
+
+    def test_nonzero_exception(self):
+        for delta in (-50,250,350):
+            p = self.path()
+            p["sections"][-1]["top_mm"] = str(self.z + delta)
+            with self.subTest(delta=delta):
+                self.assertRaises(ValueError,self.cut,p)
+
+    def test_ambiguous_edge(self):
+        p = self.path()
+        p["sections"][1]["left"].append(["down",1])
+        self.assertRaises(ValueError,self.cut,p)
+
+    def test_mismatched_zone(self):
+        p = self.path()
+        p["sections"][2]["slabs"] = ["wet"]
+        self.assertRaises(ValueError,self.cut,p)
+
+    def test_wrong_bearing_top(self):
+        p = self.path()
+        p["sections"][1]["top_mm"] = "4119"
+        self.assertRaises(ValueError,self.cut,p)
+
+    def test_dxf_alias_reference_not_second_entity(self):
+        raw = b"0\nLINE\n5\nA\n0\nSORTENTSTABLE\n5\nB\n5\nA\n"
+        self.assertEqual(self.m.plan_members(raw,["A"])["A"]["t"],"LINE")
+
+    def test_dxf_duplicate(self):
+        self.assertRaises(ValueError,self.m.plan_members,b"0\nTEXT\n5\nA\n0\nLINE\n5\nA\n",["A"])
+
+
+class WetEvidence(unittest.TestCase):
+    """Synthetic registered drawing. Same leaf handles occur in two placements."""
+
+    def setUp(self):
+        from tempfile import TemporaryDirectory
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.file = Path(tmp.name) / "native.json"
+        self.ends = [[0, 0], [5, 0]]
+        self.areas, self.proofs = [], []
+        for k, x in (("A", 8), ("B", 12)):
+            h, b = ["1", k, "F"], ["1", k, "D"]
+            text = [dict(handle="E", path=["1", k, "E"], raw="wet", wcs=[x+1, 1])]
+            self.areas.append(dict(hatch="F", hatch_path=h, boundary_handles=["D"], boundary_path=b,
+                                   polygon_wcs=[[x, 0], [x+2, 0], [x+2, 2], [x, 2]], contains_texts=text))
+            self.proofs.append(dict(hatch=h[:], boundary=b[:], room_text=deepcopy(text),
+                                    switch_insert_distance_mm=x-5, line_intersection_mm=0))
+        self.raw = dict(observed_wet_regions=deepcopy(self.areas), project="demo", floor="8",
+                        source_dwg_hashes={"architectural-standard-plan": dict(observed_sha256="c"*64)},
+                        registration_tests=dict(architecture=dict(source_instance_path=["1"],
+                                                                  target_instance_path=["1", "C"])))
+        arch = dict(source_path=["1"], target_path=["1","C"], matrix=[[1,0,0],[0,1,0],[0,0,1]])
+        self.spatial = dict(bound_transforms=dict(architecture=arch), wet_regions=[],
+                            source_dwg_hashes=deepcopy(self.raw["source_dwg_hashes"]),
+                            observed_wet_regions_pending_full_survey=self.areas)
+        self.pin()
+
+    def pin(self):
+        import hashlib
+        import json
+        data = json.dumps(self.raw).encode()
+        self.file.write_bytes(data)
+        self.spatial["source_spatial"] = dict(path=str(self.file), sha256=hashlib.sha256(data).hexdigest())
+
+    def check(self):
+        from control_overlap import exclude_wet
+        cite = dict(path=["route",0,"architectural_wet_polygons"], expected=self.proofs)
+        exclude_wet(self.spatial, self.ends, dict(evidence=[cite]))
+
+    def reject(self):
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_shared_definition_and_reordered_records(self):
+        self.check()
+        self.areas.reverse()
+        self.check()
+        self.proofs.reverse()
+        self.check()
+
+    def test_separate_database_reuses_handles(self):
+        self.check()
+        self.raw["source_dwg_hashes"]["architectural-standard-plan"]["observed_sha256"] = "d"*64
+        self.spatial["source_dwg_hashes"] = deepcopy(self.raw["source_dwg_hashes"])
+        self.pin()
+        self.check()
+
+    def test_duplicate_cannot_hide_conflict(self):
+        self.proofs[1]["line_intersection_mm"] = 1
+        self.reject()
+        self.areas.reverse()
+        self.reject()
+        self.areas[0] = deepcopy(self.areas[1])
+        self.reject()
+
+    def test_duplicate_even_without_conflict(self):
+        self.areas[1] = deepcopy(self.areas[0])
+        self.reject()
+
+    def test_duplicate_citation(self):
+        self.proofs[1] = deepcopy(self.proofs[0])
+        self.reject()
+
+    def test_matched_duplicates_in_all_lists(self):
+        self.proofs[1] = deepcopy(self.proofs[0])
+        self.areas[1] = deepcopy(self.areas[0])
+        self.raw["observed_wet_regions"] = deepcopy(self.areas)
+        self.pin()
+        self.reject()
+
+    def test_native_duplicate(self):
+        self.raw["observed_wet_regions"][1] = deepcopy(self.areas[0])
+        self.pin()
+        self.reject()
+
+    def test_omitted_from_both(self):
+        self.areas.pop()
+        self.proofs.pop()
+        self.reject()
+
+    def test_alias_across_all_lists(self):
+        for item, keys in ((self.areas[1], ("hatch_path","boundary_path")),
+                           (self.proofs[1], ("hatch","boundary"))):
+            for key in keys:
+                item[key][1] = "00a"
+        self.raw["observed_wet_regions"] = deepcopy(self.areas)
+        self.pin()
+        self.reject()
+
+    def test_boundary_used_twice(self):
+        self.areas[1]["boundary_path"] = self.proofs[1]["boundary"] = self.areas[0]["boundary_path"]
+        self.raw["observed_wet_regions"] = deepcopy(self.areas)
+        self.pin()
+        self.reject()
+
+    def test_different_boundary_instance(self):
+        self.proofs[0]["boundary"][1] = "C"
+        self.reject()
+
+    def test_mismatched_leaf_fields(self):
+        for name,val in [("hatch","C"), ("boundary_handles",["E"]), ("boundary_handles",["D","D"])]:
+            with self.subTest(name=name):
+                self.areas[0] = dict(self.raw["observed_wet_regions"][0], **{name:val})
+                self.reject()
+
+    def test_geometry_moved_off_route(self):
+        self.ends[1][0] = 9
+        self.reject()
+        self.areas[0]["polygon_wcs"] = self.areas[1]["polygon_wcs"]
+        self.reject()
+
+    def test_geometry_changed_away_from_route(self):
+        self.areas[1]["polygon_wcs"][1][0] += 1
+        self.reject()
+
+    def test_wrong_room_citation(self):
+        self.proofs[0]["room_text"] = self.proofs[1]["room_text"]
+        self.reject()
+
+    def test_changed_native_file(self):
+        self.file.write_bytes(b"{}")
+        self.reject()
+
+    def test_wrong_architecture_database(self):
+        self.spatial["source_dwg_hashes"]["architectural-standard-plan"]["observed_sha256"] = "d"*64
+        self.reject()
+
+    def test_foreign_registration_instance(self):
+        self.spatial["bound_transforms"]["architecture"]["target_path"][0] = "2"
+        self.reject()
+
+    def test_boolean_observation(self):
+        self.proofs[0]["line_intersection_mm"] = False
+        self.reject()
+
+    def test_second_unmatched_survey(self):
+        self.spatial["wet_regions"] = [dict(self.areas[0], polygon_wcs=[[1,-1],[1,1],[2,0]])]
+        self.reject()
+
+    def test_wrong_root_with_matching_lists(self):
+        for key in ("hatch_path","boundary_path"):
+            self.areas[1][key][0] = "5"
+        for key in ("hatch","boundary"):
+            self.proofs[1][key][0] = "5"
+        self.raw["observed_wet_regions"] = deepcopy(self.areas)
+        self.pin()
+        self.reject()
+
+    def test_missing_capture_pin(self):
+        self.spatial.pop("source_spatial")
+        self.reject()
+
+    def test_nonfinite_observation(self):
+        self.proofs[0]["switch_insert_distance_mm"] = float("inf")
+        self.reject()
+
+    def test_prevent_repeated_parent_path(self):
+        self.areas[1]["boundary_path"] = self.proofs[1]["boundary"] = ["1","1","D"]
+        self.areas[1]["hatch_path"] = self.proofs[1]["hatch"] = ["1","1","F"]
+        self.raw["observed_wet_regions"] = deepcopy(self.areas)
+        self.pin()
+        self.reject()
+
+    def check_subject(self, *, wrong=None):
+        import hashlib
+        import json
+        from control_overlap import exclude_wet
+        def pin(name, obj):
+            path = self.file.parent / name
+            data = json.dumps(obj).encode()
+            path.write_bytes(data)
+            return dict(path=str(path), sha256=hashlib.sha256(data).hexdigest())
+        identity = dict(handle="AA", parent_path=["1"])
+        row = dict(identity=identity, endpoints=dict(zip(("start","end"), (dict(wcs=p) for p in self.ends))),
+                   vertical_sources=dict(device=dict(handle="BB"), end="end"))
+        claims = deepcopy(self.proofs[::-1])
+        target = dict(scope="BB", source=["survey", claims])
+        item = dict(identity=identity, switch="BB", segment_end="end", values=[target])
+        route = dict(route="AA", electrical_WCS=self.ends, architectural_wet_polygons=self.proofs)
+        doc = dict(coordinate_unit="mm", snapshots=self.spatial["source_dwg_hashes"],
+                   transforms=self.spatial["bound_transforms"], routes=[route])
+        if wrong == "side":
+            item["identity"] = dict(identity, parent_path=["2"])
+        if wrong == "route":
+            route["route"] = "AB"
+        if wrong == "order":
+            route["electrical_WCS"] = self.ends[::-1]
+        if wrong == "device":
+            item["switch"] = target["scope"] = "BA"
+        if wrong == "end":
+            item["segment_end"] = "start"
+        if wrong == "survey":
+            doc["snapshots"] = {}
+        if wrong == "disagree":
+            claims[0]["line_intersection_mm"] = 2
+        if wrong == "duplicate":
+            claims[0] = claims[1]
+        pins = [pin("side", [item]), pin("survey", doc)]
+        project = dict(sources=dict(parameters=pin("params", dict(evidence_files=pins))))
+        fact = dict(evidence=[dict(sha256=pins[1]["sha256"], path=["routes",0,"architectural_wet_polygons"],
+                                  expected=self.proofs),
+                              dict(sha256=pins[0]["sha256"], path=[0,"values",0], expected=target)])
+        exclude_wet(self.spatial, self.ends, fact, subject=(self.file.parent,project,row))
+
+    def test_companion_order_independent(self):
+        self.check_subject()
+
+    def test_foreign_parent_despite_valid_citation(self):
+        for field in ("side", "route", "order", "device", "end", "survey"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.check_subject(wrong=field)
+
+    def test_conflicting_companion(self):
+        for field in ("disagree", "duplicate"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.check_subject(wrong=field)
+
+    def test_structural_duplicates_in_query(self):
+        from support_exit import plan_members
+        for h in ("A", "00a"):
+            with self.subTest(h=h), self.assertRaises(ValueError):
+                plan_members(b"0\nLINE\n5\nA\n", ["A", h])
+
+    def test_structural_alias_declarations(self):
+        from support_exit import plan_members
+        data = b"0\nLINE\n5\nA\n0\nSORTENTSTABLE\n5\nB\n5\nA\n"
+        self.assertEqual(set(plan_members(data, ["A"])), {"A"})
+        with self.assertRaises(ValueError):
+            plan_members(data+b"0\nLINE\n5\n00a\n", ["A"])
