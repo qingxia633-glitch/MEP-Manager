@@ -175,6 +175,13 @@ def calculation_book(view):
                   f"水平原精度 {r['horizontal_m']} m。局部来源 {r['vertical_sources']['sheet']['sha256']}。", ""]
         if "control" in r:
             c = r["control"]
+            if "exit" in c:
+                proof = c["exit"]
+                native, selected = ([x["edge"] for x in proof[k]] for k in ("native","selected"))
+                lines.append(f"支承带 {proof['support']}，原生过边 {native}，换端过边 {selected}。"
+                             f"结构墙 {proof['wall']['entity']} 佐证模型封口，墙端投影已含在水平长度内。"
+                             f"保留与 {c['allocation']['short']['handle']} 的原生重合，仅长线按条件计线，"
+                             "短段两项材料与实际共管关系未决。")
             if "terminal" in c:
                 proof = c["terminal"]
                 lines.append(f"同顶支承带 {proof['support']}，实际仅过边 {proof['face']}。"

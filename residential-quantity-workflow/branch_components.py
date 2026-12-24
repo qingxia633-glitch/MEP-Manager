@@ -92,7 +92,7 @@ def replay(base, spec, result, cat, here):
     domains = {}
     route_intervals.run(*(path.parent/view[k]["path"] for k in ("spatial_project","regions")),
                         domains=domains)
-    return row,domains[tuple(view["body"])]
+    return row,domains[tuple(view["body"])],output["rows"]
 
 
 def subtotal_holds(case):
@@ -104,15 +104,15 @@ def projected_top(section, offset_mm):
     return D(section["top_mm"]) + offset_mm
 
 
-def study(base, spec, result, cat, here, line, survey, inputs, *, offset_mm=0):
+def study(base, spec, result, cat, here, line, survey, inputs, *, offset_mm=0, exit_case=None):
     fields(spec,"view overlay wall lamp_path mount switch lamp binding","invalid comparison")
     require(result["kind"]=="lamp_switch" and inputs and "retraced_path" not in result["holds"] and
             all(v[2]==line["v"][0][2] for v in line["v"]), "unsupported switch path")
-    row,domain = replay(base,spec,result,cat,here)
+    row,domain,rows = replay(base,spec,result,cat,here)
     source = row["vertical_sources"]
     require(row["category"]=="switch_drop" and row["full_body"] is True and
             row["native_material"]==wire_fields(line) and
-            not any(row["geometry_competition"][k] for k in ("overlaps","gaps")),
+            (exit_case is not None or not any(row["geometry_competition"][k] for k in ("overlaps","gaps"))),
             "unqualified reference scenario")
     ends = result["ends"]
     i = next(i for i,d in enumerate(ends) if d["kind"]=="light_switch")
@@ -142,7 +142,24 @@ def study(base, spec, result, cat, here, line, survey, inputs, *, offset_mm=0):
     require(projection["sections"] and D(projection["horizontal_mm"])==horizontal,
             "inconsistent projected reference")
     section = projection["sections"][0 if i==0 else -1]
-    datum,top,finish,height,side = levels(row,source,spec["mount"])
+    if exit_case is None:
+        datum,top,finish,height,side = levels(row,source,spec["mount"])
+    else:
+        from control_overlap import attribute, ordinary, exclude_wet
+        result["allocation"] = attribute(rows,row,survey,spec,exit_case["materials"])
+        other = result["allocation"]["short"]
+        peer, = (r for r in rows if r["identity"] == other)
+        result["native_rows"] = [route_intervals.key_of(r) for r in (row,peer)]
+        names, values = ordinary(row,spec,exit_case["side"])
+        require(any(p["sha256"] == spatial["source_spatial"]["sha256"]
+                    for p in project["registration_sources"]), "unregistered wet source")
+        root = (here / cat["manifest"]["path"]).parent
+        registered = root / project["sources"]["spatial"]["path"]
+        exclude_wet(spatial, points, source["facts"][names["side"]],
+                    base=registered.parent, scope=result["scope"], subject=(root, project, row))
+        result["selected_inputs"] = names
+        result["transforms"] = spatial["bound_transforms"]
+        datum,top,finish,height,side = values
     require(top == projected_top(section, offset_mm),
             "unknown or contradictory switch top")
     drop = top-finish-height
