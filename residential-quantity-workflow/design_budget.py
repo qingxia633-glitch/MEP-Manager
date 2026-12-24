@@ -176,6 +176,10 @@ def _combine(base, pin, scope, manifest_sha256, native, rows, summary, *, fact_r
             or not all(r["inputs_compatible"] for r in complete.values())):
         raise ValueError("incomplete or duplicate design wire combination")
     devices, datums, bounds = set(), set(), []
+    if any("control" in r for r in drops.values()):
+        from lighting_control import selection
+        if case.get("lighting_control") != selection(drops.values()):
+            raise ValueError("wire combination lacks the reviewed lighting control set")
     for identity, row in drops.items():
         member, witness = members[identity], witnesses[identity]
         selected = [s for s in row["vertical_alternatives"] if s["id"] == row["vertical_choice"]]
@@ -184,7 +188,6 @@ def _combine(base, pin, scope, manifest_sha256, native, rows, summary, *, fact_r
             binding = control["identity"]
             if (selected or binding["route"] != row["identity"]
                     or binding["switch"] != row["vertical_sources"]["device"]
-                    or case.get("lighting_control") != binding["review"]
                     or witness.get("lighting_control") != binding["review"]
                     or witness["selected_scenario"] != binding["source"]):
                 raise ValueError("wire combination lacks the reviewed lighting control")
@@ -588,18 +591,23 @@ def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=No
     if added - {key(r["identity"]) for r in rows if r["vertical_sources"]}:
         raise ValueError("unobserved budget axis route")
     frozen = historical(base, view.get("historical"), result, window_keys, replay_frozen=replay_frozen)
+    pending = []
     if "lighting_control" in view:
         from lighting_control import apply
         from slab_sources import decode
-        apply(decode(raw_view), result["inputs"], rows)
+        pending = apply(decode(raw_view), result["inputs"], rows)
     summary = aggregate(rows)
-    if "wire_combination" in view:
+    if pending:
+        summary.update(pending_controls=pending, compatible_combination=False)
+        for item in summary["wire_materials"]:
+            item.update(direct_m=None, assumed_m=None, combined_m=None)
+    elif "wire_combination" in view:
         geometry = {key(r["identity"]): r["native"] for r in spatial["routes"].values()}
         _combine(base, view["wire_combination"], view["scope"],
                                result["inputs"]["manifest"], geometry, rows, summary,
                                fact_registers={k: v["fact_register"] for k, v in verticals.items()})
     if parents:
-        finish(group, case, rows, summary, view)
+        finish(group, dict(case, combine=None) if pending else case, rows, summary, view)
     for metric, name in (("body","body"),("window_lighting","window")):
         uncertain = [r["identity"] for r in rows if "unresolved" in r["region_classes"][name]
                      and not (set(r["region_classes"][name]) & {"inside","boundary"})
