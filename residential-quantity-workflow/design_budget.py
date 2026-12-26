@@ -510,7 +510,7 @@ def spatial_only(source, states):
                 formal_wire=None, formal_conduit=None, procurement=None)
 
 
-def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=None, switch_params=None, survey=None):
+def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=None, switch_params=None, survey=None, panel_domain=None):
     from route_intervals import run as spatial_query
     from json import loads
     raw_view = view_path.read_bytes()
@@ -524,11 +524,13 @@ def build_view(view_path, result, topology, *, replay_frozen=None, replay_gap=No
         load_evidence(base, view[k], binary=True)
         paths.append(base / view[k]["path"])
     domains = {}
-    needs_domain = "paired_gap" in view or "measurement_policy" in view
+    needs_domain = panel_domain is not None or "paired_gap" in view or "measurement_policy" in view
     spatial = spatial_query(*paths, domains=domains) if needs_domain else spatial_query(*paths)
     if (spatial["identity"] != result["identity"] or spatial["building"] != result["building"]
             or spatial["survey_source"]["sha256"] != result["inputs"]["sources"]["survey"]):
         raise ValueError("spatial survey differs from budget inventory")
+    if panel_domain is not None:
+        panel_domain.extend(domains[tuple(view["body"])])
     body = region_observations(spatial, view["body"], "dwelling")
     window = region_observations(spatial, view["window"], "survey_window")
     regions = [body, window]

@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 from fractions import Fraction
-from decimal import localcontext
+from decimal import Context, localcontext
 from itertools import pairwise
 import math
 import sys
@@ -195,7 +195,9 @@ def load_region(base, spec, identity, survey_window, witness_bases=None, manifes
     except (ValueError, KeyError, IndexError, TypeError, ArithmeticError) as exc:
         meta["limitation"] = "invalid boundary: " + str(exc)
         return meta, [], []
-    meta["area_m2"] = str(decimal(abs(sum(cross(a, b) for a, b in edges(points)))/2)/1000000)
+    # This display string participates in the historical review identity.
+    with localcontext(Context(prec=28)):
+        meta["area_m2"] = str(decimal(abs(sum(cross(a, b) for a, b in edges(points)))/2)/1000000)
     if spec["kind"] == "survey_window":
         require(len(points) == 4 and len({x for x, _ in points}) == 2
                 and len({y for _, y in points}) == 2, "rectangular survey window expected")

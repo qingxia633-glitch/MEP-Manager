@@ -1,5 +1,5 @@
 """Read-only electrical relations for one complete residential route."""
-import json
+import hashlib
 import math
 import re
 import sys
@@ -20,7 +20,8 @@ def reviewed_records(scope):
         raw = authority_bytes(directory / (key_of(scope) + ".json"))
     except FileNotFoundError:
         return {}
-    registry = json.loads(raw)
+    from slab_sources import decode
+    registry = decode(raw)
     if registry["version"] != 1 or registry["scope"] != scope:
         raise ValueError("electrical register scope mismatch")
     kinds = {"terminal_schedule", "termination", "continuity_record", "control_record",
@@ -28,7 +29,11 @@ def reviewed_records(scope):
     records = {}
     seen = set()
     for pin in registry["documents"]:
-        doc = load_evidence(directory, pin)
+        path = directory / pin["path"]
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != pin["sha256"]:
+            raise ValueError(f"changed source: {path.name}")
+        doc = decode(data)
         kind, name = doc["type"], doc["document_id"]
         if (doc["scope"] != scope or kind not in kinds or not isinstance(name, str)
                 or not name.strip() or name in seen or not isinstance(doc["rows"], list)):

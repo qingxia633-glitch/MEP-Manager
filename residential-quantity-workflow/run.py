@@ -102,7 +102,9 @@ def frozen_survey(current, pins, base, expected_hash, survey_sources):
     return original
 
 
-def run(manifest_path, dwelling, floor, route=None, design_budget=None):
+def run(manifest_path, dwelling, floor, route=None, design_budget=None, *, panel_outgoing=None):
+    if panel_outgoing is not None and (design_budget is None or route is not None):
+        raise ValueError("panel outgoing requires a design view")
     start = perf_counter()
     base = manifest_path.resolve().parent
     raw = manifest_path.read_bytes()
@@ -226,8 +228,20 @@ def run(manifest_path, dwelling, floor, route=None, design_budget=None):
         def replay_review(directory, refs):
             return replay_pair(directory, refs, identity, params,
                                lambda p: compute_inventory_budget(inventory, spatial, p))
-        return build_view(design_budget, result, route_query, replay_frozen=replay_frozen_scenarios,
-                          replay_gap=replay_review, switch_params=params, survey=survey)
+        panel_domain = [] if panel_outgoing is not None else None
+        output = build_view(design_budget, result, route_query, replay_frozen=replay_frozen_scenarios,
+                            replay_gap=replay_review, switch_params=params, survey=survey, panel_domain=panel_domain)
+        if panel_outgoing is not None:
+            from panel_outgoing import attach, capture_check
+            from electrical_topology import reviewed_records
+            from panel_system_row import ProjectSources
+            sources = ProjectSources(base,profile["evidence_files"])
+            layout = sources.read(panel_profiles[dwelling])
+            capture_check(budget["panel_system_row"], sources, layout, survey, manifest)
+            observations = sources.at(layout["observation_register"])
+            output["panel_outgoing"] = attach(output, budget["panel_system_row"], panel_outgoing,
+                                              reviewed_records(scope), observations, survey=survey, domain=panel_domain)
+        return output
     return result
 
 
@@ -239,10 +253,14 @@ if __name__=="__main__":
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument("--design-budget",type=Path,help="review scope and pinned spatial query; output .md or .json")
     mode.add_argument("--route", help="query one native route in the selected drawing instance")
+    parser.add_argument("--panel-outgoing",type=Path,help="isolated panel request with --design-budget (JSON)")
     parser.add_argument("--output",type=Path,required=True)
     args=parser.parse_args()
     try:
-        result = run(args.manifest,args.dwelling,args.floor,args.route,args.design_budget)
+        if args.panel_outgoing and args.output.suffix.lower() != ".json":
+            raise ValueError("panel output requires JSON")
+        result = run(args.manifest,args.dwelling,args.floor,args.route,args.design_budget,
+                     panel_outgoing=args.panel_outgoing)
         if args.design_budget and args.output.suffix.lower() == ".md":
             from design_budget_book import calculation_book
             write_bytes_new(args.output, calculation_book(result).encode("utf-8"))
