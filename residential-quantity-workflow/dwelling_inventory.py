@@ -193,8 +193,8 @@ def outline_member(witness, raw, definitions, endpoint, *, straight_polyline_onl
 
 def observations(survey, raw_edges, raw_devices, *, discover_arcs=True):
     definitions = survey["geometry_definitions"]
-    result = endpoint_contacts(list(raw_edges.values()),list(raw_devices.values()),definitions,
-                               discover_arcs=discover_arcs)
+    from contact_reuse import lookup
+    result = lookup(endpoint_contacts, survey, raw_edges, raw_devices, discover_arcs)
     # The native tree walk records invalid branches, including ambiguous member
     # handles. A member-level report cannot reinstate their straight portions.
     invalid_paths = {tuple(x["path"]) for x in result["limitations"]

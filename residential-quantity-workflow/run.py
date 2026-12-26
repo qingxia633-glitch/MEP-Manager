@@ -102,12 +102,19 @@ def frozen_survey(current, pins, base, expected_hash, survey_sources):
     return original
 
 
-def run(manifest_path, dwelling, floor, route=None, design_budget=None, *, panel_outgoing=None):
+def run(manifest_path, dwelling, floor, route=None, design_budget=None, *, panel_outgoing=None,
+        reuse_contacts=True):
     if panel_outgoing is not None and (design_budget is None or route is not None):
         raise ValueError("panel outgoing requires a design view")
     start = perf_counter()
     base = manifest_path.resolve().parent
     raw = manifest_path.read_bytes()
+    from contact_reuse import request
+    with request((digest(raw), dwelling, str(floor)), reuse_contacts):
+        return _run(base, raw, dwelling, floor, route, design_budget, panel_outgoing, start)
+
+
+def _run(base, raw, dwelling, floor, route, design_budget, panel_outgoing, start):
     manifest = json.loads(raw.decode("utf-8-sig"))
     if manifest["version"] != 1:
         raise ValueError("unsupported workflow manifest")

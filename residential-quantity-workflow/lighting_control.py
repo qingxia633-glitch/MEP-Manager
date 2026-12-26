@@ -475,8 +475,17 @@ def verify_anchor(base, anchor, role, scope):
                 and capture["derivative_sha256"] == anchor["derived"]["sha256"]
                 and capture["converter_exit"] in ((0, None) if role == "floor_table" else (0,))
                 and capture["records"], "foreign or failed drawing derivative")
-    raw = checked(base, anchor["derived"]).decode("utf-8").splitlines()
+    from contact_reuse import datum_index
     expected = anchor["entities"]
+    found, blocks, frames, layout = datum_index(datum_tables, checked(base,anchor["derived"]),list(expected))
+    require(found == expected, "different archived datum instance")
+    placement = check_placement(anchor, role, blocks)
+    check_sheet(anchor, role, scope, capture, layout, frames, placement)
+
+
+def datum_tables(data, expected):
+    expected = set(expected)
+    raw = data.decode("utf-8").splitlines()
     found, blocks, frames, layout = {}, {}, {}, {}
     current = {}
     extra = {}
@@ -504,9 +513,7 @@ def verify_anchor(base, anchor, role, scope):
             frame = frames.setdefault(current["330"], {})
             require(val not in frame, "duplicate frame field")
             frame[val] = current["1"]
-    require(found == expected, "different archived datum instance")
-    placement = check_placement(anchor, role, blocks)
-    check_sheet(anchor, role, scope, capture, layout, frames, placement)
+    return found, blocks, frames, layout
 
 
 def check_level_sources(datum, view, inputs):
