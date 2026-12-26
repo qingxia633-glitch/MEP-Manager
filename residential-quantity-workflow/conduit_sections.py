@@ -182,7 +182,41 @@ def _design_axis(event, release, scope, prior):
                         "occupied or unidentified device")
 
 
-def reviewed_query(view, approved, book, pin, survey, survey_pin, decisions, rule_pin):
+def _four_core(event, row, sources, raw):
+    """Isolated, whole-axis exception. An unreviewed overlay cannot reach here."""
+    pending = None, "four_core_interval_unresolved"
+    if (event["kind"],event["n"],event["model"],event["size"]) != ("horizontal",4,"BV","2.5"):
+        return pending
+    h = event["owner"]
+    marks, proof = row["visible_marks"], row["count_evidence"]
+    if not (row["count_basis"] == "direct" and row["identity"]["handle"] == h
+            and len(marks) == len(proof["marks"]) == 1 and proof["observed"] == [4]
+            and proof["alternative"] is None and proof["preferred"] == 4
+            and proof["basis"]=="native_bound_annotation" and proof["raw"]==4):
+        return pending
+    mark, link = marks[0], proof["marks"][0]
+    if not (mark["raw"] == "4" and mark["target"] == row["identity"]
+            and mark["interval"] == [0,1] and link["target"] == h
+            and mark["backlink"] == [[1001,"KeyOwnWireId"],[1000,"KeyOwnWireId"],[1005,h]]
+            and link["raw_binding"] == [dict(code=1000,v="KeyOwnWireId"),dict(code=1005,v=str(int(h,16)))]
+            and mark["marker"] == link["marker"] == link["owner"]
+            and mark["attrib"] == link["attrib"] and mark["value"] == link["value"] == 4
+            and len({handle(x) for x in (mark["marker"],mark["attrib"],h,row["identity"]["owner"])}) == 4):
+        return pending
+    if any(c["status"]!="pending" or c["system"]!="ordinary" or c["interval"]!=["0","1"]
+           or c["mode"] not in ("system","branch","native","table","alternative") for c in sources):
+        return pending
+    clauses = [c for c in sources if c["mode"]=="branch"]
+    system = [c for c in sources if c["mode"]=="system"]
+    if (len(clauses)!=1 or clauses[0]["method"]!="CC" or _models(clauses[0],event)!=["PC25"]
+            or len(system)!=1 or system[0]["method"]!="CC/WC" or system[0]["text"]!=raw
+            or not re.fullmatch(r"BV-3[xX×]2\.5-RPE20-(WC\s+CC|CC\s+WC)",raw)):
+        return pending
+    return "PC25", "reviewed_four_core"
+
+
+def reviewed_query(view, approved, book, pin, survey, survey_pin, decisions, rule_pin,
+                   *, overlay=None, overlay_pin=None):
     """Supplement a sealed unresolved design comparison, without altering its output.
 
     The caller holds independent source, survey and decision manifests. All are scoped
@@ -198,11 +232,17 @@ def reviewed_query(view, approved, book, pin, survey, survey_pin, decisions, rul
     old = query(data, approved, book, pin)
     require(old["conditional_pipes"] is None, "use a separate history, never recharge a measured book")
     history = rebuild(data,approved)
-    routes, cell, occupied = circuit(data,history,survey)
+    routes, cell, occupied = circuit(data,history,survey,reviewed_book=book if overlay else None)
     panel = data["panel_outgoing"]
     rows = {r["identity"]["handle"]:r for r in data["rows"]}
     scope = {k:data["scope"][k] for k in ("identity","building","floor","dwelling")}
     rules = index(decisions,rule_pin)
+    extra = {}
+    if overlay is not None:
+        extra = index(overlay, overlay_pin)
+        require(all(r["user"]["option"]=="5A" and r["user"]["document"]!=survey["decision"]
+                    for r in overlay), "unrelated exception")
+    require(all(d["option"]!="5A" for d in rules.values()), "supply a separate overlay")
     verdicts = dispositions(survey["dispositions"])
     result, movements, complete = [], [], {}
     for path in old["paths"]:
@@ -229,15 +269,21 @@ def reviewed_query(view, approved, book, pin, survey, survey_pin, decisions, rul
             require(record["user"]["document"]==survey["decision"]
                     and record["basis"]==key_of([survey_pin,k]),"different engineering decision")
             line["decision"] = decision["source"]
+        extension = extra.pop(key_of(t), None)
+        if extension:
+            require(decision and decision["option"]=="3D" and event["n"]==4
+                    and extension["record"]["basis"]==key_of([survey_pin,k,decision["source"],row]),
+                    "exception not bound to original disposition")
+            line["extension"] = extension["source"]
         if not decision:
             reason = "no_active_rule"
-        elif decision["option"]=="3D" or event["n"]==4:
+        elif not extension and (decision["option"]=="3D" or event["n"]==4):
             reason = "separate_four_core_review"
         elif not routes.get(h):
             reason = "no_service_proof"
         elif not evidence or not release:
             reason = "no_interval_review"
-        elif evidence["history"] or row["geometry_competition"]["overlaps"]:
+        elif evidence["history"]!=[] or row["geometry_competition"]["overlaps"]!=[]:
             reason = "occupancy_or_overlap"
         else:
             require(set(release)=={"subject","source","resolved","unresolved","axis","physical"}
@@ -260,10 +306,13 @@ def reviewed_query(view, approved, book, pin, survey, survey_pin, decisions, rul
             for c in sources:
                 if c["mode"]=="local":
                     local_source(c,t,occupied)
-            spec, reason = section(event,sources,cell["raw"])
+            if extension:
+                spec, reason = _four_core(event,row,sources,cell["raw"])
+            else:
+                spec, reason = section(event,sources,cell["raw"])
             if spec:
                 _design_axis(event,release,scope,survey["prior"])
-                source = key_of([survey_pin,decision["source"],k,release])
+                source = key_of([survey_pin,(extension or decision)["source"],k,release])
                 model, size = parse("预留"+spec)["pipe"]
                 item = movement(scope,h,"pipe",model,size,kind,release["physical"],event["m"],1,source)
                 item.update(axis=release["axis"],physical=release["physical"])
@@ -272,7 +321,7 @@ def reviewed_query(view, approved, book, pin, survey, survey_pin, decisions, rul
         line["reason"] = reason
         if line["spec"] is None:
             complete[h]=False
-    require(not rules and not verdicts, "extraneous rule or review")
+    require(not extra and not rules and not verdicts, "extraneous rule or review")
     prior = survey["prior"]
     ledger = audit(scope,movements,pins=list(map(key_of,movements)), prior=prior,
                    prior_pin=key_of(prior)) if movements else None

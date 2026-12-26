@@ -69,7 +69,11 @@ def index(records, approved):
         seen.add(subject)
         ids.add(row["id"])
         option = text["option"]
-        if target["component"] == "control":
+        if option == "5A":
+            require(target["component"] == "horizontal" and target["circuit"] == "WL1"
+                    and row["exceptions"] == ["special","shared","prior"]
+                    and row["material"] == ["PC","25"], "wrong four-core target")
+        elif target["component"] == "control":
             require(option=="1A" and row["material"] is None and row["exceptions"]==["special","reserve"],
                     "wrong delivery decision")
         else:
@@ -151,6 +155,12 @@ def device_roles(device):
             result.add(handle(item["h"]))
         for item in x.get("inherited",[]):
             result.update([handle(item["owner"]),handle(item["h"])])
+    for group in device.get("witnesses",{}).values():
+        for witness in group:
+            result.update(map(handle,witness["member_path"]))
+            result.add(handle(witness["definition"]))
+            for step in witness["transforms"]:
+                result.update([handle(step["handle"]),handle(step["definition"])])
     return result
 
 
@@ -188,7 +198,7 @@ def local_source(c, t, occupied):
             "foreign instruction or conflicting source role")
 
 
-def circuit(view, history, survey):
+def circuit(view, history, survey, *, reviewed_book=None):
     """Design-only reachability. A graphic hit or XData label by itself is not a feed."""
     rows = {r["identity"]["handle"]:r for r in view["rows"]}
     p = view["panel_outgoing"]
@@ -291,11 +301,24 @@ def circuit(view, history, survey):
         for ep in line["endpoints"].values():
             for dev in ep["devices"]:
                 occupied.update(device_roles(dev))
-        for tagged in line.get("visible_marks",[]):
-            if type(tagged) is dict:
-                occupied.update(handle(tagged[k]) for k in ("handle","h","marker","attrib") if k in tagged)
     reserved={row["frame"],row["configuration"],cell["source"]["handle"],row["owner"]}
     same_db=row["snapshot"]==d["snapshot"]
+    references = set()
+    if reviewed_book is not None:
+        if same_db:
+            references.update(map(handle,reserved))
+        for review in reviewed_book["reviews"].values():
+            for clause in review["clauses"]:
+                if not same_db and clause["sheet"]==row["drawing_id"]:
+                    continue
+                references.update(map(handle,[clause["frame"],*clause["path"],*clause["handles"]]))
+    for line in rows.values():
+        for tagged in line.get("visible_marks",[]):
+            if type(tagged) is dict:
+                pair = [handle(tagged[k]) for k in ("handle","h","marker","attrib") if k in tagged]
+                if reviewed_book is not None:
+                    require(len(pair)==len(set(pair)) and references.isdisjoint(pair) and occupied.isdisjoint(pair), "reused count label")
+                occupied.update(pair)
     schedule_roles(inventory,reserved|occupied if same_db else reserved)
     if same_db:
         occupied.update([row["frame"],row["configuration"],cell["source"]["handle"]])
