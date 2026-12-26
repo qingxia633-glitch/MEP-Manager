@@ -61,3 +61,11 @@ reviewed-lighting-controls/<sha256>.json 随程序只读，查询账户不得写
 - 住宅层 floor 指房间所在区间。只有经独立核图确认按结构楼面编号的梁平法图，才按结构作用域中明确给出的 slab_level 校验图名。既有相邻层检查只限制可支持的楼层关系，不生成梁层号。简单数字层与闭区间之外的屋面、错层或特殊层另核。
 - 原 bearing 语料的四个摘要不变，另须由同一独立审核方提供 level_link。convention 固定为 structural_floor_surface，drawing、title、frame、path 绑定已核梁图及平面实例，table 为该图幅层表插入句柄，storey 和 surface 为目标结构层号及其楼面下界文字句柄，slab_level 须与结构作用域一致。旧摘要或支路自述均不能代替层义审核。仅本端部特例需要，未补证不签发。
 - 支持同定义坐标、同单位、层号与结构板面标高错行排列的复用层表。核对图幅内唯一表实例、可见表头、零点原文、住宅层与上下界跨图同位同值，并确认上界在目标层号下方且中间没有其他层号或板面。只按本图表式复核，不能从同截面、同位置、相邻层号或缺少偏移文字推定梁高程。图框范围、表式及楼层命名依据仍须独立核实，不得用模拟审核作为生产登记。
+
+## Explicit drawing count on one straight control run
+
+Optional `explicit` review, mutually exclusive with overlap and support-end overrides. An independent manifest/route authority pins the decision document, its quote, the count, both ends, the full interval, the conflicting observation and the exact review. Require a unique visible INSERT and owned N attribute, one native back link on this line, compatible model and section, and a review excluding contrary instructions, other uses and splits. Only the conductor count is displaced. Retain the source count, status, window gap and raw FC. Never infer full coverage from marker position alone.
+
+For a retained local observation gap require the full same-instance survey, body containment before and after end substitution, registered wet boundaries, wall and legend, and a fresh structural projection. Accept only a single ordinary slab outside the separately corroborated finite beam with positive clearance. Resolve possible registration ambiguity only with common-top evidence for both sides and beam, unchanged plan, drop and event ledger. Reject tangency, actual crossing, uncertain side, height change, missing evidence, duplicated events or a stale combined review. No fabricated crossing, extra pipe, construction, procurement or formal grant.
+
+Acceptance includes both count directions, wrong owner/interval/material/authority, changes of level, window, installation and overlap controls. Withdrawal must allow the previous independent selection to be replayed without releasing an incomplete total.

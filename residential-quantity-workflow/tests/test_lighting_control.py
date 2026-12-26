@@ -1604,3 +1604,262 @@ class WetEvidence(unittest.TestCase):
         self.assertEqual(set(plan_members(data, ["A"])), {"A"})
         with self.assertRaises(ValueError):
             plan_members(data+b"0\nLINE\n5\n00a\n", ["A"])
+
+
+
+class ExplicitWireCount(unittest.TestCase):
+    def example(self, n=2, raw=4):
+        route = dict(handle="AF", owner="1", snapshot="drawing")
+        back = [dict(code=1000,v="KeyOwnWireId"),dict(code=1005,v="175")]
+        marker = dict(h="BB",t="INSERT",owner="1",hidden=False,p=[5,0,0],
+                      at=[dict(owner="BB",h="BC",k="N",v=str(n))],xd=dict(KeyOwnWireId=back))
+        mark = dict(marker="BB",attrib="BC",value=n,target=route,interval=[0,1],raw=str(n),
+                    backlink=[[1001,"KeyOwnWireId"],[1000,"KeyOwnWireId"],[1005,"AF"]])
+        proof = dict(preferred=n,raw=raw,observed=[n],alternative=raw,basis="native_bound_annotation",
+                     marks=[dict(marker="BB",attrib="BC",value=n,target="AF",owner="BB",raw_binding=back)])
+        mat = dict(wire_type="BV",wire_size=f"{raw}x2.5")
+        line = dict(h="AF",owner="1",v=[[0,0,0],[10,0,0]],hidden=False,
+                    xd={k:[dict(v=v,code=1000)] for k,v in zip(("ltype","lnoar"),mat.values())})
+        decision = dict(identity=route,scope="full AF",count=n,native=line["xd"],mark=[mark],evidence=proof,production=None)
+        row = dict(identity=route,visible_marks=[mark],count_evidence=proof,model="BV",section_mm2="2.5",
+                   native_material=mat,system_fields=dict(model=dict(value="BV"),section_mm2=dict(value="2.5")))
+        return row,line,dict(device_instances=[marker],snapshot="drawing"),deepcopy(decision)
+
+    def run_count(self,*args):
+        from explicit_count import drawing_count
+        return drawing_count(*args)
+
+    def test_explicit_over_background(self):
+        self.assertEqual(self.run_count(*self.example()),2)
+
+    def test_inverse_review(self):
+        self.assertEqual(self.run_count(*self.example(4,2)),4)
+
+    def test_explicit_interval(self):
+        for interval in ([0,.5],[0,True],[1,0]):
+            a,b,c,d = self.example()
+            d["mark"][0]["interval"]=a["visible_marks"][0]["interval"]=interval
+            with self.assertRaises(ValueError):
+                self.run_count(a,b,c,d)
+
+    def test_ambiguous_visible(self):
+        a,b,c,d = self.example()
+        a["visible_marks"].append(dict(a["visible_marks"][0],value=4))
+        d["mark"]=a["visible_marks"]
+        with self.assertRaises(ValueError):
+            self.run_count(a,b,c,d)
+
+    def test_annotation_source(self):
+        for change in (dict(hidden=True),dict(owner="AF"),dict(p=[5,2,0]),dict(p=[11,0,0]),
+                       dict(at=[dict(owner="BB",h="BF",k="N",v="2")]),dict(xd=dict(KeyOwnWireId=[]))):
+            a,b,c,d=self.example()
+            c["device_instances"][0].update(change)
+            with self.assertRaises(ValueError):
+                self.run_count(a,b,c,d)
+
+    def test_wrong_backlink_even_resealed(self):
+        a,b,c,d=self.example()
+        c["device_instances"][0]["xd"]["KeyOwnWireId"][1]["v"]="176"
+        d["evidence"]=deepcopy(a["count_evidence"])
+        with self.assertRaises(ValueError):
+            self.run_count(a,b,c,d)
+
+    def test_competing_material(self):
+        for key in ("model","section_mm2"):
+            a,b,c,d=self.example()
+            a["system_fields"][key]["value"]="other"
+            with self.assertRaises(ValueError):
+                self.run_count(a,b,c,d)
+
+    def test_foreign_decision(self):
+        for change in (dict(scope="full AC"),dict(production=True),dict(count=3),dict(identity={})):
+            a,b,c,d=self.example()
+            d.update(change)
+            with self.assertRaises(ValueError):
+                self.run_count(a,b,c,d)
+
+    def test_rebound_adjacent_route(self):
+        a,b,c,d = self.example()
+        b["h"] = "B0"
+        with self.assertRaises(ValueError):
+            self.run_count(a,b,c,d)
+
+    def test_native_size_remains_independent(self):
+        a,b,c,d = self.example()
+        b["xd"]["lnoar"][0]["v"]="4x4"
+        d["native"]=deepcopy(b["xd"])
+        with self.assertRaises(ValueError):
+            self.run_count(a,b,c,d)
+
+    def test_hidden_attribute_or_extra_peer(self):
+        for change in (dict(owner="BC"),dict(k="M"),dict(v="4")):
+            a,b,c,d=self.example()
+            c["device_instances"][0]["at"][0].update(change)
+            with self.assertRaises(ValueError):
+                self.run_count(a,b,c,d)
+
+    def test_wrong_snapshot(self):
+        a,b,c,d = self.example()
+        c["snapshot"]="new"
+        with self.assertRaises(ValueError):
+            self.run_count(a,b,c,d)
+
+
+class ExplicitScope(unittest.TestCase):
+    def check(self, **changes):
+        import json, hashlib
+        from unittest.mock import patch
+        import explicit_count as ec
+        text = b"independent test approval"
+        text_id = hashlib.sha256(text).hexdigest()
+        def data(d):
+            return json.dumps(d,sort_keys=True).encode()
+        def pin(k,v):
+            return dict(path=k,sha256=hashlib.sha256(v).hexdigest())
+        claim = data(dict(text_sha256=text_id))
+        spec = dict(references={},wet=[],proof={},decision=pin("decision",claim),
+                    text=pin("text",text),interval=[0,1],contrary=[],parallel=[],splits=[])
+        branch = dict(route="run")
+        review = dict(manifest="project",branch=branch,explicit=spec)
+        signed = dict(manifest="project",branch=branch,decision=spec["decision"]["sha256"],
+                      text=text_id,coverage="entire_same_body_ordinary_finish_single_run",exceptions=[])
+        spec.update(changes.get("spec",{}))
+        raw = data(review)
+        digest = hashlib.sha256(raw).hexdigest()
+        signed.update(review=digest)
+        signed.update(changes.get("signed",{}))
+        def registry(p):
+            return data(signed) if p.name.startswith("explicit-") else raw
+        with patch.object(ec,"authority_bytes",side_effect=registry), patch.object(Path,"read_bytes",
+                autospec=True,side_effect=lambda p: {"decision":claim,"text":text}[p.name]):
+            return ec.authority(Path(),review,digest)
+
+    def test_authorized_full_interval(self):
+        self.assertIn("text_sha256", self.check())
+
+    def test_competing_uses_and_scope(self):
+        for change in (dict(parallel=["control"]),dict(splits=[.8]),dict(interval=[.1,1]),
+                       dict(interval=[False,True]),dict(contrary=["WC only"]),dict(extra=True)):
+            with self.assertRaises(ValueError):
+                self.check(spec=change)
+
+    def test_independent_source(self):
+        for change in (dict(branch={"route":"adjacent"}),dict(review="stale"),dict(manifest="other"),
+                       dict(text="wrong"),dict(decision="other"),dict(exceptions=["other wire"])):
+            with self.assertRaises(ValueError):
+                self.check(signed=change)
+
+
+class ExplicitBearing(unittest.TestCase):
+    def near(self, x=-0.000003,y=1, reverse=False, original=None):
+        from explicit_count import near_face
+        strip = [[0,0],[0,2],[1,2],[1,0]]
+        native = original or [[-2,1],[-1,1]]
+        selected = [[-2,1],[x,y]]
+        return Decimal(near_face(strip,native,selected[::-1] if reverse else selected,int(not reverse)))
+
+    def test_no_snap_in_either_direction(self):
+        self.assertGreater(self.near(),0)
+        self.assertEqual(self.near(),self.near(reverse=True))
+
+    def test_face_corner_tangent_and_crossing(self):
+        for point in ((0,0),(0,1),(0,2),(-.000001,3),(.000001,1),(2,1),(-1,1)):
+            with self.assertRaises(ValueError):
+                self.near(*point)
+
+    def test_native_crossing_or_contact(self):
+        for end in ([0,0],[0,1],[1,1]):
+            with self.assertRaises(ValueError):
+                self.near(original=[[-1,1],end])
+
+    def section(self, competitor):
+        from explicit_count import section_coverage, ring
+        strip = ring([[0,0],[0,2],[1,2],[1,0]])
+        body = ring([[-2,-2],[-2,3],[3,3],[3,-2]])
+        zones = {"common":dict(kind="slab")}
+        polys = {"common":body}
+        if competitor:
+            zones["other"] = dict(kind=competitor)
+            polys["other"] = ring([[.3,0],[.3,2],[.4,2],[.4,0]])
+        section_coverage(strip,[-.000001,1],(zones,polys,body),"common")
+
+    def test_both_faces_and_between(self):
+        self.section(None)
+        for kind in ("slab","downstand","void"):
+            with self.assertRaises(ValueError):
+                self.section(kind)
+
+    def test_changed_levels_and_incomplete_projection(self):
+        from explicit_count import ordinary
+        part = dict(issues=[],support=[],slabs=["zone"],u=["0","1"],top_mm="5200")
+        p = dict(sections=[part],issues=[],events=[],contacts=[])
+        ordinary([p,p],"zone",Decimal(5200))
+        for change in (dict(issues=["outside_window"]),dict(issues=["outside_body"]),
+                       dict(events=[{"absolute_mm":"50"}]),dict(contacts=["edge"]),
+                       dict(sections=[dict(part,u=["0","0.9"])]),
+                       dict(sections=[dict(part,top_mm="5150")])):
+            with self.assertRaises(ValueError):
+                ordinary([p,dict(p,**change)],"zone",Decimal(5200))
+
+    def test_decimal_face_not_displaced_by_float(self):
+        from explicit_count import checked_clearance
+        from fractions import Fraction as F
+        from unittest.mock import patch
+        precise = [[F(x),F(y)] for x,y in (("9100.1",0),("9100.1",10),("9101.1",10),("9101.1",0))]
+        with patch("explicit_count.section_coverage"), self.assertRaises(ValueError):
+            checked_clearance([list(map(float,p)) for p in precise],precise,[F("-9100.1"),0],
+                              [[-2,5],[-1,5]],[[-2,5],[0,5]],1,None,"ordinary")
+
+
+class WholeCapture(unittest.TestCase):
+    def replay(self, vertices, owner="1", extra=False):
+        from explicit_count import clear_paths
+        _,line,survey,_ = ExplicitWireCount().example()
+        peer = dict(h="CA",owner=owner,t="LINE",v=vertices)
+        survey.update(window=[0,-1,3,1],all_wire_edges=[line,peer])
+        if extra:
+            survey["device_instances"].append(dict(survey["device_instances"][0],h="CC"))
+        clear_paths(survey,line,[[0,0,0],[10,-1,0]])
+
+    def test_overlap_outside_old_locator(self):
+        with self.assertRaises(ValueError):
+            self.replay([[4,0,0],[8,0,0]])
+
+    def test_native_and_changed_taps(self):
+        for y in (0,-.5,1e-8):
+            with self.assertRaises(ValueError):
+                self.replay([[5,y,0],[5,2 if y>=0 else -2,0]])
+
+    def test_other_owner_and_disjoint(self):
+        self.replay([[4,0,0],[8,0,0]],owner="2")
+        self.replay([[4,1,0],[8,1,0]])
+
+    def test_second_source_binding(self):
+        with self.assertRaises(ValueError):
+            self.replay([[4,1,0],[8,1,0]],extra=True)
+
+
+class SwitchMountSource(unittest.TestCase):
+    def source(self, **changes):
+        from explicit_count import installation
+        from unittest.mock import patch
+        cell = dict(h="7",text="底边距地1.1m安装",y=2)
+        row = dict(header=dict(text="安装方式及安装高度"),cells=[[]]*5+[[cell]],
+                   symbol_inserts=[dict(definition_name="legend$0$K",p=[1,3])],lower=dict(y=1),upper=dict(y=4))
+        volume = dict(sha_before="electrical",sha_after="electrical",legend=[row])
+        volume.update(changes)
+        mount = [dict(sha256="sha",path=["building","legend",0,"cells",5,0,k],expected=cell[k])
+                 for k in ("text","h")]
+        params = dict(evidence_files=[dict(path="volume",sha256="sha")])
+        survey = dict(snapshot="electrical",geometry_definitions={"s":dict(members=[
+            dict(t="INSERT",name="plan$0$K",hidden=False)])})
+        with patch("explicit_count.load",side_effect=[params,{"building":volume}]):
+            return installation(Path(),dict(sources=dict(parameters=dict(path="params"))),
+                                survey,dict(name="s"),dict(mount=mount))
+
+    def test_legend_volume_bound_by_drawing(self):
+        self.assertEqual(self.source(),1100)
+
+    def test_other_legend_same_row(self):
+        with self.assertRaises(ValueError):
+            self.source(sha_before="other",sha_after="other")

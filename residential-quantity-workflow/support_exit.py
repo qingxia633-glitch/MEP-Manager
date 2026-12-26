@@ -30,7 +30,7 @@ def plan_members(data, handles):
                 if name is not None:
                     require(name not in found, "duplicate structural entity")
                     found[name] = rec
-            if group in (1,2,5,8,10,20,41,42,43,50,60,70,90,330):
+            if group in (1,2,5,8,10,11,20,21,41,42,43,50,60,70,90,330):
                 rec["fields"].append((group,val))
     require(set(found) == set(handles), "missing structural entities")
     return found

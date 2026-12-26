@@ -35,7 +35,7 @@ def check_route(row, segment, scope):
     overlap = "allocation" in segment
     require(row["identity"] == scope["route"] == segment["identity"]
             and row["full_body"] and row["layer"] == "lighting"
-            and row["category"] == "switch_drop" and row["classification"] == ("competing" if overlap else "partial")
+            and row["category"] == "switch_drop" and row["classification"] == ("competing" if overlap or "explicit_count" in row else "partial")
             and (overlap or row["horizontal_wire_m"] is not None) and row["path_m"] is row["vertical_choice"] is None
             and scope["use"] == "residential_lighting_control" and segment["kind"] == "lamp_switch"
             and ends["light_switch"] == refs["switch"] == scope["switch"] == row["vertical_sources"]["device"]
@@ -59,7 +59,7 @@ def check_route(row, segment, scope):
             and segment["count"] == dict(value=n, basis=basis, evidence=row["count_evidence"],
                                          switch_basis=row.get("switch_count"))
             and segment["conductor"] == [material["wire_type"], material["wire_size"]]
-            and material["wire_type"] == row["model"] and material["wire_size"] == f"{n}x{row['section_mm2']}"
+            and material["wire_type"] == row["model"] and material["wire_size"] == f"{row.get('explicit_count',{}).get('background',n)}x{row['section_mm2']}"
             and scope["wire"] == [row["model"], row["section_mm2"], n, basis]
             and scope["extent"] == "wall_to_center_and_one_drop", "incomplete conductor coverage")
 
@@ -626,7 +626,8 @@ def empty_inventory(inventory):
 
 
 def admit(review, digest, view, inputs, rows):
-    require(not ("exit" in review and "endpoint" in review) and set(review) - {"endpoint","exit"} == {"version","kind","manifest","scope","request","branch","decision","datum",
+    variants = {"endpoint","exit","explicit"}
+    require(len(variants.intersection(review)) <= 1 and set(review) - variants == {"version","kind","manifest","scope","request","branch","decision","datum",
                             "dispositions","inventory","histories","reviewer"}
             and type(review["version"]) is int and review["version"] == 1
             and review["kind"] == SCENARIO and text(review["reviewer"])
@@ -642,7 +643,8 @@ def admit(review, digest, view, inputs, rows):
     ref = review["request"]
     request = decode(checked(base, ref))
     path = base / ref["path"]
-    prior = load(path.parent, request["study"]["view"])
+    refs = review["explicit"]["references"] if "explicit" in review else request["study"]
+    prior = load(path.parent, refs["view"])
     def fixed(v):
         return {k: x for k,x in v.items() if k not in ("wire_combination","paired_gap","lighting_control")}
     require("lighting_control" not in prior and key_of(fixed(prior)) == key_of(fixed(view))
@@ -666,12 +668,18 @@ def admit(review, digest, view, inputs, rows):
                                  approval="ordinary_finish_no_branch_or_transfer"),
                 "missing independent wall-side and interval review")
         options["_exit_case"] = case
+    elif "explicit" in review:
+        require("architectural_citation" in datum, "missing independent finish")
     else:
         require("architectural_citation" not in datum, "unexpected surface source")
     segment = branch.evaluate(path.parent, request, route, offset_mm=offset, **options)
     require(segment["sources"]["manifest"]["sha256"] == inputs["manifest"]
             and segment["native_sha256"] == request["native_sha256"]
             and not any(segment["grants"].values()), "different source or authorization")
+    if "explicit" in review:
+        from explicit_count import prepare
+        destination = row
+        row, values = prepare(base,path,request,row,segment,review,digest,datum,offset)
     check_route(row, segment, scope)
     check_instructions(path, request, route, review["dispositions"])
     check_history(base, review["histories"], route, view["scope"], inputs["manifest"])
@@ -689,6 +697,9 @@ def admit(review, digest, view, inputs, rows):
         require(segment["native_rows"] == [key_of(r) for r in (row,peer)]
                 and names == segment["selected_inputs"] and segment["allocation"]["native"]
                 == row["geometry_competition"]["overlaps"][0], "different replay")
+        name, top, finish, height, side = values
+    elif "explicit" in review:
+        names = {"top":"top","finish":"finish"}
         name, top, finish, height, side = values
     else:
         names = row["vertical_alternatives"][0]["inputs"]
@@ -750,13 +761,15 @@ def admit(review, digest, view, inputs, rows):
     control.update(rise_m=rise_m, events=events,
                    selection=dict(id=SCENARIO, datum=name, purpose="candidate", status="conditional",
                                   conditional_path_m=length))
-    if "allocation" in control:
+    if "allocation" in control or "explicit" in review:
         # No transfer of an old plan-only pipe basis into the wire-only scenario.
         row["contract"] = dict(row["contract"],pipe_basis_m=None)
     row.update(control=control, vertical_choice=SCENARIO, classification="complete", path_m=length,
                wire_m=exact(length,row["count"]), reasons=[], inputs_compatible=True,
                wire_hypothesis="方案 A，灯心沿顶板至贴墙点，沿墙一次引下，板顶逐次升降",
                formula="W = (H_wall_center + Σ|ΔZ_top| + Z_top − Z_finish − H_mount) × N")
+    if "explicit" in review:
+        destination.update(row)
 
 
 def selection(rows):
