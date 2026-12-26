@@ -329,6 +329,8 @@ def validated_anchor(survey, locator, panels, vocabulary):
         require(parent.get("btr") and parent["btr"]==child.get("owner"),"wrong_label_owner_chain")
     attrs=attributes(label,vocabulary.get("label_tag","DPT.TYP."))
     require(len(attrs)==1 and attrs[0]["v"]==str(locator["apartment"]),"wrong_label_value")
+    from unit_scope import competing
+    competing(survey,panels,selected,chain,label,vocabulary)
     return selected
 
 
@@ -337,6 +339,8 @@ def memberships(survey, locator, devices, edges, graph, vocabulary):
     positions = {h:[row["point"]] for h,row in devices.items()}
     positions.update({h:r["v"] for h,r in edges.items()})
     if "window" in locator:
+        require(not set(locator).intersection(("panel","label_path","apartment","partition_axis")),
+                "mixed window and apartment locator")
         box=rectangle(locator["window"])
         outer=rectangle(survey["window"])
         require(all(relation(p,outer)!="outside" for p in (box[:2],box[2:])),"locator_outside_survey")
