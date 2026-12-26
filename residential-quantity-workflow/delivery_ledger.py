@@ -137,7 +137,7 @@ def audit(scope, movements, *, pins, groups=(), prior=(), prior_pin=None):
         require(k not in evidence,"competing groups")
         evidence[k]=g["mode"]
     result,amounts=[],{}
-    with localcontext(Context(prec=160)):
+    with localcontext(Context(prec=220)):
         for (stock,axis),lots in sorted(axes.items()):
             lots.sort(key=key_of)
             if len(lots)>1:
@@ -174,7 +174,7 @@ def combine(view, approved, cases):
     if panel and panel.get("status")=="complete":
         require(digest(panel.get("review")) and panel["decision"]["subject"]==panel["subject"],
                 "missing panel review")
-    with localcontext(Context(prec=160)):
+    with localcontext(Context(prec=220)):
         history=rebuild(view,approved)
     s={k:view["scope"][k] for k in ("identity","building","floor","dwelling")}
     records={handle(r["identity"]["handle"]):r["identity"] for r in view["rows"]}
@@ -205,7 +205,7 @@ def combine(view, approved, cases):
     ledger=audit(s,items,pins=[key_of(x) for x in items])
     material,=history["material"]
     k="/".join(("wire",material["model"],material["size"]))
-    with localcontext(Context(prec=160)):
+    with localcontext(Context(prec=220)):
         ledger["amounts"][k]=str(D(ledger["amounts"][k])+D(history["component_precision_delta"]))
     return dict(ledger,history=history,scope=s,new=dict(sorted(extra.items())),
                 unresolved=sorted(set(records)-seen | {h for h,r in extra.items() if not r["complete"]}),

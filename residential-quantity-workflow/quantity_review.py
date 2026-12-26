@@ -1,23 +1,56 @@
 """Reconcile pinned, disjoint design events. No authority to create or repair amounts."""
 from copy import deepcopy
+from collections.abc import Iterator
 from decimal import Decimal as D, Context, localcontext
 from fractions import Fraction
 
-from delivery_ledger import audit, token
+from delivery_ledger import audit, digest, token, _validate
 from dwelling_inventory import require
 from route_intervals import key_of
 from slab_sources import handle
 
 
 def rollup(rows, dimensions):
-    """Alternative partitions, always partitioned by unit and stock."""
-    totals = {}
+    """Partition one examined ledger. Material and unit are always part of the key."""
+    allowed=set("project building floor dwelling layout plan system circuit use device ends owner "
+                "stock model size kind axis physical interval unit source".split())
+    require(all(type(arg) in (list,tuple) or isinstance(arg,Iterator) for arg in (rows,dimensions))
+            and rows is not dimensions,"expected independent sequences or streams")
+    fields=tuple(dimensions)
+    require(fields and all(type(x) is str and x in allowed for x in fields)
+            and len(set(fields))==len(fields),"invalid grouping dimensions")
+    fields=tuple(dict.fromkeys(("stock","unit","model","size",*fields)))
+    totals,used={},set()
+    scene=None
     with localcontext(Context(prec=220)):
-        for row in rows:
-            group = {d:row[d] for d in ["stock","unit",*dimensions]}
+        for value in rows:
+            row=deepcopy(value)
+            required=allowed|{"m","n","scope","amount","review"}
+            require(type(row) is dict and required<=row.keys()
+                    and not row.keys()-required-{"shared"},"not an examined row")
+            event={k:row[k] for k in "scope owner axis physical kind stock model size interval m n source".split()}
+            s=event["scope"]
+            _validate(s,event)
+            stock=row["stock"]
+            unit={"wire":"single_m","pipe":"pipe_m","cable":"cable_m"}.get(stock,"count")
+            require(row["unit"]==unit and type(row["amount"]) is str
+                    and row["amount"]==str(D(row["m"])*row["n"]),"invalid amount or unit")
+            require(all(s[k]==row[k] for k in ("building","floor","dwelling"))
+                    and row["project"]==s["identity"]["project_id"],"foreign ledger")
+            require(digest(row["review"]),"missing review identity")
+            marker=key_of([s,row["review"],row["plan"],row["layout"]])
+            if scene is None:
+                scene=marker
+            debit=stock,row["physical"]
+            require(scene==marker and debit not in used,"mixed scopes or duplicate charge")
+            if "shared" in row:
+                require(not set(fields).intersection({"owner","system","circuit","use","ends","device","source","interval"}),
+                        "shared stock has no single owner allocation")
+            used.add(debit)
+            group={d:row[d] for d in fields}
             k=key_of(group)
             if k not in totals:
-                totals[k]=dict(fields=group, amount="0")
+                totals[k]=dict(fields=group,amount="0")
             totals[k]["amount"]=str(D(totals[k]["amount"])+D(row["amount"]))
     return [totals[k] for k in sorted(totals)]
 
@@ -47,6 +80,7 @@ def examine(request, pin):
             and token(q["plan"]) and all(type(q[n]) is list for n in ("events","proofs","lines")),
             "foreign material inventory")
     s=q["scope"]
+    ledger_id=key_of(dict(q,**{k:sorted(q[k],key=key_of) for k in ("lines","events","proofs")}))
     index=_index(q["lines"])
     ev=q["events"]
     if not ev:
@@ -97,7 +131,7 @@ def examine(request, pin):
         with localcontext(Context(prec=220)):
             key="/".join([stock,x["model"],x["size"]])
             amounts[key]=str(D(amounts.get(key,"0"))+D(x["m"])*x["n"])
-            rows.append(dict(project=s["identity"]["project_id"],building=s["building"],floor=s["floor"],
+            rows.append(dict(review=ledger_id,project=s["identity"]["project_id"],building=s["building"],floor=s["floor"],
                              dwelling=s["dwelling"],layout=q["layout"],plan=q["plan"],
                              system=ref["system"],circuit=ref["circuit"],use=ref["use"],device=device,
                              ends=ref["ends"] if kind!="gap" else None,unit=unit,

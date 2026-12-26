@@ -188,12 +188,55 @@ def _unit(q, clock):
     return dict(records=records,ledger=report,**{k:v for k,v in q.items() if k not in ("routes","review")})
 
 
+def _placement(unit, path):
+    s=unit["scope"]
+    reg,plan=path["registration"],path["design"]
+    frame=axis=proof=None
+    delta=D(0)
+    if reg:
+        target=reg["target"]
+        frame=tuple(target[k] for k in ("project_id","building","drawing_id","snapshot","revision",
+                                         "space","unit","datum"))+(handle(target["frame"]),)
+        proof=reg["proof"]
+        delta=D(reg["datum_delta_m"])
+        if plan:
+            parts=plan["segments"]
+            axis=[tuple(map(D,p[:2])) for p in (parts[0]["a"],parts[-1]["b"])]
+    return dict(snapshot=s["snapshot"],drawing=s["drawing_id"],reference=unit["reference"],
+                project=s["project_id"],building=s["building"],floor=s["floor"],datum=s["datum"],
+                owner=handle(path["native"]["owner"]),parents=tuple(map(handle,s["parent_path"])),
+                finish=D(unit["finish_m"])+delta if unit["finish_m"] is not None else None,
+                top=D(plan["basis"]["top_m"])+delta if plan and plan["located"] else None,
+                plan=plan["basis"]["source"] if plan else None,axis=axis,frame=frame,
+                proof=proof,source=path["source"])
+
+
+def _separate(a,b):
+    require(all(a[k]==b[k] for k in ("snapshot","owner","project","building","datum","frame")),
+            "alternative revision or inconsistent origin")
+    distinct=(a["reference"]!=b["reference"] and a["proof"]!=b["proof"]
+              and a["axis"] and b["axis"])
+    if a["floor"]==b["floor"]:
+        # Station equality is direction independent. Numeric drift is not a second position.
+        require(a["parents"] and b["parents"] and a["parents"]!=b["parents"] and distinct and
+                all(any(abs(x-y)>D("0.000001") for p,q in zip(a["axis"],order)
+                        for x,y in zip(p,q)) for order in (b["axis"],reversed(b["axis"]))),
+                "no independent insertion and location")
+        return True
+    require(all(x["top"] is not None and x["finish"] is not None and x["top"]>x["finish"]
+                for x in (a,b)) and (a["top"]-b["top"])*(a["finish"]-b["finish"])>0,
+            "missing independent level positions")
+    # An old level comparison without placement evidence stays viewable outside totals.
+    return bool(distinct and a["plan"]!=b["plan"])
+
+
 def batch(requests, pins, *, metrics=None):
     """One external content pin per unit. Timing is returned outside the sealed record."""
     times=dict(verify=0.,recovery=0.,audit=0.,link=0.)
     require(type(requests) is list and requests and type(pins) is list and len(requests)==len(pins),
             "incomplete batch")
-    units,amounts,seen={},{},set()
+    editions,charges={},{}
+    units,amounts,seen,can_sum={},{},{},True
     with localcontext(Context(prec=220)):
         for raw,pin in zip(requests,pins):
             start=perf_counter()
@@ -204,14 +247,39 @@ def batch(requests, pins, *, metrics=None):
             require(k not in units,"duplicate dwelling or alternative")
             times["verify"]+=perf_counter()-start
             units[k]=unit=_unit(q,times)
-            paths={x["path"]["id"] for x in unit["records"].values()}
-            require(paths.isdisjoint(seen),"duplicate paths under another unit label")
-            seen.update(paths)
+            version=s["snapshot"],s["revision"]
+            require(editions.setdefault((s["project_id"],s["drawing_id"]),version)==version,
+                    "alternative drawing versions")
+            places={}
+            for h,record in unit["records"].items():
+                places[h]=place=_placement(unit,record["path"])
+                keys=(("database",place["snapshot"],h),("drawing",place["project"],place["drawing"],h),
+                      ("source",place["source"],h))
+                others={k:v for key in keys for k,v in seen.get(key,{}).items()}
+                for prior in others.values():
+                    if not _separate(prior,place):
+                        can_sum=False
+                for key in keys:
+                    seen.setdefault(key,{})[pin]=place
             unit["manifest"]=pin
             if unit["ledger"]:
+                for row in unit["ledger"]["rows"]:
+                    seat=places[row["owner"].split("+")[0]]
+                    ids=[(label,row[label]) for label in ("physical","axis")]
+                    if row["device"]:
+                        ids.append(("vertical",handle(row["device"])))
+                    for role,event in ids:
+                        bucket=charges.setdefault((s["snapshot"],row["stock"],role,event),{})
+                        for other,prior in bucket.items():
+                            if other!=k and not _separate(prior,seat):
+                                can_sum=False
+                        bucket[k]=seat
                 for stock,value in unit["ledger"]["amounts"].items():
                     amounts[stock]=str(D(amounts.get(stock,"0"))+D(value))
     if metrics is not None:
         metrics.update(times)
-    return dict(units=units,amounts=amounts or None,whole_building=None,actual_connection=None,
+    result=dict(units=units,amounts=amounts or None,whole_building=None,actual_connection=None,
                 formal=None,procurement=None)
+    if not can_sum:
+        result.update(amounts=None, conflict="unproven simultaneous levels")
+    return result
