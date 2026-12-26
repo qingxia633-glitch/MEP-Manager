@@ -1,5 +1,6 @@
 """Read-only dwelling observation index. Nothing here decides physical continuity."""
 from collections import defaultdict
+from fractions import Fraction
 from copy import deepcopy
 from decimal import Decimal as D, Context, localcontext
 import math
@@ -117,6 +118,33 @@ def index_view(request,pin):
                 formal=None,connection=None,installation_z=None)
 
 
+def _context(x, scope, owner, plane):
+    context = dict(scope,parent_path=scope["parent"],project_id=scope["project"],
+                   drawing_id=scope["sheet"],dwg_sha256=scope["snapshot"])
+    require(x.get("owner")==owner and (owner is None or handle(owner)==owner)
+            and all(key_of(context[k])==key_of(x[k]) for k in context.keys() & x.keys())
+            and D(str(x.get("z",plane)))==plane, "inconsistent native context")
+    if "transform" in x:
+        tr=x["transform"]
+        require(tr["handle"]==x["h"] and tr["definition"]==x["definition"]
+                and _point(tr["insertion"])==_point(x["p"]) and tr["insertion"]==x["p"] and all(_point(tr["scale"]))
+                and _point(tr["normal"])==[0,0,1] and _point(tr["base"]) is not None
+                and type(tr["rotation"]) in (int,float) and math.isfinite(tr["rotation"]), "inconsistent insertion")
+
+
+def _station(p, z):
+    require(D(str(p[2])) == z, "non-continuous native plane")
+    return tuple(Fraction(str(c)) for c in p[:2])
+
+
+def _segment(a, b, segments):
+    for c, d in segments:
+        if all((b[0]-a[0])*(p[1]-a[1]) == (b[1]-a[1])*(p[0]-a[0]) for p in (c,d)):
+            require(max(min(a,b), min(c,d)) >= min(max(a,b), max(c,d)),
+                    "repeated projection interval")
+    segments.append((a,b))
+
+
 def socket_trial(request,pin,chain):
     """Ordered panel-outward chain. Test only the stated system-row alternative."""
     book=index_view(request,pin)
@@ -145,17 +173,35 @@ def socket_trial(request,pin,chain):
     legs=[]
     with localcontext(Context(prec=220)):
         length=D(0)
+        plane = D(str(devices[panel]["p"][2]))
+        owner = devices[panel].get("owner")
+        require(owner not in set(devices)|set(wires)|{d["definition"] for d in devices.values()}
+                and owner not in [s["frame"],*s["parent"]], "owner used as entity")
+        for src in q["hits"]+q["arrows"]:
+            if src.get("edge") in path or src.get("h") in marked:
+                _context(src,s,owner if "owner" in src else None,plane)
+        require(all(row[k]==s[k] for k in ("project","building","floor","dwelling") if k in row),
+                "different system scope")
+        segments = []
         for h in path:
             w=wires[h]
             v=w["v"]
             require(not w.get("bulge") and w["area"]==s["layout"]
                     and all(p[2]==v[0][2] for p in v),"unsupported route")
+            _context(w,s,devices[panel].get("owner"),plane)
+            xy = [_station(p, plane) for p in v]
+            for a,b in zip(xy,xy[1:]):
+                _segment(a,b,segments)
             ends=[]
             for i,options in enumerate(book["contacts"][h]):
                 node=next(n for n in book["nodes"] if [h,i] in n)
                 if options:
                     require(len(options)==1,"competing device contacts")
                     d=next(iter(options))
+                    require({k for e,j in node for k in book["contacts"][e][j]}=={d},
+                            "competing devices at node")
+                    _context(devices[d],s,devices[panel].get("owner"),plane)
+                    _station(devices[d]["p"], plane)
                     require(devices[d]["area"]==s["layout"] and
                             (devices[d]["kind"]=="socket" or d==panel),"unrelated device")
                     ends.append(("device",d))

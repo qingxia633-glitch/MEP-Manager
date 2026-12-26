@@ -188,7 +188,32 @@ def _unit(q, clock):
     return dict(records=records,ledger=report,**{k:v for k,v in q.items() if k not in ("routes","review")})
 
 
-def _placement(unit, path):
+def _level(unit, reg, plan, schedule):
+    if schedule is None:
+        return None
+    s = unit["scope"]
+    row = schedule["rows"][s["floor"]]
+    target = reg["target"]
+    require(all(schedule[k] == target[k] for k in ("building", "project_id", "datum"))
+            and schedule["unit"] in ("m", "mm") and digest(schedule["source"])
+            and row["position"] == unit["reference"] and row["registration"] == reg["proof"]
+            and row["design"] == plan["basis"]["source"] and row["floor"] == s["floor"]
+            and row["scope"] == key_of(s) and _text(row["storey"]) and digest(row["source"]),
+            "unbound level schedule")
+    scale = 1000 if schedule["unit"] == "mm" else 1
+    values = [row[k] for k in ("finish", "top", "resolution")]
+    require(all(_text(v) and D(v).is_finite() for v in values), "invalid level precision")
+    finish, top, step = [Fraction(v)/scale for v in values]
+    delta = Fraction(reg["datum_delta_m"])
+    from contacts import CONTACT_EPSILON
+    require(step*1000 >= Fraction(str(CONTACT_EPSILON)) and all((v/step).denominator == 1 for v in (finish,top))
+            and finish == Fraction(unit["finish_m"]) + delta
+            and top == Fraction(plan["basis"]["top_m"]) + delta and top > finish,
+            "unconfirmed schedule elevations")
+    return row["storey"], row["source"], step
+
+
+def _placement(unit, path, schedule):
     s=unit["scope"]
     reg,plan=path["registration"],path["design"]
     frame=axis=proof=None
@@ -199,10 +224,20 @@ def _placement(unit, path):
                                          "space","unit","datum"))+(handle(target["frame"]),)
         proof=reg["proof"]
         delta=D(reg["datum_delta_m"])
+        require(s["datum"] != target["datum"] or delta == 0,
+                "offset within one datum")
         if plan:
             parts=plan["segments"]
             axis=[tuple(map(D,p[:2])) for p in (parts[0]["a"],parts[-1]["b"])]
-    return dict(snapshot=s["snapshot"],drawing=s["drawing_id"],reference=unit["reference"],
+    original = None
+    rigid = False
+    if axis:
+        original = [tuple(map(D,path["original_segments"][0][key][:2])) for key in ("a","b")]
+        (u,v),(w,t) = [tuple(Fraction(str(n)) for n in row) for row in reg["axes"]]
+        rigid = (u*u+v*v == w*w+t*t == 1 and u*w+v*t == 0
+                 and unit["placement"] == ("normal" if u*t>v*w else "mirrored"))
+    return dict(original=original,rigid=rigid,level=_level(unit, reg, plan, schedule) if reg and plan and plan["located"] else None,
+                unit=s["unit"],delta=delta,snapshot=s["snapshot"],drawing=s["drawing_id"],reference=unit["reference"],
                 project=s["project_id"],building=s["building"],floor=s["floor"],datum=s["datum"],
                 owner=handle(path["native"]["owner"]),parents=tuple(map(handle,s["parent_path"])),
                 finish=D(unit["finish_m"])+delta if unit["finish_m"] is not None else None,
@@ -211,30 +246,61 @@ def _placement(unit, path):
                 proof=proof,source=path["source"])
 
 
+def _apart(left, right):
+    a,b = sorted(left)
+    c,d = sorted(right)
+    from contacts import CONTACT_EPSILON
+    eps = D(str(CONTACT_EPSILON))
+    dx,dy = b[0]-a[0],b[1]-a[1]
+    norm = dx*dx+dy*dy
+    if all((dx*(p[1]-a[1])-dy*(p[0]-a[0]))**2 <= eps*eps*norm for p in (c,d)):
+        lo,hi = sorted(dx*(p[0]-a[0])+dy*(p[1]-a[1]) for p in (c,d))
+        if max(0,lo)<min(norm,hi):
+            return False
+    return all(any(abs(x-y)>D("0.000001") for p,q in zip(left,order)
+                   for x,y in zip(p,q)) for order in (right,reversed(right)))
+
+
 def _separate(a,b):
-    require(all(a[k]==b[k] for k in ("snapshot","owner","project","building","datum","frame")),
+    require(all(a[k]==b[k] for k in ("snapshot","owner","project","building","datum","frame","unit","delta")),
             "alternative revision or inconsistent origin")
     distinct=(a["reference"]!=b["reference"] and a["proof"]!=b["proof"]
-              and a["axis"] and b["axis"])
+              and a["rigid"] and b["rigid"])
     if a["floor"]==b["floor"]:
         # Station equality is direction independent. Numeric drift is not a second position.
         require(a["parents"] and b["parents"] and a["parents"]!=b["parents"] and distinct and
-                all(any(abs(x-y)>D("0.000001") for p,q in zip(a["axis"],order)
-                        for x,y in zip(p,q)) for order in (b["axis"],reversed(b["axis"]))),
+                _apart(a["original"],b["original"]) and _apart(a["axis"],b["axis"])
+                and _apart(b["original"],a["original"]) and _apart(b["axis"],a["axis"]),
                 "no independent insertion and location")
         return True
     require(all(x["top"] is not None and x["finish"] is not None and x["top"]>x["finish"]
                 for x in (a,b)) and (a["top"]-b["top"])*(a["finish"]-b["finish"])>0,
             "missing independent level positions")
-    # An old level comparison without placement evidence stays viewable outside totals.
-    return bool(distinct and a["plan"]!=b["plan"])
+    if not distinct or a["plan"] == b["plan"]:
+        return False
+    if a["level"] or b["level"]:
+        if not a["level"] or not b["level"]:
+            return False
+        (x, u, p), (y, v, q) = a["level"], b["level"]
+        return x != y and u != v and all(
+            abs(Fraction(a[k])-Fraction(b[k]))*2 > p+q for k in ("finish", "top"))
+    # Legacy reviewed plan + registration. Require separate vertical bands,
+    # not a nominal storey height threshold or a nonzero numeric displacement.
+    # Finer-than-mm levels require an explicit schedule and source precision.
+    return (all((Fraction(x[k])*1000).denominator == 1 for x in (a,b) for k in ("top","finish"))
+            and min(a["top"], b["top"]) <= max(a["finish"], b["finish"]))
 
 
-def batch(requests, pins, *, metrics=None):
+def batch(requests, pins, *, metrics=None, schedule=None, schedule_pin=None):
     """One external content pin per unit. Timing is returned outside the sealed record."""
     times=dict(verify=0.,recovery=0.,audit=0.,link=0.)
     require(type(requests) is list and requests and type(pins) is list and len(requests)==len(pins),
             "incomplete batch")
+    if schedule is not None:
+        schedule = deepcopy(schedule)
+        require(key_of(schedule) == schedule_pin, "unreviewed level table")
+    else:
+        require(schedule_pin is None, "missing level table")
     editions,charges={},{}
     units,amounts,seen,can_sum={},{},{},True
     with localcontext(Context(prec=220)):
@@ -252,7 +318,7 @@ def batch(requests, pins, *, metrics=None):
                     "alternative drawing versions")
             places={}
             for h,record in unit["records"].items():
-                places[h]=place=_placement(unit,record["path"])
+                places[h]=place=_placement(unit,record["path"],schedule)
                 keys=(("database",place["snapshot"],h),("drawing",place["project"],place["drawing"],h),
                       ("source",place["source"],h))
                 others={k:v for key in keys for k,v in seen.get(key,{}).items()}
@@ -280,6 +346,8 @@ def batch(requests, pins, *, metrics=None):
         metrics.update(times)
     result=dict(units=units,amounts=amounts or None,whole_building=None,actual_connection=None,
                 formal=None,procurement=None)
+    if schedule is not None:
+        result.update(schedule=schedule,schedule_pin=schedule_pin)
     if not can_sum:
         result.update(amounts=None, conflict="unproven simultaneous levels")
     return result
