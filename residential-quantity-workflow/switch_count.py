@@ -20,7 +20,8 @@ def reviewed_switches(view, result, params):
     require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest), "invalid switch count review")
     raw = authority_bytes(REVIEWS / (digest + ".json"))
     require(hashlib.sha256(raw).hexdigest() == digest, "changed switch count review")
-    review = json.loads(raw)
+    from slab_sources import decode
+    review = decode(raw)
     inputs = result["inputs"]
     require(type(review["version"]) is int and review["version"] == 1
             and review["kind"] == "unmarked_switch_counts" and review["manifest_sha256"] == inputs["manifest"]

@@ -115,7 +115,8 @@ def run(manifest_path, dwelling, floor, route=None, design_budget=None, *, panel
 
 
 def _run(base, raw, dwelling, floor, route, design_budget, panel_outgoing, start):
-    manifest = json.loads(raw.decode("utf-8-sig"))
+    from slab_sources import decode
+    manifest = decode(raw)
     if manifest["version"] != 1:
         raise ValueError("unsupported workflow manifest")
     drawing = manifest["drawing"]

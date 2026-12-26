@@ -22,6 +22,8 @@ def catalog(scope, edges):
             for k in ("snapshot","drawing_id","project_id","space","parent_path","revision",
                       "floor","unit","building","frame","dwelling","sheet")
             if k in edge),"foreign or malformed observation")
+        require(all(handle(edge[k])==handle(edge["h"]) for k in ("handle","native_handle") if k in edge)
+                and edge.get("dwg_sha256",scope["snapshot"])==scope["snapshot"], "contradictory identity")
         if handle(edge["owner"])==handle(scope["owner"]):
             h = handle(edge["h"])
             require(h not in rows and h!=handle(scope["owner"]), "duplicate primitive")
@@ -120,6 +122,7 @@ def _observe(rows, hs):
 
 def trace(scope, legs, all_edges, proof=None, *, disposition=None, reviewed=()):
     rows = catalog(scope,all_edges)
+    legs = list(legs)
     hs = [handle(v["h"]) for v in legs]
     require(len(hs)==len(set(hs))>=2 and all(rows[h]==v for h,v in zip(hs,legs)), "unknown trace")
     geo = {h:segments(e) for h,e in rows.items() if not e.get("hidden")}
@@ -211,6 +214,7 @@ def _join(geo, pair, tol):
 
 def breaks(scope, edges, pairs, tol=CONTACT):
     """One measured void per two cuts. No continuity or conductor assumption."""
+    pairs = list(pairs)
     require(pairs and 0<tol<=CONTACT, "no extrapolation")
     rows = catalog(scope,edges)
     geo = {h:segments(dict(e,hidden=False)) for h,e in rows.items()}
@@ -257,10 +261,11 @@ def decode(raw):
 def landings(scope, raw, edges):
     from panel_design import unique_landing
     arrow = decode(raw)
+    plan = catalog(scope,edges)
     require(handle(arrow["owner"])==handle(scope["owner"]) and handle(arrow["h"])!=handle(scope["owner"])
-            and handle(arrow["h"]) not in catalog(scope,edges),
+            and handle(arrow["h"]) not in plan,
             "foreign or repeated annotation")
-    plan = [dict(x,owner=arrow["owner"]) for x in catalog(scope,edges).values()]
+    plan = [dict(x,owner=arrow["owner"]) for x in plan.values()]
     parts = [unique_landing(dict(arrow,xy=p),plan) for p in arrow["tips"]]
     require(len(parts)==len(set(parts)),"repeat landing")
     return dict(arrow,parts=parts,
@@ -288,8 +293,8 @@ def exchanges(labels, paths, systems, review=None):
 def purpose(roles, detail, terminals, scoped=()):
     """Classify independently scoped uses. Neither a wiring design nor an inferred connection."""
     allowed = {"power","control","supply_pe","local_bond","independent_bond"}
-    require(len(roles)==2 and set(scoped)<=allowed, "unrecognized design purpose")
     hypotheses = set(scoped)
+    require(len(roles)==2 and hypotheses<=allowed, "unrecognized design purpose")
     if (sorted(roles)==["bond_box","outlet"] and detail=="SEB"
             and set(terminals)=={"outlet","lamp"} and len(set(map(handle,terminals.values())))==2):
         hypotheses.add("local_bond")

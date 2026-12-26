@@ -216,12 +216,13 @@ def touches(a,b,p,q):
 def clear_paths(survey, line, selected):
     """An unselected peer can lie entirely outside the old locator window."""
     from dwelling_inventory import edge_geometry, segment_relation, coordinate, index, marker_bindings
+    from slab_sources import handle
     edges_by_id = index(survey["all_wire_edges"])
     marks, invalid, _ = marker_bindings(index(survey["device_instances"]),edges_by_id)
     require(edges_by_id[line["h"]] == line and line["h"] not in invalid
             and len(marks[line["h"]]) == 1, "unresolved full survey marker")
     for h, peer in edges_by_id.items():
-        if h == line["h"] or peer["owner"] != line["owner"]:
+        if h == line["h"] or handle(peer["owner"]) != handle(line["owner"]):
             continue
         points, length = edge_geometry(peer)
         require(length is not None, "unsupported peer geometry")

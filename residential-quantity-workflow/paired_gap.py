@@ -23,7 +23,8 @@ def read_case(digest):
     except FileNotFoundError as exc:
         raise ValueError("missing gap review") from exc
     require(hashlib.sha256(data).hexdigest() == digest, "changed gap review")
-    return json.loads(data)
+    from slab_sources import decode
+    return decode(data)
 
 
 def validate_scope(case, view, inputs):

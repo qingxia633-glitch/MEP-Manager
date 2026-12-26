@@ -38,10 +38,14 @@ def require(condition, reason):
 
 
 def index(records):
+    from branch_purpose import _handle
+    identities = set()
     result = {}
     for row in records:
         h = row.get("h")
-        require(isinstance(h, str) and h and h not in result, "missing_or_duplicate_native_handle")
+        key = _handle(h)
+        require(key not in identities, "missing_or_duplicate_native_handle")
+        identities.add(key)
         result[h] = row
     return dict(sorted(result.items()))
 

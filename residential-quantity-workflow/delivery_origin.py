@@ -14,16 +14,15 @@ def _file(root, ref):
 
 
 def _members(doc,path):
+    from dwelling_inventory import index
     obj=doc["root"]
     require(obj["h"]==path[0] and not doc["errs"],"unavailable architecture")
     for h in path[1:]:
         require(obj["visible"] and obj["t"]=="INSERT","hidden instance")
-        obj,=[s for s in doc["blocks"][obj["name"]]["items"] if s["h"]==h]
+        obj=index(doc["blocks"][obj["name"]]["items"])[h]
     require(obj["visible"] and obj["t"]=="INSERT","unobserved block")
     rows=doc["blocks"][obj["name"]]["items"]
-    index={v["h"]:v for v in rows}
-    require(len(index)==len(rows),"duplicate member")
-    return index
+    return index(rows)
 
 
 def native_sources(root, source, x, room, floor, inputs):

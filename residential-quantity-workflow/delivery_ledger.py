@@ -1,5 +1,7 @@
 """Atomic interval debits for isolated designs. No procurement or site authority."""
 import argparse
+from copy import deepcopy
+from collections.abc import Iterator
 from decimal import Context, Decimal as D, localcontext
 from fractions import Fraction
 from pathlib import Path
@@ -32,8 +34,13 @@ def _validate(s,x):
             and key_of(x["scope"])==key_of(s) and digest(x["source"])
             and all(token(x[k]) for k in ("owner","axis","physical","model","size"))
             and type(x["n"]) is int and 0<x["n"]<=999 and type(x["m"]) is str
-            and re.fullmatch(r"[0-9]{1,12}(?:[.][0-9]{1,125})?",x["m"]) and D(x["m"])>0,
+            and re.fullmatch(r"[0-9]{1,12}(?:[.][0-9]{1,180})?" if x["stock"]=="pipe"
+                             else r"[0-9]{1,12}(?:[.][0-9]{1,125})?",x["m"]) and D(x["m"])>0,
             "invalid or foreign material event")
+    owners = tuple(map(handle, x["owner"].split("+")))
+    require(len(owners)==len(set(owners))==(2 if x["kind"]=="gap" else 1)
+            and not set(owners).intersection(map(handle,s["identity"]["parent_path"])),
+            "invalid origin or instance")
     stock,kind,model,size = (x[k] for k in ("stock","kind","model","size"))
     specs = {"pipe":("RPE","SC","PC","JDG"),"wire":("BV","BVR","WDZ-BYJ","BYJ"),
              "cable":("YJV","WDZ-YJY"),"box":("junction","terminal"),
@@ -61,14 +68,21 @@ def audit(scope, movements, *, pins, groups=(), prior=(), prior_pin=None):
     """Pinned atomic events only. An axis is an independently identified finite subpath.
     A physical ID names a single debit on that subpath, not the parent's whole run.
     """
-    rows = list(movements)
+    batches = (movements, groups, prior, pins)
+    require(all(isinstance(v, Iterator) or type(v) in (list, tuple) for v in batches),
+            "expected sequence or stream")
+    streams = [id(v) for v in batches if isinstance(v, Iterator)]
+    require(len(set(streams)) == len(streams), "reused stream")
+    # Detach each event before requesting the next one (including iterator side effects).
+    scope = deepcopy(scope)
+    rows, groups, prior, pins = ([deepcopy(x) for x in batch] for batch in batches)
     manifest = [key_of(v) for v in [*rows,*groups]]
     native=scope["identity"]
     require(scope.get("unit","mm")=="mm" and digest(native["snapshot"])
             and all(type(obj.get(k)) is str and obj[k].strip() for obj,fields in
                     ((scope,("building","floor","dwelling")),(native,("drawing_id","space","project_id")))
                     for k in fields) and type(native.get("parent_path")) is list
-            and all(handle(h) for h in native["parent_path"])
+            and len(set(map(handle,native["parent_path"])))==len(native["parent_path"])
             and ((prior_pin is None and not prior) or prior_pin==key_of(prior))
             and rows and type(pins) in (list,tuple) and all(digest(d) for d in pins)
             and sorted(manifest)==sorted(pins) and len(set(pins))==len(pins),"missing independent pin")
@@ -115,7 +129,9 @@ def audit(scope, movements, *, pins, groups=(), prior=(), prior_pin=None):
                 axes.setdefault(k,[]).append(x)
     evidence = {}
     for g in groups:
-        require(set(g)=={"mode","parts","source"} and digest(g["source"]) and len(g["parts"])>1
+        require(set(g)=={"mode","parts","source"} and digest(g["source"])
+                and type(g["parts"]) is list and len(g["parts"])>1
+                and all(digest(k) for k in g["parts"])
                 and g["mode"] in ("shared_pipe","parallel"),"bad sharing proof")
         k=tuple(sorted(g["parts"]))
         require(k not in evidence,"competing groups")
@@ -152,6 +168,7 @@ def movement(scope,h,stock,model,size,kind,physical,metres,n,source):
 
 def combine(view, approved, cases):
     """Rebuild the pinned history. Each added case is replayed; no supplied result accepted."""
+    view = deepcopy(view)
     require(digest(approved) and key_of(view)==approved,"unreviewed history")
     panel=view.get("panel_outgoing")
     if panel and panel.get("status")=="complete":

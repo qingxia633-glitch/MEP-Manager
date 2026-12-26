@@ -114,6 +114,7 @@ def installation(data, target, observation):
 
 
 def components(route, tops, switch_first, finish, height, existing=()):
+    tops, existing = list(tops), list(existing)
     require(tops and all(isinstance(x,D) and x.is_finite() for x in [*tops,finish,height])
             and type(switch_first) is bool and height>0, "unknown level or device")
     sequence = list(reversed(tops)) if switch_first else list(tops)
@@ -321,6 +322,18 @@ def consistent(row, level):
         return False
     with localcontext() as ctx:
         ctx.prec = 90
+        from delivery_ledger import digest
+        if not digest(row["source"]) or D(row["mounting_reference_m"])<=0:
+            return False
+        previous = None
+        for event in level["events"]:
+            a,b = D(event["from_m"]),D(event["to_m"])
+            if a==b or b-a!=D(event["step_m"]) or previous not in (None,a):
+                return False
+            previous=b
+        if previous not in (None,D(level["top_m"])) or D(level["change_m"])!=sum(
+                abs(D(e["step_m"])) for e in level["events"]):
+            return False
         path = D(row["mounting_reference_m"])+D(level["drop_m"])+D(level["change_m"])
         return (D(level["drop_m"])==D(level["top_m"])-D(level["finish_m"])-D(level["height_m"])>0
                 and D(one.get("path_m",path))==path and
@@ -331,6 +344,12 @@ def combine(rows, prior_devices=(), *, reviewed=()):
     """Internal research roll-up of fresh results. Never reads an application or posts a debit."""
     from slab_sources import handle
     from design_budget import total, exact
+    from collections.abc import Iterator
+    require(type(reviewed) in (list, tuple, set, frozenset) or isinstance(reviewed, Iterator),
+            "missing review collection")
+    rows, prior_devices, reviewed = list(rows), list(prior_devices), list(reviewed)
+    require(all(type(x) is str for x in reviewed) and len(set(reviewed))==len(reviewed),
+            "duplicate review")
     devices = {(v["snapshot"],handle(v["handle"])) for v in prior_devices}
     require(rows and len(devices)==len(prior_devices), "empty or duplicate ledger")
     event_ids = set()

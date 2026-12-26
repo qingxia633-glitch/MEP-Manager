@@ -17,7 +17,7 @@ def unique_landing(leader, edges):
     occupied = {handle(leader["h"])}
     hits = []
     for edge in edges:
-        if edge["owner"] != leader["owner"]:
+        if handle(edge["owner"]) != handle(leader["owner"]):
             continue
         h = handle(edge["h"])
         require(h not in occupied, "repeated plan identity")

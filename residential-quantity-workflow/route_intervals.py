@@ -55,7 +55,8 @@ def reviewed_selection(identity, revision, spec, basis, reg):
         raw = authority_bytes(directory / (key_of(scope) + ".json"))
     except FileNotFoundError as exc:
         raise ValueError("missing reviewed spatial selection") from exc
-    review = json.loads(raw)
+    from slab_sources import decode
+    review = decode(raw)
     require(review["version"] == 1 and review["scope"] == scope, "reviewed selection scope mismatch")
     instances = [dict(file=c["file"], snapshot=c["sha256"], path=[step["h"] for step in c["chain"]])
                  for c in reg["chains"]]
@@ -70,6 +71,23 @@ def reviewed_selection(identity, revision, spec, basis, reg):
     # and fit/holdout assignment; verify_native_witnesses also checks the actual bytes.
     require(review["selection_sha256"] == basis["selection"]["sha256"], "unreviewed spatial witness selection")
     return hashlib.sha256(raw).hexdigest()
+
+
+def _wall_features(rows, definition):
+    # Registration captures also use symbolic block keys and zero-based
+    # feature indices. Only that namespace admits a canonical zero label.
+    import re
+    require(type(rows) is list and type(definition) is str and definition and definition.strip()==definition,
+            "missing wall definition")
+    if re.fullmatch(r"[0-9A-Fa-f]+",definition) or not all(
+            type(row.get("h")) is str and re.fullmatch(r"0|[1-9][0-9]*",row["h"])
+            for row in rows):
+        return index(rows)
+    result={}
+    for row in rows:
+        require(row["h"] not in result,"duplicate local feature index")
+        result[row["h"]]=row
+    return result
 
 
 def verify_native_witnesses(reg, basis, manifest_base):
@@ -95,7 +113,7 @@ def verify_native_witnesses(reg, basis, manifest_base):
                 and 0 not in s["scale"] and math.isfinite(s["rotation"]) for s in steps)
                 and all(child["owner"] == parent["definition"] for parent, child in pairwise(steps)),
                 "unsupported native instance chain")
-        features = index(frame["polys"])
+        features = _wall_features(frame["polys"],steps[-1]["definition"])
         signatures = {}
         for handle, poly in features.items():
             # Native wall evidence hashes this ordered tuple, including bulges.
@@ -244,7 +262,8 @@ def load_region(base, spec, identity, survey_window, witness_bases=None, manifes
 
 
 def run(manifest_path, regions_path, *, domains=None):
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    from slab_sources import decode
+    manifest = decode(manifest_path.read_bytes())
     base = manifest_path.resolve().parent
     drawing, pins = manifest["drawing"], manifest["sources"]
     ident = {k: drawing[k] for k in ("project_id", "drawing_id", "snapshot", "space", "parent_path")}
@@ -257,7 +276,7 @@ def run(manifest_path, regions_path, *, domains=None):
         load_evidence(base, ref, binary=True)
     survey = load_evidence(base, pins["survey"])
     frame_binding(survey, ident, drawing)
-    settings = json.loads(regions_path.read_text(encoding="utf-8-sig"))
+    settings = decode(regions_path.read_bytes())
     require(settings["version"] == 1 and settings["identity"] == ident, "foreign region selection")
     raws, inserts = index(survey["all_wire_edges"]), index(survey["device_instances"])
     require(not (raws.keys() & inserts.keys()), "duplicate scoped entity")

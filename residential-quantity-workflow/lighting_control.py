@@ -484,7 +484,10 @@ def verify_anchor(base, anchor, role, scope):
 
 
 def datum_tables(data, expected):
+    from branch_purpose import _handle
     expected = set(expected)
+    names = {_handle(k): k for k in expected}
+    require(len(names)==len(expected),"duplicate datum name")
     raw = data.decode("utf-8").splitlines()
     found, blocks, frames, layout = {}, {}, {}, {}
     current = {}
@@ -494,8 +497,8 @@ def datum_tables(data, expected):
         if code == "0":
             current, extra = {}, {}
         if code == "5" and "5" not in current:
-            if val in expected:
-                require(val not in found, "duplicate datum object")
+            if val and val.strip("0") and _handle(val) in names:
+                require(val in expected and val not in found, "duplicate datum object")
                 found[val] = current
             if current.get("0") in ("VIEWPORT", "INSERT", "SPATIAL_FILTER", "DICTIONARY"):
                 layout[val] = extra

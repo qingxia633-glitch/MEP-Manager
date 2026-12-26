@@ -155,7 +155,8 @@ def reviewed_axes(view, result):
     except FileNotFoundError as exc:
         raise ValueError("missing axis review") from exc
     require(hashlib.sha256(raw).hexdigest() == digest, "changed axis review")
-    review = json.loads(raw)
+    from slab_sources import decode
+    review = decode(raw)
     manifest = result["inputs"]["manifest"]
     require(type(review["version"]) is int and review["version"] == 1
             and review["kind"] == "design_budget_axes" and review["manifest_sha256"] == manifest

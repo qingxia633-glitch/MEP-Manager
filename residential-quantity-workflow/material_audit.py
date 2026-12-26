@@ -31,7 +31,7 @@ def group(items):
             require(identity not in seen,"reused event")
             seen.add(identity)
             if r["kind"]=="horizontal":
-                axis = r["stock"],r["owner"]
+                axis = r["stock"],handle(r["owner"])
                 require(axis not in axes,"two paths for one run")
                 axes.add(axis)
             group_id = r["stock"],r["model"],r["size"],r["use"]
@@ -42,7 +42,9 @@ def group(items):
 
 def rebuild(view, approved):
     """A report needs a separate pin. No writes or authorization, even on exact agreement."""
-    require(key_of(view)==approved,"different calculation")
+    from delivery_ledger import digest
+    require(key_of(view)==approved and view["kind"]=="unissued_residential_design_budget"
+            and type(view["version"]) is int and view["version"]==1,"different calculation")
     with localcontext() as ctx:
         ctx.prec = 160
         s = view["summary"]
@@ -64,6 +66,7 @@ def rebuild(view, approved):
                     "incompatible evidence subtotals")
         require(sorted(map(key_of,mat["routes"]))==sorted(key_of(r["identity"]) for r in complete.values()),
                 "wrong material roster")
+        require(s["wire_combination"]["scope"]=="conditional_wire_only", "wrong combination purpose")
         drops = s["wire_combination"]["members"]
         ends = {handle(d["route"]["handle"]):d for d in drops}
         require(len({v["datum"] for v in drops})<=1 and len(ends)==len(drops) and ends.keys()=={h for h,r in complete.items()
@@ -77,6 +80,15 @@ def rebuild(view, approved):
                                size=r["section_mm2"],m=str(value),n=r["count"] if n is None else n))
 
         for h,r in sorted(complete.items()):
+            require(r["inputs_compatible"] is True and r["full_body"] is True
+                    and all(r[k] is None for k in ("formal_wire","formal_conduit","procurement"))
+                    and type(r["count"]) is int and r["count"]>0
+                    and (r["count_basis"]=="conditional" and not r["visible_marks"]
+                         or r["count_basis"]=="direct" and r["visible_marks"]
+                         and r["count"]==r["count_evidence"]["preferred"]
+                         and all(y["value"]==r["count"] and y["interval"]==[0,1] for y in r["visible_marks"]))
+                    and ("explicit_count" not in r or r["explicit_count"]["interval"]==[0,1]),
+                    "incomplete or conflicting material basis")
             c = r.get("control")
             x = D(c["horizontal_m"] if c else r["horizontal_m"])
             debit(h,r,"horizontal",h,x)
@@ -87,8 +99,14 @@ def rebuild(view, approved):
                         d["scenario"]==r["vertical_choice"],"misbound drop")
                 if c:
                     journal = c["events"]
+                    require(c["selection"]["status"]=="conditional" and journal["identity"]==c["identity"],
+                            "unbound control")
                     items = journal["by_kind"]
                     one, = items["switch_drop"]
+                    require(set(items)==set("switch_drop lamp_drop slab explicit_vertical included_3d gap wall_extra other_vertical".split())
+                            and c["inventory"]==dict.fromkeys(items,"not_included")
+                            and one["accounting"]=="counted_once" and c["procurement"] is None
+                            and digest(c["identity"]["review"]), "stale control inventory")
                     v = D(c["conditional_drop_m"])
                     require(journal["identity"]["switch"]==d["device"] and journal["identity"]["route"]==r["identity"] and
                             one["after"]==d["device"] and D(one["included_mm"])==1000*v==
@@ -116,7 +134,21 @@ def rebuild(view, approved):
             require(x==D(r["path_m"]) and x*r["count"]==D(r["wire_m"]), "different length")
             amounts[h] = r["wire_m"]
         gap = s.get("paired_gap")
+        require(bool(gap)==any(r["category"]=="paired_horizontal" for r in complete.values()),
+                "missing paired recovery")
         if gap:
+            obs=gap["observation"]
+            require(obs["unique"] is True and obs["engineering_approval"] is None
+                    and gap["combination"]=="conditional_wire_only"
+                    and D(gap["length_m"])==D(obs["length_m"])>0
+                    and sum(D(i["length_mm"]) for i in gap["intervals"])==D(gap["length_mm"])
+                    and len(gap["lamps"])==2 and all(
+                        e["route"]["handle"]==obs[k] and e["end"]==obs[k+"_side"]
+                        and complete[handle(obs[k])]["count_basis"]==gap["material"]["basis"]
+                        for k,e in zip(("a","b"),gap["ends"])), "unbound recovery")
+            require(D(gap["length_mm"])==1000*D(gap["length_m"]) and digest(gap["review_sha256"])
+                    and all(gap[k] is None for k in ("procurement","contract_quantity","electrical_connection")),
+                    "gap amount or authority")
             lineage = dict(scenario=gap["scenario"],crossed=gap["crossed"],
                            endpoints=[dict(route=v["route"],end=v["end"]) for v in gap["ends"]])
             require(key_of(lineage)==gap["id"] and gap["material"]["model"]==mat["model"]
@@ -142,11 +174,18 @@ def rebuild(view, approved):
                          or p["status"]=="partial" and p["combined_m"] is None),
                     "unsupported or inconsistent panel report")
         if p and p["status"]=="complete":
+            require(p["pipe_m"] is None and not p["events"]
+                    and all(view["panel_condition"][k] is None for k in
+                            ("conditional_single_wire_m","formal_single_wire_m","procurement")),
+                    "unreconciled panel events")
             sub = p["subject"]
             h = handle(sub["route"]["handle"])
             r = rows[h]
             panel, = r["endpoints"][sub["end"]]["devices"]
             lamp, = r["endpoints"][{"end":"start","start":"end"}[sub["end"]]]["devices"]
+            require(p["decision"]["interval"]==[0,1] and p["decision"]["conductors"]==["L","N","PE"]
+                    and p["decision"]["material"]==[r["model"],r["section_mm2"]],
+                    "panel wiring basis")
             require(panel["identity"]==sub["panel"] and panel["kind"]=="panel"
                     and lamp["identity"]==sub["lamp"] and lamp["kind"]=="ordinary_lamp"
                     and r["classification"]=="partial" and r["horizontal_m"]==p["horizontal_m"]
@@ -169,7 +208,7 @@ def rebuild(view, approved):
                         and all(a[k]==sub[k] for k in ("panel","route","end","circuit"))
                         and (a["model"],a["section"])==(r["model"],r["section_mm2"])
                         and D(a["counted_m"])==D(a["new_m"])==D(p["width_m"])+D(p["height_m"])
-                        and a["prior_m"] is None, "reserve identity")
+                        and a["prior_m"] is None and digest(a["source"]) and a["source"]==p["decision"]["source"], "reserve identity")
                 debit(h,r,"reserve",a["id"],a["new_m"],1)
             require(sum(D(a["new_m"]) for a in allowance)==D(p["allowance_m"])
                     and D(p["member_wire_m"])==D(p["path_m"])*r["count"]+D(p["allowance_m"])

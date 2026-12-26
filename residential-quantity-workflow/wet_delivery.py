@@ -18,6 +18,7 @@ from workflow_io import write_new
 
 def profile(rows, side, slab, z, normal, reverse, finish, height, already, contrary):
     """Lamp first. The normal elevation may project onto the terminal support only."""
+    rows = list(rows)
     require(type(reverse) is bool and side=="inside" and z<normal and rows
             and already==contrary==[], "interior low reference not established")
     band, exited = [], False
@@ -42,13 +43,24 @@ def admit(parts, length, wire, count):
     if len(parts)!=1 or parts[0]["start"]!="0" or parts[0]["end"]!="1":
         return r
     b = parts[0]
+    if type(length) is not str or not D(length).is_finite() or D(length)<=0:
+        return r
+    if b["pipe"]:
+        from reserved_conduit import parse
+        if (type(b["pipe"]) is not list or len(b["pipe"])!=2
+                or parse("预留"+"".join(b["pipe"]))["pipe"]!=b["pipe"]):
+            return r
     if b["type"] not in ("reserve","wired") or not b["sources"]:
+        return r
+    if (type(b["methods"]) is not list or type(b["sources"]) is not list
+            or not all(type(s) is str and s.strip() for s in b["sources"])
+            or len(set(b["sources"]))!=len(b["sources"])):
         return r
     if b["type"]=="reserve":
         r.update(wire_state="EXCLUDED_BY_SCOPE",wire_m="0")
     else:
         r.update(count=count)
-        if wire and type(count) is int and count==2:
+        if wire in (["BV","2.5"],["BV","4"]) and type(count) is int and count==2:
             r.update(wire=wire,wire_state="CONDITIONAL",wire_m=str(D(length)*count))
     if b["pipe"] and sorted(b["methods"])==["CC","WC"]:
         r.update(pipe=b["pipe"],pipe_m=length,pipe_state="CONDITIONAL")
