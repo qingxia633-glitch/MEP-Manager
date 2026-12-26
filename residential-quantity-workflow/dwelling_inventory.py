@@ -38,10 +38,14 @@ def require(condition, reason):
 
 
 def index(records):
+    from branch_purpose import _handle
+    identities = set()
     result = {}
     for row in records:
         h = row.get("h")
-        require(isinstance(h, str) and h and h not in result, "missing_or_duplicate_native_handle")
+        key = _handle(h)
+        require(key not in identities, "missing_or_duplicate_native_handle")
+        identities.add(key)
         result[h] = row
     return dict(sorted(result.items()))
 
@@ -193,8 +197,8 @@ def outline_member(witness, raw, definitions, endpoint, *, straight_polyline_onl
 
 def observations(survey, raw_edges, raw_devices, *, discover_arcs=True):
     definitions = survey["geometry_definitions"]
-    result = endpoint_contacts(list(raw_edges.values()),list(raw_devices.values()),definitions,
-                               discover_arcs=discover_arcs)
+    from contact_reuse import lookup
+    result = lookup(endpoint_contacts, survey, raw_edges, raw_devices, discover_arcs)
     # The native tree walk records invalid branches, including ambiguous member
     # handles. A member-level report cannot reinstate their straight portions.
     invalid_paths = {tuple(x["path"]) for x in result["limitations"]
@@ -329,6 +333,8 @@ def validated_anchor(survey, locator, panels, vocabulary):
         require(parent.get("btr") and parent["btr"]==child.get("owner"),"wrong_label_owner_chain")
     attrs=attributes(label,vocabulary.get("label_tag","DPT.TYP."))
     require(len(attrs)==1 and attrs[0]["v"]==str(locator["apartment"]),"wrong_label_value")
+    from unit_scope import competing
+    competing(survey,panels,selected,chain,label,vocabulary)
     return selected
 
 
@@ -337,6 +343,8 @@ def memberships(survey, locator, devices, edges, graph, vocabulary):
     positions = {h:[row["point"]] for h,row in devices.items()}
     positions.update({h:r["v"] for h,r in edges.items()})
     if "window" in locator:
+        require(not set(locator).intersection(("panel","label_path","apartment","partition_axis")),
+                "mixed window and apartment locator")
         box=rectangle(locator["window"])
         outer=rectangle(survey["window"])
         require(all(relation(p,outer)!="outside" for p in (box[:2],box[2:])),"locator_outside_survey")

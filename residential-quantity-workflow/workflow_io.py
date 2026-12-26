@@ -6,9 +6,10 @@ from pathlib import Path
 
 
 def frame_binding(survey, identity, drawing):
+    from branch_purpose import _handle
     frame = survey["frame"]
     for field, tag in drawing["frame_tags"].items():
-        observed = [a["v"] for a in frame["att"] if a["owner"] == frame["h"] and a["k"] == tag]
+        observed = [a["v"] for a in frame["att"] if _handle(a["owner"]) == _handle(frame["h"]) and a["k"] == tag]
         if observed != [drawing[field]]:
             raise ValueError(f"unbound drawing frame field: {field}")
     if set(drawing["frame_tags"]) != {"drawing_id","building","revision","unit"} or drawing["unit"]!="mm":

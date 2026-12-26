@@ -215,7 +215,8 @@ def load_evidence(base, pin, binary=False):
         signature = hashlib.sha256(data).hexdigest()
     if signature != pin["sha256"]:
         raise ValueError(f"changed source: {path.name}")
-    return None if binary else json.loads(data.decode("utf-8-sig"))
+    from slab_sources import decode
+    return None if binary else decode(data)
 
 
 PLANAR_CONDITIONS = {"laying":"CC", "path_basis":"native_planar",

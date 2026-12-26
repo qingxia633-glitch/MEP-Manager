@@ -20,7 +20,8 @@ def review(view, manifest):
     require(isinstance(pin, str) and re.fullmatch("[0-9a-f]{64}", pin), "invalid measurement review")
     raw = authority_bytes(REVIEWS / (pin + ".json"))
     require(hashlib.sha256(raw).hexdigest() == pin, "changed measurement review")
-    record = json.loads(raw)
+    from slab_sources import decode
+    record = decode(raw)
     original = {k:v for k,v in view.items() if k != "measurement_policy"}
     require(set(record) == {"version","kind","manifest_sha256","view_sha256","groups"}
             and isinstance(record["groups"], list) and type(record["version"]) is int and record["version"] == 1 and

@@ -169,12 +169,18 @@ def calculation_book(view):
     lines += ["", "仅列完整导线段对应的管路方案，各方案分别审核。地坪 FC 无独立地坪路线时留空。"
               "系统行须补本段的字段适用证据。", "", "## 板跨、路径与敏感性", ""]
     for r in view["rows"]:
-        if not r["vertical_alternatives"]:
+        if not r["vertical_alternatives"] and "explicit_count" not in r:
             continue
         lines += [f"### {r['identity']['handle']}", "",
                   f"水平原精度 {r['horizontal_m']} m。局部来源 {r['vertical_sources']['sheet']['sha256']}。", ""]
         if "control" in r:
             c = r["control"]
+            if "explicit_count" in r:
+                count = r["explicit_count"]
+                mark, = r["visible_marks"]
+                lines.append(f"图面 {mark['marker']}/{mark['attrib']} 全段裁定 {r['count']} 根，"
+                             f"保留后台 {count['background']} 根竞争记录。已复核完整户内路径，"
+                             f"贴墙点与有限梁边相距 {count['face_gap_mm']} mm，未计跨梁。")
             if "exit" in c:
                 proof = c["exit"]
                 native, selected = ([x["edge"] for x in proof[k]] for k in ("native","selected"))
