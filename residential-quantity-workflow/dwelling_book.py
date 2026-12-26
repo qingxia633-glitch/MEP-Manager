@@ -132,6 +132,13 @@ def _context(x, scope, owner, plane):
                 and type(tr["rotation"]) in (int,float) and math.isfinite(tr["rotation"]), "inconsistent insertion")
 
 
+def _local_xy(origin,point,local):
+    require(type(origin) is list and type(local) is list and len(origin)==len(local)==2
+            and all(type(a) in (int,float) and type(b) in (int,float) and math.isfinite(a)
+                    and math.isfinite(b) and abs(D(str(a))+D(str(b))-D(str(x)))<=D(str(CONTACT_EPSILON))
+                    for a,b,x in zip(origin,local,point)), "wrong local coordinate")
+
+
 def _station(p, z):
     require(D(str(p[2])) == z, "non-continuous native plane")
     return tuple(Fraction(str(c)) for c in p[:2])
@@ -151,7 +158,12 @@ def socket_trial(request,pin,chain):
     q=book["observation"]
     s=q["scope"]
     require(type(chain) in (list,tuple),"ordered components required")
-    require(not any(e.get("bulge") for e in q["wires"]),"unresolved curved competitors")
+    for e in q["wires"]:
+        values=e.get("bulges")
+        require(not e.get("bulge") and (values is None or type(values) is list
+                and len(values) in (len(e["v"]),len(e["v"])-1)
+                and all(type(n) in (int,float) and n==0 for n in values)),
+                "unresolved curved competitors")
     path=tuple(chain)
     require(path and len(set(path))==len(path),"invalid path")
     devices={d["h"]:d for d in q["devices"]}
@@ -189,6 +201,10 @@ def socket_trial(request,pin,chain):
             require(not w.get("bulge") and w["area"]==s["layout"]
                     and all(p[2]==v[0][2] for p in v),"unsupported route")
             _context(w,s,devices[panel].get("owner"),plane)
+            if "local" in w:
+                require(type(w["local"]) is list and len(w["local"])==len(v),"partial local path")
+                for point,local in zip(v,w["local"]):
+                    _local_xy(s.get("origin"),point,local)
             xy = [_station(p, plane) for p in v]
             for a,b in zip(xy,xy[1:]):
                 _segment(a,b,segments)

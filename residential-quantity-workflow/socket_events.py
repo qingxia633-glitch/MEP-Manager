@@ -143,13 +143,148 @@ def _exclusive(q,chain,devices):
     return book
 
 
+def _measures(obj,name,expected):
+    """Compare only like references. Unit-bearing suffixes are authoritative."""
+    for unit,factor in (("_m",1),("_mm",1000)):
+        if name+unit in obj:
+            require(number(obj[name+unit])==expected*factor,"contradictory "+name)
+
+
+def _location(obj,scope,d,member=None):
+    # A view supplies insertions, not as-built elevations or socket pitches.
+    # The additional wall boxes use the same local floor, not the feed port's height.
+    extra = member is not None and obj["h"]!=d["device"]
+    keys = set("h kind definition owner area p attributes transform tag layer xd nested z "
+               "installation_z project_id drawing_id dwg_sha256 parent_path".split()) | scope.keys()
+    expected = dict(device=obj["h"],type=obj["kind"],scope=scope["dwelling"],port=d["port"],
+        reference=d["reference"],room=d["room"],wall=d["wall"],side=d["side"],
+        floor_row=d["floor_row"],datum=d["datum"],method=d["method"],local=d["local"],
+        prior=[],conflicts=[],openings=[],occupied=[],installation_z=None)
+    if not extra:
+        expected.update(entry_mm=d["entry_mm"],sources=d["sources"])
+    if member:
+        expected.update({k:member[k] for k in ("box","direction","source")})
+    elif "box" in obj:
+        require(text(obj["box"]),"ambiguous box")
+    if type(obj.get("local")) is list:
+        from dwelling_book import _local_xy
+        _local_xy(scope.get("origin"),obj["p"],obj["local"])
+        del expected["local"]
+        keys.add("local")
+    require(all(key_of(obj[k])==key_of(expected[k]) for k in expected.keys() & obj.keys()),
+            "different terminal observation")
+    height = number(member["bottom_m"] if member else d["height_m"])
+    for k,value in (("height",height),("finish",number(d["finish_m"])),("slab",number(d["slab_m"]))):
+        _measures(obj,k,value)
+        keys.update((k+"_mm",k+"_m"))
+    if d["reference"]=="bottom":
+        _measures(obj,"bottom",height)
+        keys.update(("bottom_mm","bottom_m"))
+    if extra and ("height_m" in obj or "height_mm" in obj):
+        require(obj.get("reference")=="bottom","unreferenced group height")
+    if obj["kind"]=="panel":
+        # Dimensions of the enclosure belong only to the per-core allowance.
+        keys.update(("width_m","width_mm","box_height_m","box_height_mm"))
+    if member:
+        _measures(obj,"station",number(member["station_mm"])/1000)
+        keys.update("station_mm station_m station_origin station_direction spacing_source".split())
+    require(obj.keys()<=keys|expected.keys()|{"service","circuit","stock","power","box"},
+            "unsupported installation evidence")
+
+
+def _station_frame(g,symbols):
+    # With no separate positions the reviewed assembly is the sole station frame.
+    coords = [symbols[d["h"]] for d in g["members"]]
+    measured = ["station_mm" in o or "station_m" in o for o in coords]
+    require(all(measured) or not any(measured),"incomplete station chain")
+    if any("station_origin" in o or "station_direction" in o for o in coords):
+        for k in ("station_origin","station_direction"):
+            require(all(measured) and text(coords[0].get(k))
+                    and all(o.get(k)==coords[0][k] for o in coords),"mixed station frames")
+    require(all(o.get("spacing_source",g["spacing"])==g["spacing"] for o in coords),
+            "different spacing receipt")
+
+
+def _inventory(q,ds,groups,chain):
+    # Do not let view-level contrary claims disappear inside a fresh source hash.
+    scope=q["scope"]
+    flags={"prior","occupied","conflicts","openings"}
+    require(q.keys()<=set("scope devices wires hits arrows rows other".split())|flags
+            and scope.keys()<=set("frame space snapshot sheet project building floor unit layout panel "
+                                  "panel_ref revision parent dwelling underlay origin inner boundary dxf".split())|flags
+            and all(o.get(k,[])==[] for o in (q,scope) for k in flags) and q.get("other",[])==[],
+            "unresolved view evidence")
+    members={d["h"]:d for g in groups for d in g["members"]}
+    involved=set(ds)|set(members)
+    boxes={}
+    occupied={scope["frame"],*scope["parent"]}
+    occupied.update(x["h"] for table in ("devices","arrows","wires","rows") for x in q[table])
+    occupied.update(x["definition"] for x in q["devices"])
+    for obj in q["devices"]:
+        h=obj["h"]
+        if h not in involved:
+            continue
+        box=members[h]["box"] if h in members else obj.get("box")
+        if box is not None:
+            require(text(box) and box not in boxes,"reused enclosure")
+            boxes[box]=h
+        if "tag" in obj:
+            require(obj["tag"]==("照明配电箱" if obj["kind"]=="panel" else "X1"),
+                    "device label outside reviewed ordinary service")
+        tags=set()
+        require(type(obj.get("attributes",[])) is list,"missing attributes")
+        for attr in obj.get("attributes",[]):
+            require(set(attr)<=set("h k v flags owner".split()) and attr.get("owner",h)==h
+                    and attr.get("k") in ("A","REMARK") and attr["k"] not in tags
+                    and handle(attr["h"])==attr["h"] and attr["h"] not in occupied
+                    and (obj.get("tag")==attr.get("v") and text(attr.get("v"))
+                         if attr["k"]=="A" else attr.get("v")==""),
+                    "unbound or competing attribute")
+            occupied.add(attr["h"])
+            tags.add(attr["k"])
+    for obj in q["devices"]:
+        if obj["h"] not in involved and obj["area"]==scope["layout"]:
+            require(obj.get("box") not in boxes,"other device claims this box")
+    extras=[x["p"] for x in q["devices"] if x["h"] in members and x["h"] not in ds]
+    for w in q["wires"]:
+        if w["h"] in chain:
+            continue
+        require(not any(pt in extras for pt in (w["v"][0],w["v"][-1])),
+                "unallocated line at adjacent socket")
+        for key in ("prior","conflicts","occupied"):
+            require(type(w.get(key,[])) is list,"unknown competing allocation")
+            for claim in w.get(key,[]):
+                require(type(claim) is dict and ("box" in claim or "device" in claim)
+                        and (w["area"] not in (scope["layout"],"boundary") or claim.get("box") not in boxes)
+                        and claim.get("device") not in involved,
+                        "other line claims a served box")
+
+
+def _route_claims(q,chain,f,ds,groups):
+    # Explicit scoped claims must agree even if the submitted pins were regenerated.
+    # Preserve opaque CAD metadata separately. It cannot attest an installation.
+    shared = set(q["scope"]) | set("owner z parent_path project_id drawing_id dwg_sha256".split())
+    paths = [(w,"h v area layer xd local bulge bulges") for w in q["wires"] if w["h"] in chain]
+    paths += [(e,"edge end device path at error") for e in q["hits"] if e["edge"] in chain]
+    paths += [(a,"h label tip") for a in q["arrows"] if a["h"]==f["subject"]["arrow"]]
+    facts = dict(service="WL2",circuit="WL2",method="FC",interval=["0","1"],
+                 stock=["BV","4","3","RPE25"],prior=[],conflicts=[],occupied=[])
+    for obj,keys in paths:
+        require(obj.keys()<=shared|set(keys.split())|facts.keys()|{"power","installation_z"}
+                and obj.get("installation_z") is None
+                and all(obj[k]==facts[k] for k in facts.keys() & obj.keys()),"unsupported route claim")
+    powers = [g["power"] for g in groups]
+    powered = [o for o,_ in paths]+[o for o in q["devices"] if o["h"] in ds]
+    powers += [x["power"] for x in powered if "power" in x]
+    require(all(x in ("220V","230V") and x==powers[0] for x in powers),"competing voltage")
+
+
 def _groups(q,book,f,ds,groups):
     symbols = {d["h"]:d for d in q["devices"]}
     scope = q["scope"]
     claimed = set()
     runs = []
     from dwelling_book import _context, _station
-    boxes = set()
     walls = set()
     require(type(groups) is list, "unordered extensions")
     for g in groups:
@@ -159,7 +294,7 @@ def _groups(q,book,f,ds,groups):
         require(h in ds and h!=scope["panel_ref"] and run["wall_m"] is not None
                 and g["scope"]==scope["dwelling"] and g["floor"]==scope["floor"]
                 and g["wall"]==ds[h]["wall"] and g["side"]==ds[h]["side"]
-                and ds[h]["port"]=="bottom" and first["bottom_m"]==ds[h]["height_m"]
+                and ds[h]["port"]=="bottom" and number(first["bottom_m"])==number(ds[h]["height_m"])
                 and g["room"]==ds[h]["room"]
                 and g["arrivals"]==[e for e,k in f["ports"][h] if k=="in"]
                 and g["departures"]==[e for e,k in f["ports"][h] if k=="out"],
@@ -177,14 +312,19 @@ def _groups(q,book,f,ds,groups):
             _context(obj,scope,symbols[h]["owner"],plane)
             _station(obj["p"],plane)
             require(sum(d0["p"]==obj["p"] for d0 in symbols.values())==1, "coincident insertions")
-            require(obj.get("installation_z") is None and all(obj.get(n,d[n])==d[n] for n in
-                    ("wall","room","side","stock","direction","power","box","bottom_m")),
-                    "conflicting group observation")
-            require(d["box"] not in boxes and all(obj.get(n,"WL2")=="WL2" for n in ("circuit","service")),
+            _location(obj,scope,ds[h],d)
+            require(obj.get("power",g["power"])==g["power"]
+                    and obj.get("stock",g["stock"])==g["stock"],"different wall service")
+            require(all(obj.get(n,"WL2")=="WL2" for n in ("circuit","service")),
                     "reused box or foreign circuit")
-            boxes.add(d["box"])
             claimed.add(k)
+        _station_frame(g,symbols)
         runs.append(run)
+    for k,d in ds.items():
+        if k not in claimed:
+            obj = symbols[k]
+            _location(obj,scope,d)
+    _inventory(q,ds,groups,tuple(s["h"] for s in f["sections"]))
     return runs
 
 
@@ -208,21 +348,11 @@ def settle(observation,pin,chain,review,seal,placement,placement_pin):
     reserve = allowance(entry,key_of(entry))
     ports,changes,wall = [],[],[]
     with localcontext(Context(prec=220)):
+        panel_obj = next(x for x in observation["devices"] if x["h"]==s["panel_ref"])
+        _measures(panel_obj,"width",number(entry["width_m"]))
+        _measures(panel_obj,"box_height",number(entry["height_m"]))
         levels = {}
         for h,d in ds.items():
-            obj = next(x for x in observation["devices"] if x["h"]==h)
-            common = obj.keys() & d.keys()
-            if type(obj.get("local")) is list:
-                # The locator's local XY and the schedule's zone have different domains.
-                from contacts import CONTACT_EPSILON
-                origin = s.get("origin")
-                require(type(origin) is list and len(origin)==len(obj["local"])==2
-                        and all(type(a) in (int,float) and type(b) in (int,float)
-                                and abs(D(str(a))+D(str(b))-D(str(x)))<=D(str(CONTACT_EPSILON))
-                                for a,b,x in zip(obj["local"],origin,obj["p"])), "wrong local coordinate")
-                common.remove("local")
-            require(all(key_of(obj[k])==key_of(d[k]) for k in common if k!="type"),
-                    "different terminal observation")
             elevations = (number(d["finish_m"]),number(d["slab_m"]))
             require(levels.setdefault(d["local"],elevations)==elevations and text(d["wall"])
                     and text(d["room"]), "different elevations for same zone")
@@ -244,6 +374,7 @@ def settle(observation,pin,chain,review,seal,placement,placement_pin):
                 require(profile[0]["zone"]==last["zone"] and
                         number(profile[0]["top_m"])==number(last["top_m"]), "broken interval")
             last = profile[-1]
+        _route_claims(observation,chain,f,ds,a["groups"])
         wall = _groups(observation,book,f,ds,a["groups"])
         length = D(f["projection"]["projected_m"])+sum(D(e["m"]) for e in ports)
         length += sum(abs(D(e["change_m"])) for e in changes)+sum(D(g["wall_m"]) for g in wall)

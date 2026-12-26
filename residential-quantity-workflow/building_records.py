@@ -20,7 +20,7 @@ def _join(path, x):
     plan=path["design"]
     require(plan is not None,"no located design path")
     base=plan["basis"]
-    if x["stock"]=="wire" and x["kind"]!="reserve":
+    if x["stock"] in ("wire","cable") and x["kind"]!="reserve":
         require(base["wire_count"]==x["n"],"different bundle")
     if x["kind"]=="reserve":
         items=[i for i in base["extras"] if "reserve:"+i["id"]==x["axis"]]
@@ -46,7 +46,23 @@ def _join(path, x):
     return str(delta)
 
 
-def _gap(source, records, row, scope):
+def _gap(source, records, row, scope, rows):
+    require(all(source.get(k) is None for k in ("procurement","electrical_connection",
+                "contract_quantity","formal","actual_box"))
+            and ("wire_m" not in source or D(source["wire_m"])==D(row["m"])*row["n"]),
+            "conflicting gap quantity or authority")
+    if "observation" in source or "crossed" in source:
+        obs=source.get("observation")
+        crossed=source.get("crossed")
+        ends=source["ends"]
+        lineage=dict(scenario=source.get("scenario"),crossed=crossed,
+                     endpoints=[dict(route=e["route"],end=e["end"]) for e in ends])
+        require(type(obs) is dict and obs.get("unique") is True and obs.get("engineering_approval") is None
+                and type(crossed) is dict and obs.get("crossed")==[crossed.get("handle")]
+                and key_of(lineage)==source["id"] and source.get("combination")=="conditional_wire_only"
+                and obs.get("length_m")==source["length_m"]
+                and all(obs.get(k)==e["route"]["handle"] and obs.get(k+"_side")==e["end"]
+                        for k,e in zip(("a","b"),ends)), "conflicting recovery witness")
     points=[]
     references=set()
     for end in source["ends"]:
@@ -57,6 +73,11 @@ def _gap(source, records, row, scope):
                 and record["design"] and record["design"]["basis"]["wire_count"]==row["n"],
                 "wrong gap role or conductors")
         i=0 if end["end"]=="start" else -1
+        for x in rows:
+            if (x["owner"]==target["handle"] and x["kind"]=="horizontal"
+                    and x["stock"] in ("wire","cable") and abs(i) in map(Fraction,x["interval"])):
+                require(all(x[k]==row[k] for k in ("stock","model","size","n")),
+                        "different conductors at cut")
         xyz=raw["v"][i]
         require(len(xyz)==3 and key_of(end.get("wcs"))==key_of(xyz) and all(type(x) in (int,float,str) for x in xyz),
                 "wrong cut point")
@@ -157,15 +178,16 @@ def _unit(q, clock):
                         sorted(e["route"]["handle"] for e in source["ends"]) and all(
                             all(e["route"][k]==v for k,v in native.items()) for e in source["ends"]),
                         "unrelated derived link")
-                _gap(source,records,row,scope)
+                _gap(source,records,row,scope,report["rows"])
                 continue
             shared=None
             for part in [row,*row.get("shared",[])]:
                 field=records[part["owner"]]
                 residual=_join(field["path"],part)
-                if part["kind"]=="horizontal" and part["stock"]=="wire":
+                if part["stock"] in ("wire","cable"):
                     a,b=sorted(map(Fraction,part["interval"]))
-                    intervals=charged.setdefault(part["owner"],[])
+                    debit=part["owner"] if part["kind"]=="horizontal" else (part["owner"],part["axis"])
+                    intervals=charged.setdefault(debit,[])
                     require(all(a>=v or b<=u for u,v in intervals),"multiple bundles on one design count")
                     intervals.append((a,b))
                 if "shared" in row:
@@ -236,7 +258,8 @@ def _placement(unit, path, schedule):
         (u,v),(w,t) = [tuple(Fraction(str(n)) for n in row) for row in reg["axes"]]
         rigid = (u*u+v*v == w*w+t*t == 1 and u*w+v*t == 0
                  and unit["placement"] == ("normal" if u*t>v*w else "mirrored"))
-    return dict(original=original,rigid=rigid,level=_level(unit, reg, plan, schedule) if reg and plan and plan["located"] else None,
+    tops = [D(v)+delta for v in [plan["basis"]["top_m"],*(s["to_m"] for s in plan["basis"]["steps"])]] if plan and plan["located"] else []
+    return dict(tops=tops,original=original,rigid=rigid,level=_level(unit, reg, plan, schedule) if reg and plan and plan["located"] else None,
                 unit=s["unit"],delta=delta,snapshot=s["snapshot"],drawing=s["drawing_id"],reference=unit["reference"],
                 project=s["project_id"],building=s["building"],floor=s["floor"],datum=s["datum"],
                 owner=handle(path["native"]["owner"]),parents=tuple(map(handle,s["parent_path"])),
@@ -278,17 +301,19 @@ def _separate(a,b):
             "missing independent level positions")
     if not distinct or a["plan"] == b["plan"]:
         return False
+    low,high=sorted((a,b),key=lambda p:p["top"])
+    clearance=Fraction(min(high["tops"]))-Fraction(max(low["tops"]))
     if a["level"] or b["level"]:
         if not a["level"] or not b["level"]:
             return False
         (x, u, p), (y, v, q) = a["level"], b["level"]
-        return x != y and u != v and all(
+        return x != y and u != v and 2*clearance>p+q and all(
             abs(Fraction(a[k])-Fraction(b[k]))*2 > p+q for k in ("finish", "top"))
     # Legacy reviewed plan + registration. Require separate vertical bands,
     # not a nominal storey height threshold or a nonzero numeric displacement.
     # Finer-than-mm levels require an explicit schedule and source precision.
-    return (all((Fraction(x[k])*1000).denominator == 1 for x in (a,b) for k in ("top","finish"))
-            and min(a["top"], b["top"]) <= max(a["finish"], b["finish"]))
+    return (all((Fraction(z)*1000).denominator == 1 for x in (a,b) for z in (*x["tops"],x["finish"]))
+            and max(low["tops"])<=high["finish"]<min(high["tops"]))
 
 
 def batch(requests, pins, *, metrics=None, schedule=None, schedule_pin=None):
