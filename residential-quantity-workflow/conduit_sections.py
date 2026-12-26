@@ -167,3 +167,115 @@ def query(view, approved, evidence, pin):
     result=audit(scope,items,pins=list(map(key_of,items+proofs)),groups=proofs) if items else None
     return dict(paths=paths,history=approved,basis=pin,conditional_pipes=result,formal=None,
                 procurement=None,actual_box=None,coverage=None)
+
+
+
+def _design_axis(event, release, scope, prior):
+    kind, ident=event["kind"],event["id"]
+    require(release["axis"]==kind+":"+ident
+            and release["physical"]=="design:"+key_of([scope,ident,kind]),"different design axis")
+    if kind in ("drop","box"):
+        for entry in prior:
+            if entry["kind"] in ("drop","box") and entry["stock"]=="pipe":
+                label,sep,device=entry["axis"].partition(":")
+                require(label==entry["kind"] and sep and handle(device)!=handle(ident),
+                        "occupied or unidentified device")
+
+
+def reviewed_query(view, approved, book, pin, survey, survey_pin, decisions, rule_pin):
+    """Supplement a sealed unresolved design comparison, without altering its output.
+
+    The caller holds independent source, survey and decision manifests. All are scoped
+    to this scenario. No configuration grants execution, procurement or site authority.
+    """
+    from project_rules import circuit, index, subject, section, dispositions, local_source
+    data, book, survey, decisions = deepcopy((view, book, survey, decisions))
+    require(digest(survey_pin) and key_of(survey)==survey_pin
+            and set(survey)==set("subject anchor ordinary_rows other_feeds boundaries panel_inventory "
+                                 "schedule topology notes occupation members history book prior dispositions decision".split())
+            and survey["history"]==approved and survey["book"]==pin
+            and type(survey["prior"]) is list and digest(survey["decision"]), "unbound source review")
+    old = query(data, approved, book, pin)
+    require(old["conditional_pipes"] is None, "use a separate history, never recharge a measured book")
+    history = rebuild(data,approved)
+    routes, cell, occupied = circuit(data,history,survey)
+    panel = data["panel_outgoing"]
+    rows = {r["identity"]["handle"]:r for r in data["rows"]}
+    scope = {k:data["scope"][k] for k in ("identity","building","floor","dwelling")}
+    rules = index(decisions,rule_pin)
+    verdicts = dispositions(survey["dispositions"])
+    result, movements, complete = [], [], {}
+    for path in old["paths"]:
+        event = path["event"]
+        h, kind = event["owner"], event["kind"]
+        k = key_of([scope,event])
+        line = dict(basis=k, event=event, interval=["0","1"], route=routes.get(h), spec=None,
+                    physical=None, design_m=None, reason="separate_pipe_continuity_required")
+        result.append(line)
+        if kind not in ("horizontal","box","drop"):
+            if kind=="step":
+                complete[h]=False
+                line["reason"]="unreviewed_elevation_event"
+            continue
+        t = subject(panel,h,kind)
+        decision = rules.pop(key_of(t),None)
+        complete.setdefault(h,True)
+        evidence = book["reviews"].get(k)
+        release = verdicts.pop(k,None)
+        row = rows[h]
+        reason = None
+        if decision:
+            record = decision["record"]
+            require(record["user"]["document"]==survey["decision"]
+                    and record["basis"]==key_of([survey_pin,k]),"different engineering decision")
+            line["decision"] = decision["source"]
+        if not decision:
+            reason = "no_active_rule"
+        elif decision["option"]=="3D" or event["n"]==4:
+            reason = "separate_four_core_review"
+        elif not routes.get(h):
+            reason = "no_service_proof"
+        elif not evidence or not release:
+            reason = "no_interval_review"
+        elif evidence["history"] or row["geometry_competition"]["overlaps"]:
+            reason = "occupancy_or_overlap"
+        else:
+            require(set(release)=={"subject","source","resolved","unresolved","axis","physical"}
+                    and release["subject"]==t and release["source"]==key_of(evidence)
+                    and release["resolved"]==evidence["holds"], "incomplete disposition")
+            if release["unresolved"]!=[]:
+                reason = "unresolved_review"
+        if not reason:
+            raw = cell["source"]
+            sources = evidence["clauses"]
+            system = [c for c in sources if c["mode"]=="system"]
+            native = [c for c in sources if c["mode"]=="native"]
+            require(len(system)==len(native)==1 and system[0]["frame"]==raw["frame"]
+                    and system[0]["sheet"]==raw["drawing_id"]
+                    and system[0]["path"]==raw["parent_path"] and system[0]["handles"]==[raw["handle"]]
+                    and native[0]["handles"]==[h] and native[0]["sheet"]==t["scope"]["identity"]["drawing_id"]
+                    and native[0]["frame"]==t["frame"] and native[0]["path"]==row["identity"]["parent_path"]
+                    and native[0]["text"]==row["native_material"]["conduit"]+row["native_material"]["diameter"]
+                    and native[0]["method"]==row["native_material"]["laying"], "statement scope")
+            for c in sources:
+                if c["mode"]=="local":
+                    local_source(c,t,occupied)
+            spec, reason = section(event,sources,cell["raw"])
+            if spec:
+                _design_axis(event,release,scope,survey["prior"])
+                source = key_of([survey_pin,decision["source"],k,release])
+                model, size = parse("预留"+spec)["pipe"]
+                item = movement(scope,h,"pipe",model,size,kind,release["physical"],event["m"],1,source)
+                item.update(axis=release["axis"],physical=release["physical"])
+                movements.append(item)
+                line.update(spec=spec,design_m=event["m"],physical=item["physical"],axis=item["axis"])
+        line["reason"] = reason
+        if line["spec"] is None:
+            complete[h]=False
+    require(not rules and not verdicts, "extraneous rule or review")
+    prior = survey["prior"]
+    ledger = audit(scope,movements,pins=list(map(key_of,movements)), prior=prior,
+                   prior_pin=key_of(prior)) if movements else None
+    return dict(paths=result, complete=sorted(h for h,v in complete.items() if v), ledger=ledger,
+                scope=scope, history=approved, book=pin, survey=survey_pin, rules=rule_pin,
+                actual_circuit=None, formal=None, procurement=None, coverage=None, actual_box=None)

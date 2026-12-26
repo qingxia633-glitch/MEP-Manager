@@ -1,0 +1,217 @@
+"""Optional building sidecar. Reconcile separate pinned requests; no solid geometry."""
+from copy import deepcopy
+from decimal import Context, Decimal as D, localcontext
+from fractions import Fraction
+from time import perf_counter
+
+from delivery_ledger import digest
+from dwelling_inventory import require
+from quantity_review import examine
+from route_intervals import key_of
+from slab_sources import handle
+from spatial_record import recover
+
+
+def _text(s):
+    return type(s) is str and bool(s) and s.strip()==s
+
+
+def _join(path, x):
+    plan=path["design"]
+    require(plan is not None,"no located design path")
+    base=plan["basis"]
+    if x["stock"]=="wire" and x["kind"]!="reserve":
+        require(base["wire_count"]==x["n"],"different bundle")
+    if x["kind"]=="reserve":
+        items=[i for i in base["extras"] if "reserve:"+i["id"]==x["axis"]]
+        require(len(items)==1 and D(items[0]["m"])==D(x["m"]),"unknown nonphysical reserve")
+        return None
+    if x["kind"]=="horizontal":
+        a,b=map(Fraction,x["interval"])
+        ratio=abs(b-a)
+        expect=D(plan["horizontal_m"])*ratio.numerator/ratio.denominator
+    elif x["kind"]=="step":
+        events=[s for s in base["steps"] if "step:"+s["source"]==x["axis"]]
+        require(len(events)==1, "unidentified level change")
+        expect=abs(D(events[0]["to_m"])-D(events[0]["from_m"]))
+    else:
+        v=base["vertical"]
+        require(x["kind"] in ("drop","box") and v and x["axis"]==x["kind"]+":"+v["device"],
+                "different elevation terminal")
+        expect=D(plan["endpoint_m"])
+    delta=expect-D(x["m"])
+    # The legacy arithmetic streams use 80+ significant figures. Preserve both;
+    # never adjust a location or an event to erase that representation residual.
+    require(abs(delta)<D("1e-78") if x["kind"]=="horizontal" else delta==0,"different geometry")
+    return str(delta)
+
+
+def _gap(source, records, row, scope):
+    points=[]
+    references=set()
+    for end in source["ends"]:
+        target=end["route"]
+        record=records[target["handle"]]["path"]
+        raw=record["native"]
+        require(end.get("end") in ("start","end") and target["owner"]==raw["owner"]
+                and record["design"] and record["design"]["basis"]["wire_count"]==row["n"],
+                "wrong gap role or conductors")
+        i=0 if end["end"]=="start" else -1
+        xyz=raw["v"][i]
+        require(len(xyz)==3 and key_of(end.get("wcs"))==key_of(xyz) and all(type(x) in (int,float,str) for x in xyz),
+                "wrong cut point")
+        point=[D(n) for n in xyz]
+        scale=1000 if scope["unit"]=="m" else 1
+        leg=record["design"]["segments"][i]
+        require(leg["kind"]=="plan","vertical or ambiguous cut")
+        z=leg["a" if i==0 else "b"][2]
+        references.add((key_of(record["registration"]),D(z) if z is not None else None))
+        design=record["design"]["basis"]["xy_mm"][i]
+        require([D(n) for n in design]==[n*scale for n in point[:2]],"replacement moved the cut")
+        points.append(point)
+    length=sum((b-a)**2 for a,b in zip(*points)).sqrt()*scale/1000
+    require(len(references)==1 and points[0][2]==points[1][2] and abs(length-D(row["m"]))<D("1e-78")
+            and sorted(map(Fraction,row["interval"]))==[0,1]
+            and ("length_mm" not in source or D(source["length_mm"])==D(row["m"])*1000),
+            "invalid derived distance")
+
+
+def _axis(path, interval):
+    plan=path["design"]
+    require(plan and plan["located"] and not plan["basis"]["steps"],
+            "shared pipe needs common located interval")
+    a,b=[tuple(map(Fraction,x)) for x in plan["basis"]["xy_mm"]]
+    points=sorted(tuple(x+t*(y-x) for x,y in zip(a,b)) for t in map(Fraction,interval))
+    return key_of(path["registration"]),points,D(plan["basis"]["top_m"])
+
+
+def _expect(line, record):
+    plan=record["path"]["design"]
+    if plan:
+        basis=plan["basis"]
+        vert=basis["vertical"]
+        require(line["vertical"]==(vert["device"] if vert else None)
+                and set(line["reserves"] or [])=={x["id"] for x in basis["extras"]}
+                and set(line["steps"] or [])=={x["source"] for x in basis["steps"]},
+                "different geometry obligations")
+
+
+def _unit(q, clock):
+    require(set(q)==set("unit layout placement scope finish_m reference routes review gaps connections".split())
+            and all(_text(q[k]) for k in ("unit","layout")) and digest(q["reference"])
+            and q["placement"] in ("normal","mirrored","unknown")
+            and all(type(q[k]) is list for k in ("routes","connections","gaps")) and q["routes"]
+            and (q["finish_m"] is None or _text(q["finish_m"]) and D(q["finish_m"]).is_finite()),
+            "invalid dwelling record")
+    scope=q["scope"]
+    require(all(_text(scope[k]) for k in ("project_id","building","floor","dwelling")),
+            "ambiguous location key")
+    native={k:scope[k] for k in ("project_id","drawing_id","snapshot","space","parent_path")}
+    group={k:scope[k] for k in ("building","floor","dwelling")}
+    start=perf_counter()
+    records={}
+    occupied={handle(k) for k in [scope["frame"],*scope["parent_path"]]}
+    for link in q["routes"]:
+        req=link["request"]
+        ends=link["devices"]
+        require(set(link)=={"request","room","devices"} and req["scope"]==scope
+                and (link["room"] is None or _text(link["room"]))
+                and type(ends) is list and len(ends)==2,"unbound placement")
+        h=handle(req["native"]["h"])
+        occupied.add(handle(req["native"]["owner"]))
+        require(h not in records and all(d is None or handle(d)==d and d!=h for d in ends),
+                "duplicate path or wrong endpoint")
+        record=recover(req,key_of(req))
+        if req["design"] and req["design"]["vertical"]:
+            v=req["design"]["vertical"]
+            require(ends[v["end"]]==v["device"],"wrong vertical end")
+        records[h]=dict(path=record,room=link["room"],devices=ends,material=[],
+                        actual_interface=None,actual_pipe=None)
+    require(not any(d in records or d in occupied for r in records.values() for d in r["devices"]),"device as route")
+    clock["recovery"]+=perf_counter()-start
+    start=perf_counter()
+    review=q["review"]
+    report=None
+    if review is not None:
+        require(review["scope"]==dict(group,identity=native) and review["layout"]==q["layout"],
+                "foreign dwelling inventory")
+        report=examine(review,key_of(review))
+        require({p["owner"] for p in review["lines"]}==set(records)
+                and all(records[p["owner"]]["devices"]==p["ends"] for p in review["lines"]),
+                "partial or different inventory")
+        for line in review["lines"]:
+            _expect(line, records[line["owner"]])
+    clock["audit"]+=perf_counter()-start
+    start=perf_counter()
+    gaps={g["id"]:g for g in q["gaps"]}
+    require(len(gaps)==len(q["gaps"]), "repeated derived link")
+    if report:
+        charged={}
+        for row in report["rows"]:
+            if row["kind"]=="gap":
+                source=gaps.pop(row["axis"].removeprefix("gap:"),None)
+                require(source and row["axis"]=="gap:"+source["id"] and row["stock"]=="wire" and digest(source["review_sha256"])
+                        and D(source["length_m"])==D(row["m"]) and row["n"]==source["material"]["count"]
+                        and row["model"]==source["material"]["model"] and row["size"]==source["material"]["section_mm2"]
+                        and len(source["ends"])==2 and sorted(row["owner"].split("+"))==
+                        sorted(e["route"]["handle"] for e in source["ends"]) and all(
+                            all(e["route"][k]==v for k,v in native.items()) for e in source["ends"]),
+                        "unrelated derived link")
+                _gap(source,records,row,scope)
+                continue
+            shared=None
+            for part in [row,*row.get("shared",[])]:
+                field=records[part["owner"]]
+                residual=_join(field["path"],part)
+                if part["kind"]=="horizontal" and part["stock"]=="wire":
+                    a,b=sorted(map(Fraction,part["interval"]))
+                    intervals=charged.setdefault(part["owner"],[])
+                    require(all(a>=v or b<=u for u,v in intervals),"multiple bundles on one design count")
+                    intervals.append((a,b))
+                if "shared" in row:
+                    axis=_axis(field["path"],part["interval"])
+                    require(shared is None or axis==shared,"different shared intervals")
+                    shared=axis
+                field["material"].append(dict(owner=part["owner"],entry=key_of(row),stock=part["stock"],
+                    model=part["model"],size=part["size"],kind=part["kind"],interval=part["interval"],
+                    count=part["n"],design_id=part["physical"],axis=part["axis"],source=part["source"],
+                    geometry_delta_m=residual,shared="shared" in row,outside_diameter=None))
+    require(not gaps,"orphan derived link")
+    used=set()
+    for candidate in q["connections"]:
+        k=candidate["route"],candidate["end"],candidate["floor"]
+        require(set(candidate)=={"route","end","floor","source"} and digest(candidate["source"])
+                and k[0] in records and type(k[1]) is int and k[1] in (0,1)
+                and _text(k[2]) and k[2]!=scope["floor"] and k not in used,"invalid cross-floor candidate")
+        used.add(k)
+    clock["link"]+=perf_counter()-start
+    return dict(records=records,ledger=report,**{k:v for k,v in q.items() if k not in ("routes","review")})
+
+
+def batch(requests, pins, *, metrics=None):
+    """One external content pin per unit. Timing is returned outside the sealed record."""
+    times=dict(verify=0.,recovery=0.,audit=0.,link=0.)
+    require(type(requests) is list and requests and type(pins) is list and len(requests)==len(pins),
+            "incomplete batch")
+    units,amounts,seen={},{},set()
+    with localcontext(Context(prec=220)):
+        for raw,pin in zip(requests,pins):
+            start=perf_counter()
+            q=deepcopy(raw)
+            require(key_of(q)==pin,"unreviewed residence")
+            s=q["scope"]
+            k=key_of([s["project_id"],s["building"],q["unit"],s["floor"],s["dwelling"]])
+            require(k not in units,"duplicate dwelling or alternative")
+            times["verify"]+=perf_counter()-start
+            units[k]=unit=_unit(q,times)
+            paths={x["path"]["id"] for x in unit["records"].values()}
+            require(paths.isdisjoint(seen),"duplicate paths under another unit label")
+            seen.update(paths)
+            unit["manifest"]=pin
+            if unit["ledger"]:
+                for stock,value in unit["ledger"]["amounts"].items():
+                    amounts[stock]=str(D(amounts.get(stock,"0"))+D(value))
+    if metrics is not None:
+        metrics.update(times)
+    return dict(units=units,amounts=amounts or None,whole_building=None,actual_connection=None,
+                formal=None,procurement=None)
