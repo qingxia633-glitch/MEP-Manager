@@ -14,11 +14,8 @@ def fields(row, expected):
     require(type(row) is dict and set(row) == set(expected.split()), "unexpected record")
 
 
-def subject(q, pin, chain):
-    """Recreate the source tuple independently of the proposed policy."""
-    trial = socket_trial(q, pin, chain)
+def ordinary_service(q, pin, row):
     s = q["scope"]
-    row = trial["row"]
     require(residence(s, s["layout"], s.get("dwelling")) and private_name(s["panel"])
             and row["label"] == "WL2" and row["purpose"] == "普通插座+弱电箱电源"
             and row["laying"] == "FC/WC" and row["pipe"] == "RPE25" and row["model"] == "BV"
@@ -60,6 +57,15 @@ def subject(q, pin, chain):
             and sum(1 for a in q["arrows"] if a["label"]=="WL2"
                     and any(w["h"] in book["targets"][a["h"]] and competes(w,a)
                             for w in q["wires"]))==1, "ambiguous feed")
+    return book, devices
+
+
+def subject(q, pin, chain):
+    """Recreate the source tuple independently of the proposed policy."""
+    trial = socket_trial(q, pin, chain)
+    book, devices = ordinary_service(q,pin,trial["row"])
+    s = q["scope"]
+    row = trial["row"]
     paths = []
     for leg in trial["legs"]:
         h = leg["route"]

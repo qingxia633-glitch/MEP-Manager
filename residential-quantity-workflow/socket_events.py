@@ -71,7 +71,7 @@ def group(request,pin):
                     wire_m=str(length*3) if segments else None,actual_spacing=None,formal=None)
 
 
-def vertical(p,pin):
+def _placement(p,pin):
     fields(p,"device floor local wall room entry_mm side datum reference floor_row finish_m slab_m height_m type port method "
              "sources prior conflicts")
     require(type(p["entry_mm"]) is list and len(p["entry_mm"])==3
@@ -84,6 +84,10 @@ def vertical(p,pin):
             and handle(p["device"])==p["device"] and p["type"] in ("panel","socket")
             and p["port"] in ("bottom","top","side","center") and p["reference"]==p["port"]
             and all(text(p[k]) for k in ("floor","local","side","datum")), "unknown effective opening")
+
+
+def vertical(p,pin):
+    _placement(p,pin)
     with localcontext(Context(prec=220)):
         height = number(p["height_m"])
         rise = number(p["finish_m"])+height-number(p["slab_m"])
@@ -160,7 +164,7 @@ def _measures(obj,name,expected):
             require(number(obj[name+unit])==expected*factor,"contradictory "+name)
 
 
-def _location(obj,scope,d,member=None):
+def _location(obj,scope,d,member=None,*,partial=False):
     # A view supplies insertions, not as-built elevations or socket pitches.
     # The additional wall boxes use the same local floor, not the feed port's height.
     extra = member is not None and obj["h"]!=d["device"]
@@ -183,7 +187,11 @@ def _location(obj,scope,d,member=None):
         keys.add("local")
     require(all(key_of(obj[k])==key_of(expected[k]) for k in expected.keys() & obj.keys()),
             "different terminal observation")
-    height = number(member["bottom_m"] if member else d["height_m"])
+    if partial and not member and d["height_m"] is None:
+        require(not {"height_m","height_mm","bottom_m","bottom_mm"} & obj.keys(),"unbound height")
+        height = None
+    else:
+        height = number(member["bottom_m"] if member else d["height_m"])
     for k,value in (("height",height),("finish",number(d["finish_m"])),("slab",number(d["slab_m"]))):
         _measures(obj,k,value)
         keys.update((k+"_mm",k+"_m"))
@@ -392,7 +400,7 @@ def _route_claims(q,chain,f,ds,groups):
     require(all(x in ("220V","230V") and x==powers[0] for x in powers),"competing voltage")
 
 
-def _groups(q,book,f,ds,groups):
+def _groups(q,book,f,ds,groups,*,partial=False):
     symbols = {d["h"]:d for d in q["devices"]}
     scope = q["scope"]
     claimed = set()
@@ -436,7 +444,7 @@ def _groups(q,book,f,ds,groups):
     for k,d in ds.items():
         if k not in claimed:
             obj = symbols[k]
-            _location(obj,scope,d)
+            _location(obj,scope,d,partial=partial)
     _inventory(q,ds,groups,f,book)
     return runs
 
