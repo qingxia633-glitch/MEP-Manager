@@ -167,3 +167,164 @@ def query(view, approved, evidence, pin):
     result=audit(scope,items,pins=list(map(key_of,items+proofs)),groups=proofs) if items else None
     return dict(paths=paths,history=approved,basis=pin,conditional_pipes=result,formal=None,
                 procurement=None,actual_box=None,coverage=None)
+
+
+
+def _design_axis(event, release, scope, prior):
+    kind, ident=event["kind"],event["id"]
+    require(release["axis"]==kind+":"+ident
+            and release["physical"]=="design:"+key_of([scope,ident,kind]),"different design axis")
+    if kind in ("drop","box"):
+        for entry in prior:
+            if entry["kind"] in ("drop","box") and entry["stock"]=="pipe":
+                label,sep,device=entry["axis"].partition(":")
+                require(label==entry["kind"] and sep and handle(device)!=handle(ident),
+                        "occupied or unidentified device")
+
+
+def _four_core(event, row, sources, raw):
+    """Isolated, whole-axis exception. An unreviewed overlay cannot reach here."""
+    pending = None, "four_core_interval_unresolved"
+    if (event["kind"],event["n"],event["model"],event["size"]) != ("horizontal",4,"BV","2.5"):
+        return pending
+    h = event["owner"]
+    marks, proof = row["visible_marks"], row["count_evidence"]
+    if not (row["count_basis"] == "direct" and row["identity"]["handle"] == h
+            and len(marks) == len(proof["marks"]) == 1 and proof["observed"] == [4]
+            and proof["alternative"] is None and proof["preferred"] == 4
+            and proof["basis"]=="native_bound_annotation" and proof["raw"]==4):
+        return pending
+    mark, link = marks[0], proof["marks"][0]
+    if not (mark["raw"] == "4" and mark["target"] == row["identity"]
+            and mark["interval"] == [0,1] and link["target"] == h
+            and mark["backlink"] == [[1001,"KeyOwnWireId"],[1000,"KeyOwnWireId"],[1005,h]]
+            and link["raw_binding"] == [dict(code=1000,v="KeyOwnWireId"),dict(code=1005,v=str(int(h,16)))]
+            and mark["marker"] == link["marker"] == link["owner"]
+            and mark["attrib"] == link["attrib"] and mark["value"] == link["value"] == 4
+            and len({handle(x) for x in (mark["marker"],mark["attrib"],h,row["identity"]["owner"])}) == 4):
+        return pending
+    if any(c["status"]!="pending" or c["system"]!="ordinary" or c["interval"]!=["0","1"]
+           or c["mode"] not in ("system","branch","native","table","alternative") for c in sources):
+        return pending
+    clauses = [c for c in sources if c["mode"]=="branch"]
+    system = [c for c in sources if c["mode"]=="system"]
+    if (len(clauses)!=1 or clauses[0]["method"]!="CC" or _models(clauses[0],event)!=["PC25"]
+            or len(system)!=1 or system[0]["method"]!="CC/WC" or system[0]["text"]!=raw
+            or not re.fullmatch(r"BV-3[xX×]2\.5-RPE20-(WC\s+CC|CC\s+WC)",raw)):
+        return pending
+    return "PC25", "reviewed_four_core"
+
+
+def reviewed_query(view, approved, book, pin, survey, survey_pin, decisions, rule_pin,
+                   *, overlay=None, overlay_pin=None):
+    """Supplement a sealed unresolved design comparison, without altering its output.
+
+    The caller holds independent source, survey and decision manifests. All are scoped
+    to this scenario. No configuration grants execution, procurement or site authority.
+    """
+    from project_rules import circuit, index, subject, section, dispositions, local_source
+    data, book, survey, decisions = deepcopy((view, book, survey, decisions))
+    require(digest(survey_pin) and key_of(survey)==survey_pin
+            and set(survey)==set("subject anchor ordinary_rows other_feeds boundaries panel_inventory "
+                                 "schedule topology notes occupation members history book prior dispositions decision".split())
+            and survey["history"]==approved and survey["book"]==pin
+            and type(survey["prior"]) is list and digest(survey["decision"]), "unbound source review")
+    old = query(data, approved, book, pin)
+    require(old["conditional_pipes"] is None, "use a separate history, never recharge a measured book")
+    history = rebuild(data,approved)
+    routes, cell, occupied = circuit(data,history,survey,reviewed_book=book if overlay else None)
+    panel = data["panel_outgoing"]
+    rows = {r["identity"]["handle"]:r for r in data["rows"]}
+    scope = {k:data["scope"][k] for k in ("identity","building","floor","dwelling")}
+    rules = index(decisions,rule_pin)
+    extra = {}
+    if overlay is not None:
+        extra = index(overlay, overlay_pin)
+        require(all(r["user"]["option"]=="5A" and r["user"]["document"]!=survey["decision"]
+                    for r in overlay), "unrelated exception")
+    require(all(d["option"]!="5A" for d in rules.values()), "supply a separate overlay")
+    verdicts = dispositions(survey["dispositions"])
+    result, movements, complete = [], [], {}
+    for path in old["paths"]:
+        event = path["event"]
+        h, kind = event["owner"], event["kind"]
+        k = key_of([scope,event])
+        line = dict(basis=k, event=event, interval=["0","1"], route=routes.get(h), spec=None,
+                    physical=None, design_m=None, reason="separate_pipe_continuity_required")
+        result.append(line)
+        if kind not in ("horizontal","box","drop"):
+            if kind=="step":
+                complete[h]=False
+                line["reason"]="unreviewed_elevation_event"
+            continue
+        t = subject(panel,h,kind)
+        decision = rules.pop(key_of(t),None)
+        complete.setdefault(h,True)
+        evidence = book["reviews"].get(k)
+        release = verdicts.pop(k,None)
+        row = rows[h]
+        reason = None
+        if decision:
+            record = decision["record"]
+            require(record["user"]["document"]==survey["decision"]
+                    and record["basis"]==key_of([survey_pin,k]),"different engineering decision")
+            line["decision"] = decision["source"]
+        extension = extra.pop(key_of(t), None)
+        if extension:
+            require(decision and decision["option"]=="3D" and event["n"]==4
+                    and extension["record"]["basis"]==key_of([survey_pin,k,decision["source"],row]),
+                    "exception not bound to original disposition")
+            line["extension"] = extension["source"]
+        if not decision:
+            reason = "no_active_rule"
+        elif not extension and (decision["option"]=="3D" or event["n"]==4):
+            reason = "separate_four_core_review"
+        elif not routes.get(h):
+            reason = "no_service_proof"
+        elif not evidence or not release:
+            reason = "no_interval_review"
+        elif evidence["history"]!=[] or row["geometry_competition"]["overlaps"]!=[]:
+            reason = "occupancy_or_overlap"
+        else:
+            require(set(release)=={"subject","source","resolved","unresolved","axis","physical"}
+                    and release["subject"]==t and release["source"]==key_of(evidence)
+                    and release["resolved"]==evidence["holds"], "incomplete disposition")
+            if release["unresolved"]!=[]:
+                reason = "unresolved_review"
+        if not reason:
+            raw = cell["source"]
+            sources = evidence["clauses"]
+            system = [c for c in sources if c["mode"]=="system"]
+            native = [c for c in sources if c["mode"]=="native"]
+            require(len(system)==len(native)==1 and system[0]["frame"]==raw["frame"]
+                    and system[0]["sheet"]==raw["drawing_id"]
+                    and system[0]["path"]==raw["parent_path"] and system[0]["handles"]==[raw["handle"]]
+                    and native[0]["handles"]==[h] and native[0]["sheet"]==t["scope"]["identity"]["drawing_id"]
+                    and native[0]["frame"]==t["frame"] and native[0]["path"]==row["identity"]["parent_path"]
+                    and native[0]["text"]==row["native_material"]["conduit"]+row["native_material"]["diameter"]
+                    and native[0]["method"]==row["native_material"]["laying"], "statement scope")
+            for c in sources:
+                if c["mode"]=="local":
+                    local_source(c,t,occupied)
+            if extension:
+                spec, reason = _four_core(event,row,sources,cell["raw"])
+            else:
+                spec, reason = section(event,sources,cell["raw"])
+            if spec:
+                _design_axis(event,release,scope,survey["prior"])
+                source = key_of([survey_pin,(extension or decision)["source"],k,release])
+                model, size = parse("预留"+spec)["pipe"]
+                item = movement(scope,h,"pipe",model,size,kind,release["physical"],event["m"],1,source)
+                item.update(axis=release["axis"],physical=release["physical"])
+                movements.append(item)
+                line.update(spec=spec,design_m=event["m"],physical=item["physical"],axis=item["axis"])
+        line["reason"] = reason
+        if line["spec"] is None:
+            complete[h]=False
+    require(not extra and not rules and not verdicts, "extraneous rule or review")
+    prior = survey["prior"]
+    ledger = audit(scope,movements,pins=list(map(key_of,movements)), prior=prior,
+                   prior_pin=key_of(prior)) if movements else None
+    return dict(paths=result, complete=sorted(h for h,v in complete.items() if v), ledger=ledger,
+                scope=scope, history=approved, book=pin, survey=survey_pin, rules=rule_pin,
+                actual_circuit=None, formal=None, procurement=None, coverage=None, actual_box=None)

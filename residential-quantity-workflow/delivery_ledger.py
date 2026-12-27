@@ -9,6 +9,7 @@ import re
 
 from dwelling_inventory import require
 from material_audit import rebuild
+from residential_identity import event_ref, private_name, text
 from route_intervals import key_of
 from slab_sources import handle, load
 from workflow_io import write_new
@@ -29,10 +30,19 @@ def token(x):
     return type(x) is str and re.fullmatch("[A-Za-z0-9_:.+-]+",x)
 
 
+def validated_scope(scope):
+    native=scope["identity"]
+    require(scope.get("unit","mm")=="mm" and digest(native["snapshot"])
+            and private_name(scope.get("dwelling")) and all(text(obj.get(k)) for obj,fields in
+                    ((scope,("building","floor","dwelling")),(native,("drawing_id","space","project_id")))
+                    for k in fields) and type(native.get("parent_path")) is list
+            and len(set(map(handle,native["parent_path"])))==len(native["parent_path"]), "unresolved material location")
+
+
 def _validate(s,x):
     require(set(x)==set("scope owner axis physical kind stock model size interval m n source".split())
             and key_of(x["scope"])==key_of(s) and digest(x["source"])
-            and all(token(x[k]) for k in ("owner","axis","physical","model","size"))
+            and all(token(x[k]) and event_ref(x[k]) for k in ("owner","axis","physical","model","size"))
             and type(x["n"]) is int and 0<x["n"]<=999 and type(x["m"]) is str
             and re.fullmatch(r"[0-9]{1,12}(?:[.][0-9]{1,180})?" if x["stock"]=="pipe"
                              else r"[0-9]{1,12}(?:[.][0-9]{1,125})?",x["m"]) and D(x["m"])>0,
@@ -77,16 +87,12 @@ def audit(scope, movements, *, pins, groups=(), prior=(), prior_pin=None):
     scope = deepcopy(scope)
     rows, groups, prior, pins = ([deepcopy(x) for x in batch] for batch in batches)
     manifest = [key_of(v) for v in [*rows,*groups]]
-    native=scope["identity"]
-    require(scope.get("unit","mm")=="mm" and digest(native["snapshot"])
-            and all(type(obj.get(k)) is str and obj[k].strip() for obj,fields in
-                    ((scope,("building","floor","dwelling")),(native,("drawing_id","space","project_id")))
-                    for k in fields) and type(native.get("parent_path")) is list
-            and len(set(map(handle,native["parent_path"])))==len(native["parent_path"])
-            and ((prior_pin is None and not prior) or prior_pin==key_of(prior))
+    validated_scope(scope)
+    require(((prior_pin is None and not prior) or prior_pin==key_of(prior))
             and rows and type(pins) in (list,tuple) and all(digest(d) for d in pins)
             and sorted(manifest)==sorted(pins) and len(set(pins))==len(pins),"missing independent pin")
     axes,intervals,lengths,booked,occupied={},{},{},set(),set()
+    terminals=set()
     for past,batch in ((True,prior),(False,rows)):
         for x in batch:
             if past and "shared" in x:
@@ -106,6 +112,12 @@ def audit(scope, movements, *, pins, groups=(), prior=(), prior_pin=None):
             a,b=_validate(scope,x)
             axis=x["axis"]
             stock=x["stock"]
+            if x["kind"] in ("drop","box"):
+                prefix,sep,device=axis.partition(":")
+                require(prefix==x["kind"] and sep and handle(device)==device, "unknown terminal debit")
+                terminal=("bundle" if stock in ("wire","cable") else stock,device)
+                require(terminal not in terminals,"repeated vertical terminal")
+                terminals.add(terminal)
             k=stock,axis
             require(lengths.setdefault(axis,(x["kind"],D(x["m"])))==(x["kind"],D(x["m"])),
                     "different geometry for one axis")
@@ -137,7 +149,7 @@ def audit(scope, movements, *, pins, groups=(), prior=(), prior_pin=None):
         require(k not in evidence,"competing groups")
         evidence[k]=g["mode"]
     result,amounts=[],{}
-    with localcontext(Context(prec=160)):
+    with localcontext(Context(prec=220)):
         for (stock,axis),lots in sorted(axes.items()):
             lots.sort(key=key_of)
             if len(lots)>1:
@@ -174,7 +186,7 @@ def combine(view, approved, cases):
     if panel and panel.get("status")=="complete":
         require(digest(panel.get("review")) and panel["decision"]["subject"]==panel["subject"],
                 "missing panel review")
-    with localcontext(Context(prec=160)):
+    with localcontext(Context(prec=220)):
         history=rebuild(view,approved)
     s={k:view["scope"][k] for k in ("identity","building","floor","dwelling")}
     records={handle(r["identity"]["handle"]):r["identity"] for r in view["rows"]}
@@ -205,7 +217,7 @@ def combine(view, approved, cases):
     ledger=audit(s,items,pins=[key_of(x) for x in items])
     material,=history["material"]
     k="/".join(("wire",material["model"],material["size"]))
-    with localcontext(Context(prec=160)):
+    with localcontext(Context(prec=220)):
         ledger["amounts"][k]=str(D(ledger["amounts"][k])+D(history["component_precision_delta"]))
     return dict(ledger,history=history,scope=s,new=dict(sorted(extra.items())),
                 unresolved=sorted(set(records)-seen | {h for h,r in extra.items() if not r["complete"]}),

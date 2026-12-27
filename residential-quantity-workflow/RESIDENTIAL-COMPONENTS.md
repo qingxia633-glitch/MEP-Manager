@@ -1,0 +1,36 @@
+# Independent electrical components v1
+
+## Contract and research scope
+
+Reuse the observed model-space symbol member index and two surveyed power views, the reviewed lighting design, original section exceptions and finite component material ledger. Branch membership, common walls and physical installation are separate evidence. All new interfaces are opt-in isolated studies. A pin must come from the independent evidence package, never the client's regenerated input. No signature verification, trusted installation or construction authority here.
+
+## Invariants
+
+* Replayed native paths require distinct independently pinned positions. Ordinary stacked storeys must have non-overlapping finish-to-top bands in one datum and different registered design sources. Touching bands are possible. Split levels need an explicit common level schedule with separate, distinguishable elevation intervals. A numeric difference alone cannot establish a second storey. Preserve observations outside totals.
+* A socket trial follows one native plane including symbol witnesses. Reject discontinuities and positive retracing. Keep the raw observations accessible without deriving installed Z.
+* New decisions bind a dwelling, version, frame, source, directed object interval, service and exceptions. Historical assumptions are alternatives. Evaluate local instructions first. Neither equipment counts nor number of cores imply physical conduit count. Require separate receipts for a branch, wall adjacency, box outlet, drops and non-geometric allowances. Preserve raw geometry, scope, competing observations and unresolved fields.
+
+## Failure and acceptance
+
+Reject altered sources, ambiguous identity, crossing domains, missing obligations and repeated events. Missing evidence leaves the affected amount pending. Test ordinary and split storeys, sub-precision differences, discontinuous sockets, real replay and withdrawal of new assumptions. Rebuild the spatial attachment from independent observations. No material budget, installation, purchase or whole-unit authority follows from the attachment.
+
+## Reviewed wall connections and recovery
+
+* In settle the view, feed and installation review must agree for every served insertion. Occupied segments, contrary service, nonplanar or unresolved curved paths and unsupported accounting claims block the complete trial. The raw CAD fields remain observations. Feed alone does not allocate installed lengths.
+* Separate flush boxes share one reviewed face, supply, unit, contiguous level zone, spacing receipt and directed station frame. With no observed stations, the independently pinned assembly defines the frame. If observed, require a complete chain. Explicit station_origin and station_direction must be present together and common. Compare signed station_m or station_mm exactly. Reversing the station axis preserves the absolute run. Reordering devices must still preserve the feed end and wall order. Symbol pitch is never an installation dimension.
+* Compare bottom and bottom-referenced height using exact metric units. Attachments use the reviewed bottom, never an unconverted centre, actual entry, insertion Z or assumed wall thickness. Unsupported placement references remain unresolved. Consistent different heights add each absolute change once. Vertical ports are allocated per actual design leg. Panel enclosure height (box_height_m) is separate from mounting height. The per-core reserve never changes pipe geometry. No as-built interface is needed to run a supported design scenario.
+* The spatial attachment binds cable runs and wire bundles to the single design count. Require compatible conductor evidence at recovered cuts and reject adverse gap observations or embedded claims of authority. A candidate ledger cannot approve an installation, procurement or settlement.
+
+## Enclosure occupancy boundary
+
+* A reviewed settlement addresses one dwelling in one model instance. Boundary, public, platform, joint and unresolved labels cannot identify the receiving layout. An area name cannot clear competing local occupancy, contradict explicit membership on the locator, or suppress another WL2 pointer with the same dwelling or panel.
+* Within this view, check even unselected insertions and unallocated routes, contacts, labels and system records. Explicit outside allocations require disjoint box or canonical device references. Unsupported allocations, conflicting insertion evidence, a coincident unused terminal or a competing station on the same spacing receipt block settlement. Shared symbol definitions alone establish no occupancy. Nested service attributes outside the reviewed ordinary symbol remain unresolved.
+* A separately reviewed placement can reuse a local enclosure number. Moving labels within a single request does not establish a second placement. An ordered chain iterator is captured once. Reversed collection order cannot turn competing evidence into a new receipt. Path order still runs outwards from the panel.
+* Building reconciliation requires a known storey on a supplied level schedule. Drop and box on the same vertical refer to one design event even across wire and cable descriptions. Pipe remains separate. Only proportional horizontal allocations admit fractional extents. These checks confer no actual box, installation or procurement authority.
+
+## Reviewed identity before settlement
+
+* Building batches accept canonical positive ASCII drawing floors. The versioned, externally pinned schedule uses exact ordinary row codes L + floor, not free display names. Retain the original row with scope, position, registration, design, datum and measured precision. A mismatched numeric row withholds the combined account. Unsupported aliases, mixed floor conventions, basements, mezzanines, roofs and range titles need independent mapping outside this profile. No approximate matching. Local elevation events remain independent of floor names.
+* A socket settlement needs the reviewed view, feed and installation pins. Legacy views use a matching compass layout and unit designation (-unit or -up) or a numbered layout and floorF-layout designation. A locator inventory alone can also have a single uppercase unit code. A joint sheet supports candidate inventory only when device records locate the selected numbered plan alongside another numbered plan and the requested unit matches floorF-layout. Keep the joint scope intact. It cannot authorize settlement. Preserve area observations separately from membership.
+* For custom names the pinned scope can include residence with role private_dwelling, status reviewed, a separate source digest, unit (positive decimal string) and location = key_of([scope without residence, dwelling, unit]). Bind the exact project, building, frame, parent, edition, level, display names and instance. This is a reviewed projection, not proof that the review took place. Unknown and common-space classifications cannot be assigned by renaming. Changing the projection requires independent re-review.
+* Preserve literal source text. Ambiguous enclosure spellings cannot demonstrate different occupancy. Reject unresolved physical IDs and conflicting locations, including on direct component replay. This check never assigns ownership, creates a storey, or issues a material, construction or procurement approval.
