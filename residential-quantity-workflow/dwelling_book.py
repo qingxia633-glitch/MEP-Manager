@@ -61,13 +61,13 @@ def index_view(request,pin):
     by_device={h:[] for h in devices}
     for d in devices.values():
         _point(d["p"])
-        require(_text(d["kind"]) and _text(d["area"]),"untyped insertion")
+        require(_text(d["kind"]) and _text(d.get("area")),"untyped insertion")
     contacts={h:[{},{}] for h in edges}
     nodes=defaultdict(list)
     lines={}
     for h,e in edges.items():
         v=e["v"]
-        require(type(v) is list and len(v)>1 and _text(e["area"]) and _text(e["layer"])
+        require(type(v) is list and len(v)>1 and _text(e.get("area")) and _text(e["layer"])
                 and type(e["xd"]) is dict,"missing route data")
         points=list(map(_point,v))
         for i in (0,1):

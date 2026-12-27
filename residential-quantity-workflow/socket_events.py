@@ -1,4 +1,5 @@
 """Audited quantities of a single radial FC run. No implied device wiring."""
+from collections.abc import Iterator
 from copy import deepcopy
 from decimal import Decimal as D, localcontext, Context
 from fractions import Fraction
@@ -205,7 +206,71 @@ def _station_frame(g,symbols):
             "different spacing receipt")
 
 
-def _inventory(q,ds,groups,chain):
+def _competing_claim(record, boxes, devices):
+    # Raw handles and enclosure keys belong to one pinned observation partition.
+    # An area, floor label or dwelling string cannot prove a second installation.
+    if "device" in record:
+        require(handle(record["device"]) not in devices, "other object claims a served device")
+    if "box" in record:
+        require(text(record["box"]) and record["box"] not in boxes, "other object claims this box")
+
+
+def _outside(record, boxes, devices):
+    _competing_claim(record,boxes,devices)
+    require(not record.keys() & {"pipe_id","bundle","route","cores","reserve"}
+            and record.get("openings",[])==[], "unresolved outside debit")
+    for key in ("prior","conflicts","occupied"):
+        claims=record.get(key,[])
+        require(type(claims) is list,"unknown competing allocation")
+        for claim in claims:
+            require(type(claim) is dict and claim and claim.keys()<={"box","device"},
+                    "unscoped competing allocation")
+            _competing_claim(claim,boxes,devices)
+
+
+def _nested(q,involved,occupied):
+    # Definitions and their members may be seen from multiple insertions.
+    definitions={obj["definition"] for obj in q["devices"]}
+    roles={}
+    for hit in q["hits"]:
+        path=hit["path"]
+        definitions.update(path[1::2])
+        for i in range(2,len(path),2):
+            roles[path[i]]=(path[i-1],path[i+1] if i+1<len(path) else None)
+    seen={}
+    for obj in q["devices"]:
+        nested=obj.get("nested",[])
+        require(type(nested) is list,"unreviewed nested use")
+        children=set()
+        for child in nested:
+            require(type(child) is list and len(child)==3 and type(child[2]) is list,
+                    "unknown nested attributes")
+            insert,definition,attrs=child
+            role=obj["definition"],definition
+            require(handle(insert)==insert and handle(definition)==definition
+                    and definition!=obj["definition"] and insert not in children
+                    and roles.setdefault(insert,role)==role and seen.setdefault(insert,attrs)==attrs,
+                    "unbound nested instance")
+            children.add(insert)
+            definitions.add(definition)
+            ids=set()
+            for attr in attrs:
+                require(type(attr) is dict and attr.keys()<={"h","k","v","flags","owner"}
+                        and attr.get("owner",insert)==insert and handle(attr.get("h"))==attr["h"]
+                        and attr["h"] not in ids and roles.setdefault(attr["h"],(insert,None))==(insert,None),
+                        "competing nested attribute")
+                ids.add(attr["h"])
+            if obj["h"] in involved and attrs:
+                require(obj["kind"]=="socket" and obj.get("tag")=="X1" and len(attrs)==1
+                        and attrs[0].get("flags")=="9" and attrs[0].get("k")=="A"
+                        and attrs[0].get("v")=="带保护接点暗装插座","competing nested service")
+    require(definitions.isdisjoint(roles) and occupied.isdisjoint(definitions|roles.keys()),
+            "nested identity collision")
+    occupied.update(definitions|roles.keys())
+
+
+def _inventory(q,ds,groups,f):
+    chain={s["h"] for s in f["sections"]}
     # Do not let view-level contrary claims disappear inside a fresh source hash.
     scope=q["scope"]
     flags={"prior","occupied","conflicts","openings"}
@@ -219,9 +284,19 @@ def _inventory(q,ds,groups,chain):
     boxes={}
     occupied={scope["frame"],*scope["parent"]}
     occupied.update(x["h"] for table in ("devices","arrows","wires","rows") for x in q[table])
-    occupied.update(x["definition"] for x in q["devices"])
+    _nested(q,involved,occupied)
+    from dwelling_book import _context
     for obj in q["devices"]:
         h=obj["h"]
+        require(type(obj.get("attributes",[])) is list,"missing attributes")
+        for attr in obj.get("attributes",[]):
+            require(type(attr) is dict and attr.keys()<={"h","k","v","flags","owner"} and attr.get("owner",h)==h
+                    and handle(attr.get("h"))==attr["h"] and attr["h"] not in occupied,
+                    "competing attribute identity")
+            occupied.add(attr["h"])
+        if "transform" in obj:
+            frame={k:v for k,v in scope.items() if k not in ("dwelling","layout","panel","panel_ref","floor")}
+            _context(obj,frame,obj.get("owner"),D(str(obj["p"][2])))
         if h not in involved:
             continue
         box=members[h]["box"] if h in members else obj.get("box")
@@ -232,32 +307,49 @@ def _inventory(q,ds,groups,chain):
             require(obj["tag"]==("照明配电箱" if obj["kind"]=="panel" else "X1"),
                     "device label outside reviewed ordinary service")
         tags=set()
-        require(type(obj.get("attributes",[])) is list,"missing attributes")
         for attr in obj.get("attributes",[]):
-            require(set(attr)<=set("h k v flags owner".split()) and attr.get("owner",h)==h
+            require(set(attr)<=set("h k v flags owner".split())
                     and attr.get("k") in ("A","REMARK") and attr["k"] not in tags
-                    and handle(attr["h"])==attr["h"] and attr["h"] not in occupied
                     and (obj.get("tag")==attr.get("v") and text(attr.get("v"))
                          if attr["k"]=="A" else attr.get("v")==""),
                     "unbound or competing attribute")
-            occupied.add(attr["h"])
             tags.add(attr["k"])
+    positions={tuple(d["p"]) for d in q["devices"] if d["h"] in involved}
+    positions.update(tuple(p) for w in q["wires"] if w["h"] in chain for p in (w["v"][0],w["v"][-1]))
     for obj in q["devices"]:
-        if obj["h"] not in involved and obj["area"]==scope["layout"]:
-            require(obj.get("box") not in boxes,"other device claims this box")
+        if obj["h"] not in involved:
+            for g in groups:
+                if (obj.get("spacing_source")==g["spacing"] and obj.get("wall")==g["wall"]
+                        and obj.get("side")==g["side"]):
+                    for key,scale in (("station_mm",1),("station_m",1000)):
+                        if key in obj:
+                            require(all(number(obj[key])*scale!=number(d["station_mm"]) for d in g["members"]),
+                                    "competing wall station")
+            require(tuple(obj["p"]) not in positions,"competing insertion at served device")
+            _outside(obj,boxes,involved)
     extras=[x["p"] for x in q["devices"] if x["h"] in members and x["h"] not in ds]
     for w in q["wires"]:
         if w["h"] in chain:
             continue
         require(not any(pt in extras for pt in (w["v"][0],w["v"][-1])),
                 "unallocated line at adjacent socket")
-        for key in ("prior","conflicts","occupied"):
-            require(type(w.get(key,[])) is list,"unknown competing allocation")
-            for claim in w.get(key,[]):
-                require(type(claim) is dict and ("box" in claim or "device" in claim)
-                        and (w["area"] not in (scope["layout"],"boundary") or claim.get("box") not in boxes)
-                        and claim.get("device") not in involved,
-                        "other line claims a served box")
+        hits=[x for x in q["hits"] if x["edge"]==w["h"]]
+        if (any(hit["device"]==scope["panel_ref"] for hit in hits)
+                or "panel_ref" in w and handle(w["panel_ref"])==scope["panel_ref"]):
+            require(all(x.get(k)!="WL2" for x in [w,*hits] for k in ("service","circuit")),
+                    "competing outlet on the same panel")
+        _outside(w,boxes,involved)
+    for hit in q["hits"]:
+        if hit["edge"] not in chain:
+            # A panel may legitimately feed another circuit. Explicit occupancy
+            # claims on that contact still have to be disjoint.
+            _outside({k:v for k,v in hit.items() if k!="device"},boxes,involved)
+    for a in q["arrows"]:
+        if a["h"]!=f["subject"]["arrow"]:
+            _outside(a,boxes,involved)
+    for row in q["rows"]:
+        if row["h"]!=f["subject"]["row"]["h"]:
+            _outside(row,boxes,involved)
 
 
 def _route_claims(q,chain,f,ds,groups):
@@ -324,12 +416,15 @@ def _groups(q,book,f,ds,groups):
         if k not in claimed:
             obj = symbols[k]
             _location(obj,scope,d)
-    _inventory(q,ds,groups,tuple(s["h"] for s in f["sections"]))
+    _inventory(q,ds,groups,f)
     return runs
 
 
 def settle(observation,pin,chain,review,seal,placement,placement_pin):
     """Closed chain only. Side branches remain visible through feed()."""
+    require(type(chain) in (list,tuple) or isinstance(chain,Iterator),"ordered components required")
+    chain=tuple(chain)
+    observation=deepcopy(observation)
     a = deepcopy(placement)
     fields(a,"feed devices allowance prior gaps groups sources levels")
     f = feed(observation,pin,chain,review,seal)

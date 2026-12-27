@@ -4,14 +4,14 @@ from copy import deepcopy
 
 from dwelling_book import index_view, _context
 from decimal import Decimal
-from socket_budget import fields, text, digest, key_of, require
+from socket_budget import residence, fields, text, digest, key_of, require
 
 
 def inventory(request,pin):
     q = deepcopy(request)
     fields(q,"views location layout dwelling cards")
     require(pin==key_of(q) and type(q["views"]) is list and q["views"] and type(q["cards"]) is list
-            and text(q["layout"]) and text(q["dwelling"]) and q["layout"]!="boundary",
+            and residence(q["layout"]) and text(q["dwelling"]),
             "unbound placement")
     scope = q["views"][0]["scope"]
     books, devices, instances = {}, {}, set()
@@ -32,6 +32,9 @@ def inventory(request,pin):
             _context(obj,s,owner,Decimal(str(p[2])))
             if obj["area"] in (q["layout"],"boundary"):
                 require(obj.get("dwelling",q["dwelling"])==q["dwelling"], "wrong dwelling")
+            else:
+                require(all(obj.get(k)!=q["dwelling"] for k in ("dwelling","scope")),
+                        "classification hides a household observation")
             h = obj["h"]
             k = (s["snapshot"],tuple(s["parent"]),h)
             require(k not in instances,"replayed object")

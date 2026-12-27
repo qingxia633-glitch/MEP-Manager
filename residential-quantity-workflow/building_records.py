@@ -22,6 +22,8 @@ def _join(path, x):
     base=plan["basis"]
     if x["stock"] in ("wire","cable") and x["kind"]!="reserve":
         require(base["wire_count"]==x["n"],"different bundle")
+    if x["kind"]!="horizontal":
+        require(sorted(map(Fraction,x["interval"]))==[0,1],"partial interval on whole event")
     if x["kind"]=="reserve":
         items=[i for i in base["extras"] if "reserve:"+i["id"]==x["axis"]]
         require(len(items)==1 and D(items[0]["m"])==D(x["m"]),"unknown nonphysical reserve")
@@ -187,6 +189,8 @@ def _unit(q, clock):
                 if part["stock"] in ("wire","cable"):
                     a,b=sorted(map(Fraction,part["interval"]))
                     debit=part["owner"] if part["kind"]=="horizontal" else (part["owner"],part["axis"])
+                    if part["kind"] in ("drop","box"):
+                        debit=("vertical",part["axis"].split(":",1)[1])
                     intervals=charged.setdefault(debit,[])
                     require(all(a>=v or b<=u for u,v in intervals),"multiple bundles on one design count")
                     intervals.append((a,b))
@@ -214,13 +218,14 @@ def _level(unit, reg, plan, schedule):
     if schedule is None:
         return None
     s = unit["scope"]
+    from socket_budget import text
     row = schedule["rows"][s["floor"]]
     target = reg["target"]
     require(all(schedule[k] == target[k] for k in ("building", "project_id", "datum"))
             and schedule["unit"] in ("m", "mm") and digest(schedule["source"])
             and row["position"] == unit["reference"] and row["registration"] == reg["proof"]
             and row["design"] == plan["basis"]["source"] and row["floor"] == s["floor"]
-            and row["scope"] == key_of(s) and _text(row["storey"]) and digest(row["source"]),
+            and row["scope"] == key_of(s) and text(row["storey"]) and digest(row["source"]),
             "unbound level schedule")
     scale = 1000 if schedule["unit"] == "mm" else 1
     values = [row[k] for k in ("finish", "top", "resolution")]
@@ -360,7 +365,10 @@ def batch(requests, pins, *, metrics=None, schedule=None, schedule_pin=None):
                     if row["device"]:
                         ids.append(("vertical",handle(row["device"])))
                     for role,event in ids:
-                        bucket=charges.setdefault((s["snapshot"],row["stock"],role,event),{})
+                        # A single terminal cannot belong to two simultaneous units,
+                        # even when they submit different material accounts.
+                        material=None if role=="vertical" else row["stock"]
+                        bucket=charges.setdefault((s["snapshot"],material,role,event),{})
                         for other,prior in bucket.items():
                             if other!=k and not _separate(prior,seat):
                                 can_sum=False

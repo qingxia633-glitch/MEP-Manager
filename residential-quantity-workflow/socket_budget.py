@@ -18,12 +18,16 @@ def text(s):
             s.casefold() not in {"pending","unknown","null","none","tbd","待核","未决","未知"})
 
 
+def residence(layout):
+    return text(layout) and layout.casefold() not in {"boundary","joint","public","platform"}
+
+
 def subject(q, pin, chain):
     """Recreate the source tuple independently of the proposed policy."""
     trial = socket_trial(q, pin, chain)
     s = q["scope"]
     row = trial["row"]
-    require(text(s.get("dwelling")) and row["label"] == "WL2" and row["purpose"] == "普通插座+弱电箱电源"
+    require(residence(s["layout"]) and text(s["floor"]) and text(s.get("dwelling")) and row["label"] == "WL2" and row["purpose"] == "普通插座+弱电箱电源"
             and row["laying"] == "FC/WC" and row["pipe"] == "RPE25" and row["model"] == "BV"
             and row["size"] == "4" and row["n"] == 3 and text(row["sheet"])
             and all(handle(row[k]) == row[k] for k in ("panel_h","frame","h")), "different service")
@@ -45,11 +49,19 @@ def subject(q, pin, chain):
     require(row["traces"][row["label"]][-1] == row["h"] and len(cells)==len(set(cells)),
             "ambiguous system cell")
     book = index_view(q,pin)
+    devices = {d["h"]:d for d in q["devices"]}
+
+    def competes(w,arrow):
+        hits=[x for x in q["hits"] if x["edge"]==w["h"]]
+        linked=[w,arrow,*hits,*(devices[x["device"]] for x in hits)]
+        return (w["area"]==s["layout"] or any(x["device"]==s["panel_ref"] for x in hits)
+                or any(x.get("dwelling")==s["dwelling"] or x.get("scope")==s["dwelling"]
+                       or "panel_ref" in x and handle(x["panel_ref"])==s["panel_ref"] for x in linked))
+
     require(sum(1 for x in q["rows"] if x["label"]=="WL2" and x["panel"]==s["panel"])==1
             and sum(1 for a in q["arrows"] if a["label"]=="WL2"
-                    and any(w["area"]==s["layout"] and w["h"] in book["targets"][a["h"]]
+                    and any(w["h"] in book["targets"][a["h"]] and competes(w,a)
                             for w in q["wires"]))==1, "ambiguous feed")
-    devices = {d["h"]:d for d in q["devices"]}
     paths = []
     for leg in trial["legs"]:
         h = leg["route"]
