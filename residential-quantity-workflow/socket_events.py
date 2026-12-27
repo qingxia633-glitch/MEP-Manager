@@ -22,7 +22,7 @@ def _verify(q,pin,keys):
 def _box_key(label):
     # Possible aliases must not prove disjoint occupancy. Do not merge or rewrite the labels.
     require(private_name(label) and not any(c.isspace() or c.isdecimal() and not c.isascii() for c in label), "unknown enclosure")
-    return re.sub(r"0+(?=[0-9])", "", label.casefold())
+    return re.sub(r"(?<![0-9])0+(?=[0-9])", "", label.casefold())
 
 
 def group(request,pin):
@@ -71,7 +71,7 @@ def group(request,pin):
                     wire_m=str(length*3) if segments else None,actual_spacing=None,formal=None)
 
 
-def vertical(p,pin):
+def _placement(p,pin):
     fields(p,"device floor local wall room entry_mm side datum reference floor_row finish_m slab_m height_m type port method "
              "sources prior conflicts")
     require(type(p["entry_mm"]) is list and len(p["entry_mm"])==3
@@ -84,6 +84,10 @@ def vertical(p,pin):
             and handle(p["device"])==p["device"] and p["type"] in ("panel","socket")
             and p["port"] in ("bottom","top","side","center") and p["reference"]==p["port"]
             and all(text(p[k]) for k in ("floor","local","side","datum")), "unknown effective opening")
+
+
+def vertical(p,pin):
+    _placement(p,pin)
     with localcontext(Context(prec=220)):
         height = number(p["height_m"])
         rise = number(p["finish_m"])+height-number(p["slab_m"])
@@ -138,7 +142,7 @@ def _exclusive(q,chain,devices):
             for d in contacts:
                 # Full mode requires the reviewed opening and the native end
                 # to coincide. Symbol contacts alone only support feed().
-                require(symbols[d]["p"]==w["v"][-i] and key_of(devices[d]["entry_mm"])==key_of(w["v"][-i]),
+                require(symbols[d]["p"]==w["v"][-i] and devices[d]["entry_mm"]==w["v"][-i],
                         "unreviewed port projection")
     for w in q["wires"]:
         if w["h"] in chain:
@@ -160,7 +164,7 @@ def _measures(obj,name,expected):
             require(number(obj[name+unit])==expected*factor,"contradictory "+name)
 
 
-def _location(obj,scope,d,member=None):
+def _location(obj,scope,d,member=None,*,partial=False):
     # A view supplies insertions, not as-built elevations or socket pitches.
     # The additional wall boxes use the same local floor, not the feed port's height.
     extra = member is not None and obj["h"]!=d["device"]
@@ -183,7 +187,11 @@ def _location(obj,scope,d,member=None):
         keys.add("local")
     require(all(key_of(obj[k])==key_of(expected[k]) for k in expected.keys() & obj.keys()),
             "different terminal observation")
-    height = number(member["bottom_m"] if member else d["height_m"])
+    if partial and not member and d["height_m"] is None:
+        require(not {"height_m","height_mm","bottom_m","bottom_mm"} & obj.keys(),"unbound height")
+        height = None
+    else:
+        height = number(member["bottom_m"] if member else d["height_m"])
     for k,value in (("height",height),("finish",number(d["finish_m"])),("slab",number(d["slab_m"]))):
         _measures(obj,k,value)
         keys.update((k+"_mm",k+"_m"))
@@ -226,7 +234,7 @@ def _competing_claim(record, boxes, devices):
 
 def _outside(record, boxes, devices):
     _competing_claim(record,boxes,devices)
-    require(not record.keys() & {"pipe_id","bundle","route","cores","reserve","vertical","material"}
+    require(not record.keys() & {"pipe_id","bundle","route","cores","reserve","allowance","events","vertical","material"}
             and record.get("openings",[])==[], "unresolved outside debit")
     for key in ("prior","conflicts","occupied"):
         claims=record.get(key,[])
@@ -235,6 +243,14 @@ def _outside(record, boxes, devices):
             require(type(claim) is dict and claim and claim.keys()<={"box","device"},
                     "unscoped competing allocation")
             _competing_claim(claim,boxes,devices)
+
+
+def _ordinary_nested(obj,insert,attrs):
+    if attrs:
+        require(obj["kind"]=="socket" and obj.get("tag")=="X1" and len(attrs)==1
+                and attrs[0].get("flags")=="9" and attrs[0].get("k")=="A"
+                and attrs[0].get("owner",insert)==insert
+                and attrs[0].get("v")=="带保护接点暗装插座","competing nested service")
 
 
 def _nested(q,involved,occupied):
@@ -269,10 +285,8 @@ def _nested(q,involved,occupied):
                         and attr["h"] not in ids and roles.setdefault(attr["h"],(insert,None))==(insert,None),
                         "competing nested attribute")
                 ids.add(attr["h"])
-            if obj["h"] in involved and attrs:
-                require(obj["kind"]=="socket" and obj.get("tag")=="X1" and len(attrs)==1
-                        and attrs[0].get("flags")=="9" and attrs[0].get("k")=="A"
-                        and attrs[0].get("v")=="带保护接点暗装插座","competing nested service")
+            if obj["h"] in involved:
+                _ordinary_nested(obj,insert,attrs)
     require(definitions.isdisjoint(roles) and occupied.isdisjoint(definitions|roles.keys()),
             "nested identity collision")
     occupied.update(definitions|roles.keys())
@@ -323,8 +337,9 @@ def _inventory(q,ds,groups,f,book):
                          if attr["k"]=="A" else attr.get("v")==""),
                     "unbound or competing attribute")
             tags.add(attr["k"])
-    positions={tuple(d["p"]) for d in q["devices"] if d["h"] in involved}
-    positions.update(tuple(p) for w in q["wires"] if w["h"] in chain for p in (w["v"][0],w["v"][-1]))
+    from dwelling_book import _end
+    positions={_end(d["p"]) for d in q["devices"] if d["h"] in involved}
+    positions.update(_end(p) for w in q["wires"] if w["h"] in chain for p in (w["v"][0],w["v"][-1]))
     for obj in q["devices"]:
         if obj["h"] not in involved:
             for g in groups:
@@ -336,18 +351,18 @@ def _inventory(q,ds,groups,f,book):
                         if key in obj:
                             require(all(number(obj[key])*scale!=number(d["station_mm"]) for d in g["members"]),
                                     "competing wall station")
-            require(tuple(obj["p"]) not in positions,"competing insertion at served device")
+            require(_end(obj["p"]) not in positions,"competing insertion at served device")
             if obj.get("entry_mm") is not None:
                 entry=obj["entry_mm"]
                 require(type(entry) is list and len(entry)==3
                         and all(type(v) in (float,int) and D(str(v)).is_finite() for v in entry)
-                        and tuple(entry) not in positions,"competing opening at served device")
+                        and _end(entry) not in positions,"competing opening at served device")
             _outside(obj,boxes,involved)
-    extras=[x["p"] for x in q["devices"] if x["h"] in members and x["h"] not in ds]
+    extras={_end(x["p"]) for x in q["devices"] if x["h"] in members and x["h"] not in ds}
     for w in q["wires"]:
         if w["h"] in chain:
             continue
-        require(not any(pt in extras for pt in (w["v"][0],w["v"][-1])),
+        require(not any(_end(pt) in extras for pt in (w["v"][0],w["v"][-1])),
                 "unallocated line at adjacent socket")
         hits=[x for x in q["hits"] if x["edge"]==w["h"]]
         terminals={hit["device"] for hit in hits}
@@ -392,7 +407,7 @@ def _route_claims(q,chain,f,ds,groups):
     require(all(x in ("220V","230V") and x==powers[0] for x in powers),"competing voltage")
 
 
-def _groups(q,book,f,ds,groups):
+def _groups(q,book,f,ds,groups,*,partial=False):
     symbols = {d["h"]:d for d in q["devices"]}
     scope = q["scope"]
     claimed = set()
@@ -436,7 +451,7 @@ def _groups(q,book,f,ds,groups):
     for k,d in ds.items():
         if k not in claimed:
             obj = symbols[k]
-            _location(obj,scope,d)
+            _location(obj,scope,d,partial=partial)
     _inventory(q,ds,groups,f,book)
     return runs
 

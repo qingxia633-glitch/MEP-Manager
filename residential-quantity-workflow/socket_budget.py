@@ -14,11 +14,8 @@ def fields(row, expected):
     require(type(row) is dict and set(row) == set(expected.split()), "unexpected record")
 
 
-def subject(q, pin, chain):
-    """Recreate the source tuple independently of the proposed policy."""
-    trial = socket_trial(q, pin, chain)
+def ordinary_service(q, pin, row):
     s = q["scope"]
-    row = trial["row"]
     require(residence(s, s["layout"], s.get("dwelling")) and private_name(s["panel"])
             and row["label"] == "WL2" and row["purpose"] == "普通插座+弱电箱电源"
             and row["laying"] == "FC/WC" and row["pipe"] == "RPE25" and row["model"] == "BV"
@@ -52,14 +49,25 @@ def subject(q, pin, chain):
                        or "panel_ref" in x and handle(x["panel_ref"])==s["panel_ref"] for x in linked))
 
     def same_panel(x):
-        return (x["panel"]==s["panel"] or
-                x.get("source")==row["source"] and x.get("sheet")==row["sheet"]
+        return (x["panel"]==s["panel"] or x.get("dwelling")==s["dwelling"] or
+                x.get("scope")==s["dwelling"] or
+                "panel_ref" in x and handle(x["panel_ref"])==s["panel_ref"] or
+                x.get("source")==row["source"]
                 and handle(x.get("frame"))==row["frame"] and handle(x.get("panel_h"))==row["panel_h"])
 
     require(sum(1 for x in q["rows"] if x["label"]=="WL2" and same_panel(x))==1
             and sum(1 for a in q["arrows"] if a["label"]=="WL2"
                     and any(w["h"] in book["targets"][a["h"]] and competes(w,a)
                             for w in q["wires"]))==1, "ambiguous feed")
+    return book, devices
+
+
+def subject(q, pin, chain):
+    """Recreate the source tuple independently of the proposed policy."""
+    trial = socket_trial(q, pin, chain)
+    book, devices = ordinary_service(q,pin,trial["row"])
+    s = q["scope"]
+    row = trial["row"]
     paths = []
     for leg in trial["legs"]:
         h = leg["route"]

@@ -12,7 +12,7 @@ _STATE = re.compile(
     r"(?:尚?未(?:知|决|定|明|核|查|确认|复核|分配|划分|明确|确定|定位|解析|提供|审核|绑定|指定|验证|落实|设置|填写|标注|归属|识别)|尚?待|不[可]?确|不明|不详|无数据|暂缺|无依据).*|无|n\.?a\.|"
     r"not(?:resolved|allocated|available|applicable|specified|determined|defined))"
 )
-_AREA = re.compile(r"户界|临界|边界|公[共区用]|平台|共用|公摊|(?<![a-z])(?:boundary|joint|common|public|platform|shared)(?![a-z])")
+_AREA = re.compile(r"户界|临界|边界|公[共区用]|平台|共用|共享|共有|非住宅|非居住|公摊|(?<![a-z])(?:boundary|joint|common|public|platform|shared|(?:non|not)[-_ ]?residential)(?![a-z])")
 
 
 def description(s):
