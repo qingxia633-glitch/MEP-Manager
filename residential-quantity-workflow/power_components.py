@@ -9,7 +9,7 @@ import re
 from math import dist
 
 from contacts import CONTACT_EPSILON, residual
-from dwelling_book import _end, _segment
+from dwelling_book import _end, _segment, index_view
 from power_schedule import query as schedule
 from residential_identity import residence
 from socket_budget import fields, require, digest, key_of, handle
@@ -607,6 +607,18 @@ def _measure(feed, report, view, intervals, used, bound, terminals):
     panel, = [d for d in view["devices"] if d["h"]==s["panel_ref"]]
     _admit(panel,bound[s["panel_ref"]],row,"panel")
     competing = set()
+    # Pools limit requested quantities, never the evidence for competing feeds.
+    if any(a["h"] != feed["leader"] for a in view["arrows"]):
+        plan = dict(view, rows=[])
+        book = index_view(plan, key_of(plan))
+        nodes = {tuple(end):node for node in book["nodes"] for end in node}
+        network = {w["h"]:dict(native=w,devices=book["contacts"][w["h"]],
+                               nodes=[nodes[w["h"],i] for i in (0,1)]) for w in view["wires"]}
+        for leader,hits in book["targets"].items():
+            if leader != feed["leader"]:
+                for h in hits:
+                    for side in (0,1):
+                        competing.update(_continuous(network,h,side,probe=True))
     for other in report["pools"]:
         if other is pool or other["sheet"]!=s["sheet"]:
             continue
