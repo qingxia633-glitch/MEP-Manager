@@ -11,7 +11,7 @@ from math import dist
 from contacts import CONTACT_EPSILON, residual
 from dwelling_book import _end, _segment
 from power_schedule import query as schedule
-from residential_identity import residence, text
+from residential_identity import residence
 from socket_budget import fields, require, digest, key_of, handle
 from socket_events import number, group
 from tree_projection import study
@@ -67,6 +67,13 @@ def _mapped(data, report, view):
             and survey["outlets"] == key_of([q["pools"],q["inventory"]["cards"],data["decision"]])
             and survey["views"] == {v["scope"]["sheet"]:key_of(v) for v in views},
             "changed observation register")
+    if data["feeds"]:
+        _declarations(q,view)
+        if "placement" not in q:
+            require(survey["source"]==q["inventory_pin"], "unlinked inventory")
+        elif any(f["arm"] is None for f in data["feeds"]):
+            require(all(f["source"]==survey["source"] for f in data["feeds"] if f["arm"] is None),
+                    "different external survey")
     for v in views:
         names = "project building floor revision sheet frame unit snapshot space underlay origin inner boundary parent layout panel panel_ref dxf"
         require(set(v) <= set("scope wires devices hits arrows rows other".split())
@@ -90,6 +97,190 @@ def _attributes(owner, attrs):
         require(set(a) <= {"h","k","v","flags","owner"} and a.get("owner",owner)==owner,
                 "conflicting attribute owner")
     return [a["h"] for a in attrs]
+
+
+def _declarations(q, view):
+    """A shared block member can reappear under another insert, never as an edge."""
+    seen, definitions = {}, set()
+    def declare(h, role, shared=False):
+        require(handle(h)==h and h not in definitions and
+                (h not in seen or shared and seen[h] == role), "occupied native identity")
+        seen[h] = role
+
+    def reference(h):
+        require(handle(h)==h and h not in seen, "entity used as definition")
+        definitions.add(h)
+
+    for h in q["raw"]:
+        declare(h,"diagram")
+    for v in q["inventory"]["views"]:
+        if v["scope"]["snapshot"] != view["scope"]["snapshot"]:
+            continue
+        declare(v["scope"]["frame"],"sheet")
+        if v["scope"].get("underlay"):
+            declare(v["scope"]["underlay"],"reference")
+        for w in v["wires"]:
+            declare(w["h"],"edge")
+            reference(w["owner"])
+        for d in v["devices"]:
+            declare(d["h"],"device")
+            reference(d["owner"])
+            reference(d["definition"])
+            for a in d["attributes"]:
+                declare(a["h"],"attribute")
+            children = set()
+            for child, target, attrs in d.get("nested",[]):
+                require(child not in children and target not in (d["definition"],d["owner"]),
+                        "ambiguous nested placement")
+                children.add(child)
+                reference(target)
+                declare(child,(d["definition"],target,key_of(attrs)),True)
+                require(len(attrs)==len({a["h"] for a in attrs}),"duplicate member")
+                for a in attrs:
+                    declare(a["h"],(child,key_of(a)),True)
+        for hit in v["hits"]:
+            path = hit["path"]
+            for i in range(2,len(path)-1,2):
+                reference(path[i+1])
+                if i==2:
+                    require(seen.get(path[i],())[:2]==(path[i-1],path[i+1]),
+                            "unmapped nested witness")
+                else:
+                    declare(path[i],(path[i-1],path[i+1]),True)
+            declare(path[-1],("contact",path[-2]),True)
+
+
+def _bindings(q, view):
+    """Candidate aliases must agree with the independent locator-to-plan projection."""
+    inv = q["inventory"]
+    s = view["scope"]
+    loc, = [v for v in inv["views"] if v["scope"]["sheet"]==inv["location"]]
+    src = {d["h"]:d for d in loc["devices"]}
+    if inv["location"]==s["sheet"]:
+        return {c["id"]:(c,src[c["id"]]) for c in inv["cards"]}
+    require(all(loc["scope"][k]==s[k] for k in ("snapshot","parent","dxf")),
+            "missing common locator frame")
+    dst = {d["h"]:d for d in view["devices"]}
+    candidates = {}
+    anchors = set()
+
+    def closest(a,b,domain):
+        gap = dist(a["local"],b["local"])
+        return all(gap+CONTACT_EPSILON < dist(a["local"],d["local"])
+                   for d in domain if d is not b and d["area"]==s["layout"]
+                   and d["kind"]==b["kind"] and d["definition"]==b["definition"])
+
+    for c in inv["cards"]:
+        a = src[c["id"]]
+        for alias in c["aliases"]:
+            if alias["view"] != s["sheet"]:
+                continue
+            b = dst[alias["h"]]
+            if (a["area"]==s["layout"] and a["p"][2]==b["p"][2]==0
+                    and a["kind"]==b["kind"] and a.get("tag")==b.get("tag")
+                    and a["definition"]==b["definition"]
+                    and all(a["transform"][k]==b["transform"][k] for k in
+                            ("definition","rotation","base","normal","scale"))):
+                shift = tuple(x-y for x,y in zip(a["local"],b["local"],strict=True))
+                if not (closest(a,b,dst.values()) and closest(b,a,src.values())):
+                    continue
+                pair = b["h"],c["id"]
+                candidates[pair] = (shift,c,a)
+                if (a["kind"]=="socket" and c["system"] in (None,"power","强电")
+                        and (c["model"],c["category"]) in
+                        (("X","socket"),("X1","socket"),("X1","普通五孔插座"),("X1","X1 弱电箱内电源候选"))
+                        and a.get("nested")==b.get("nested")):
+                    try:
+                        for item in (a,b):
+                            _symbol(item,c["model"],"anchor")
+                    except ValueError:
+                        continue  # Unresolved background cannot vote on another assignment.
+                    anchors.add(pair)
+    fixed = {}
+    for (h,k),(shift,c,a) in candidates.items():
+        if h==s["panel_ref"]:
+            match = dist(a["local"],dst[h]["local"]) <= CONTACT_EPSILON
+        else:
+            # At least two other, distinct socket positions must corroborate this shift.
+            peers = [(src[j]["local"],dst[i]["local"]) for (i,j),(v,_,_) in candidates.items()
+                     if i!=h and j!=k and (i,j) in anchors
+                     and dist(shift,v)<=CONTACT_EPSILON
+                     and dist(src[j]["local"],a["local"])>CONTACT_EPSILON
+                     and dist(dst[i]["local"],dst[h]["local"])>CONTACT_EPSILON]
+            match = any(dist(l,r)>CONTACT_EPSILON and dist(p,t)>CONTACT_EPSILON
+                        for (l,p),(r,t) in combinations(peers,2))
+        if match:
+            fixed.setdefault(h,[]).append((c,a))
+    return {h:p[0] for h,p in fixed.items() if len(p)==1}
+
+
+def _symbol(d, model, role):
+    # Only the supported insert dialect. A hidden generic nested symbol is
+    # meaningful in conjunction with its *own* display attribute.
+    cabinet = role in ("panel","host")
+    layer = d.get("layer","").split("$")[-1]
+    require("layer" not in d or layer == ("EQUIP-箱柜" if cabinet else "EQUIP-插座"),
+            "foreign device layer")
+    require(d.get("xd",{}) in ({},{"1001":["switchboard" if cabinet else "socket"],"1000":["T"]}),
+            "competing device data")
+    tag = d.get("tag")
+    attrs = d["attributes"]
+    require(all((a["k"]=="A" and a["v"]==tag and a["flags"]=="1")
+                or (a["k"]=="REMARK" and a["v"]=="")
+                or (role=="host" and a["k"]=="$TEXT$" and a["flags"]=="0" and a["v"]=="DD")
+                for a in attrs) and len({a["k"] for a in attrs})==len(attrs),
+            "opposing device attribute")
+    if role=="host":
+        require(tag=="DD" or tag in ("仪表箱","20kV开关柜","电源自动切换箱")
+                and any(a["k"]=="$TEXT$" for a in attrs), "different box")
+    elif model=="CT":
+        require(tag in ("","CT") and d.get("nested"), "unwitnessed bedside outlet")
+    else:
+        require(tag==model or model=="X" and tag is None, "different device model")
+    children = d.get("nested",[])
+    visible = {"CT":"CT","X7":"B","X8":"Y","X9":"C"}
+    require((model not in visible or children) and len(children)<=1 and (not children or model not in ("X","DD")),
+            "unverified nested role")
+    for _,_,items in children:
+        labels = {a["k"]:(a["v"],a["flags"]) for a in items}
+        require(len(labels)==len(items) and
+                ((not labels and model not in visible) or
+                 (model in visible and labels=={"A":("空调插座","1"),
+                    "$TEXT$":(visible[model],"0")}) or
+                 (model=="X1" and labels=={"A":("带保护接点暗装插座","9")})),
+                "conflicting nested symbol")
+
+
+def _admit(d, binding, row, role):
+    card, loc = binding
+    model = card["model"]
+    accepted = {
+        "panel": {"X":("panel",), "照明配电箱":("配电箱",)},
+        "host": {"DD":("DD","DD弱电箱候选")},
+        "supply": {"X1":("socket","普通五孔插座","X1 弱电箱内电源候选")},
+        "普通插座+弱电箱电源": {"X1":("socket","普通五孔插座"),"CT":("床头柜插座",)},
+        "厨房插座": {"X":("socket",),"X7":("冰箱三孔插座",),"X8":("油烟机三孔插座",),
+                   "X9":("厨房五孔插座",)},
+        "空调室外机": {"X":("socket",),"接线盒":("接线盒，室外机候选",)}
+    }
+    # A DD enclosure is the height reference only. Its five-pin feed must
+    # independently pass the electrical endpoint checks and the 1A study.
+    require(card["system"] in ((None,"power","weak","弱电") if role=="host" else (None,"power","强电"))
+            and card["circuit"] in (None,row["label"])
+            and card["category"] in accepted[role].get(model,()),
+            "conflicting service, equipment or circuit")
+    require(card["contract"] is None and (role=="supply" or card["installation"] is None), "different installation")
+    parts = {"panel":"箱体，不推底盒","host":"箱体，不推底盒","supply":"DD内配套待核",
+             "空调室外机":"接线盒，核设备配套"}
+    require(card["part"] in (None,"outlet",parts.get(role,"插座盒候选"))
+            or role=="supply" and card["part"]=="插座盒候选","competing hardware")
+    kind = ("panel" if role=="panel" else "socket" if model in ("X","X1") else "other")
+    require(d["p"][2]==loc["p"][2]==0 and d["kind"]==loc["kind"]==kind and d.get("nested")==loc.get("nested")
+            and d.get("installation_z") is None and loc.get("installation_z") is None,
+            "different endpoint evidence")
+    _symbol(d,model,role)
+    if loc is not d:
+        _symbol(loc,model,role)
 
 
 def _projection(view, locs, cards, dd, loc, arrivals):
@@ -173,7 +364,7 @@ def _ports(arm, q, view, report):
                 "explicit box connection needs review")
     authority = arm["reference"]
     fields(authority,"target source height_m panel_note location_card box_card walls")
-    require(digest(authority["source"]) and authority["target"] ==
+    require(digest(authority["source"]) and authority["source"]==arm["source"] and authority["target"] ==
             [s["panel_ref"],inv["location"],box,loc,dd,arm["note"],profile]
             and authority["panel_note"]==arm["study"]["panel"]["note"]
             and authority["location_card"]==key_of(report["devices"][loc]["evidence"])
@@ -186,7 +377,7 @@ def _ports(arm, q, view, report):
     require(panel["installation"] is None and panel["height"] in (None,"见箱体原始资料，不能跨户照搬")
             and card["installation"] is None, "explicit panel or DD interface")
     power = report["devices"][loc]["evidence"]
-    require(all(c["system"] in (None,"power") for c in (power,card,panel))
+    require(all(c["system"] in (None,"power","强电") for c in (power,panel))
             and power["installation"] in (None,arm["note"]+"双尖端，箱内设置"),
             "different electrical system or socket position")
     if power["height"] is not None:
@@ -248,6 +439,13 @@ def _feed(feed, report, view):
             (row["size"],row["pipe"],row["laying"]) in allowed.get(service, ())
             and (service == "普通插座+弱电箱电源") == (feed["arm"] is not None),
             "unsupported system application")
+    require(re.fullmatch(r"(?:DB|ALh?[1-9][0-9]*)",row["panel"])
+            and re.fullmatch(r"WL[1-9][0-9]*",label)
+            and row["use"] in ((service,"socket") if feed["arm"] else (service,))
+            and re.fullmatch(r"(?:RCB[0O]-[1-9]\d*/1P\+N )?[CD][1-9]\d*(?:/[1-9]\d*mA)?",row["breaker"]),
+            "competing row purpose or breaker")
+    if feed["arm"]:
+        require(feed["source"]==feed["arm"]["datum"]["evidence"],"unbound feed datum")
     bg = feed["background"]
     if bg != {}:
         require(bg == {"1001":["linenum","ltype","ldm","lmeth","linst","lnoar","lnorm","weakwirenum"],
@@ -256,22 +454,27 @@ def _feed(feed, report, view):
     return row, pool
 
 
-def _continuous(edges, first, side):
+def _continuous(edges, first, side, *, probe=False):
     """Walk away from one endpoint. Never step through a device or invent a gap."""
     h = first
     route = []
     while True:
+        if probe and h in route:
+            return route
         require(h not in route, "loop")
         route.append(h)
         e = edges[h]
-        require(len(e["devices"][side]) <= 1, "competing device")
+        if not probe:
+            require(len(e["devices"][side]) <= 1, "competing device")
         joint = e["nodes"][side]
         if e["devices"][side] or len(joint) != 2:
             return route
         (k,i), = [x for x in joint if x != [h,side]]
         if k not in edges or edges[k]["devices"][i]:
             return route
-        require(edges[k]["native"]["v"][-i] == e["native"]["v"][-side], "open joint")
+        if edges[k]["native"]["v"][-i] != e["native"]["v"][-side]:
+            require(probe, "open joint")
+            return route
         h,side = k,1-i
 
 
@@ -313,13 +516,13 @@ def _outlet(terminal, cards, sheet):
     for card in possible:
         kind = "CT" if terminal["role"]=="CT" else "X1"
         require(card["model"] == kind and card["installation"] is None
-                and card["system"] in (None,"power"), "different outlet type")
+                and card["system"] in (None,"power","强电"), "different outlet type")
         if card["height"] is not None:
             m = re.fullmatch(r"底边([0-9.]+)",card["height"])
             require(m and number(m[1]) == number(terminal["height_m"]), "different outlet height")
 
 
-def _dd(arm, report, view, edges, first):
+def _dd(arm, report, view, edges, first, bound):
     fields(arm, "study box location socket legend rule contract ports floor note basis source exceptions arrivals datum reference")
     x, s, dd = arm["study"],view["scope"],arm["socket"]
     fields(x,"group floor panel source five ct weak")
@@ -374,7 +577,8 @@ def _dd(arm, report, view, edges, first):
                          and a["device"] != dd]
             require(terminal["area"] == s["layout"] and terminal["role"] in ("CT","five")
                     and terminal["device"] not in terminals, "ambiguous arm")
-            _outlet(terminal,cards,s["sheet"])
+            outlet = bound[terminal["device"]][0]
+            _outlet(terminal,{outlet["id"]:cards[outlet["id"]]},s["sheet"])
             terminals.add(terminal["device"])
             if terminal["device"] in arrivals:
                 vertical.append(_arrival(arrivals[terminal["device"]],terminal,view,trial,level,finish))
@@ -389,15 +593,36 @@ def _dd(arm, report, view, edges, first):
     return route, vertical, D(trial["if_one_reserve_m"]), trial
 
 
-def _measure(feed, report, view, intervals, used):
+def _measure(feed, report, view, intervals, used, bound, terminals):
     row,pool = _feed(feed,report,view)
     s, first = view["scope"],feed["first"]
     edges = {e["h"]:e for e in report["edges"] if e["h"] in pool["edges"]}
     if feed["arm"] is not None:
-        route,vertical,reserve,trial = _dd(feed["arm"],report,view,edges,first)
+        arm = feed["arm"]
+        require(bound[arm["socket"]][0]["id"]==arm["location"],"wrong power alias")
+        route,vertical,reserve,trial = _dd(arm,report,view,edges,first,bound)
     else:
         route = list(reversed(_continuous(edges,first,0)))+_continuous(edges,first,1)[1:]
         vertical,reserve,trial = [],None,None
+    panel, = [d for d in view["devices"] if d["h"]==s["panel_ref"]]
+    _admit(panel,bound[s["panel_ref"]],row,"panel")
+    competing = set()
+    for other in report["pools"]:
+        if other is pool or other["sheet"]!=s["sheet"]:
+            continue
+        # A tip may be separated from the shared outlet by uninterrupted drawing segments.
+        group = {e["h"]:e for e in report["edges"] if e["h"] in other["edges"]}
+        for points in other["landings"]:
+            competing.update(points)
+            for h in group.keys() & set(points):
+                for side in (0,1):
+                    competing.update(_continuous(group,h,side,probe=True))
+    require(competing.isdisjoint(route), "competing leader")
+    devices = {x["device"] for x in view["hits"] if x["edge"] in route} - {s["panel_ref"]}
+    require(devices.isdisjoint(terminals) and not any(
+            x["device"] in devices and x["edge"] in competing for x in view["hits"]),
+            "competing outgoing at terminal")
+    terminals.update(devices)
     _geometry(view,route)
     events = []
     cores = ("L","N","PE")
@@ -414,19 +639,24 @@ def _measure(feed, report, view, intervals, used):
     for h in route:
         e = edges[h]
         w = e["native"]
+        require(w["layer"]==edges[first]["native"]["layer"]
+                and w["layer"].split("$")[-1].upper() in ("W","POWER","WIRE-动力"),
+                "unsupported power route layer")
         require(w["area"] == s["layout"] and (h == first or not e["direct"])
                 and w["xd"] == feed["background"] and
                 all(len(end)<=1 and all(d["area"] == s["layout"] for d in end)
                     for end in e["devices"]), "unreviewed span")
         for end in e["devices"]:
             for device in end:
-                require(text(device["kind"]) and device["kind"] in {"panel","socket","other"}
-                        and ((device["kind"]=="panel") == (device["h"]==s["panel_ref"])),
-                        "unknown or competing device")
-                for name, card in report["devices"].items():
-                    claim = card["evidence"]
-                    if name == device["h"] or {"view":s["sheet"],"h":device["h"]} in claim["aliases"]:
-                        require(claim["circuit"] in (None,row["label"]), "conflicting device assignment")
+                h0 = device["h"]
+                require(device["p"][2]==w["v"][0][2] and all(
+                        len(hit["path"])<=5 and (len(hit["path"])==3 or
+                        hit["path"][2:4] in [x[:2] for x in device.get("nested",[])])
+                        for hit in view["hits"] if hit["edge"]==h and hit["device"]==h0),
+                        "unresolved endpoint plane or insert")
+                if h0!=s["panel_ref"]:
+                    role = "supply" if feed["arm"] and h0==feed["arm"]["socket"] else row["purpose"]
+                    _admit(device,bound[h0],row,role)
         for obj in [w,*(o for end in e["devices"] for o in end)]:
             require(all(obj.get(k,row["label"]) == row["label"] for k in ("service","circuit"))
                     and obj.get("installation_z") is None
@@ -480,14 +710,20 @@ def query(data, review):
             data = _read(data,review,"scope schedule feeds survey")
             report, view = _home(data)
             _mapped(data,report,view)
-            partial, intervals, used = {}, [], set()
+            partial, intervals, used, terminals = {}, [], set(), set()
             require(type(data["feeds"]) is list, "feed list required")
+            bound = _bindings(data["schedule"],view) if data["feeds"] else {}
             for feed in sorted(data["feeds"],key=lambda f:f["code"]):
                 code = feed["code"]
                 require(code not in partial, "repeated outgoing")
                 if feed["arm"] is not None:
                     _ports(feed["arm"], data["schedule"],view,report)
-                partial[code] = _measure(feed,report,view,intervals,used)
+                    box = feed["arm"]["box"]
+                    loc, = [v for v in data["schedule"]["inventory"]["views"]
+                            if v["scope"]["sheet"]==data["schedule"]["inventory"]["location"]]
+                    host, = [d for d in loc["devices"] if d["h"]==box]
+                    _admit(host,(report["devices"][box]["evidence"],host),report["rows"][code],"host")
+                partial[code] = _measure(feed,report,view,intervals,used,bound,terminals)
             covered = {h for p in partial.values() for h in p["edges"]}
             materials, locations = _ledger(partial,view)
             return dict(review=review,scope=data["scope"],partial=partial,observation=report,
@@ -518,12 +754,17 @@ def _wall(a, review):
     require(number(left["bottom_m"]) == number(right["bottom_m"]), "different wall heights")
     refs = [left["h"],right["h"]]
     links = g["arrivals"]+g["departures"]
+    def identity(h):
+        return int(h,16) if re.fullmatch("[0-9A-Fa-f]+",h) else h.casefold()
     x, old = a["existing"],a["replaces"]
+    occupied = {identity(h) for h in refs+links}
+    require(len(occupied)==len(refs)+len(links) and 0 not in occupied,
+            "repeated or invalid external port")
     require(type(old) is list and (not old or x is None), "competing histories")
     if x is not None:
         fields(x,"members source id path_m")
         require(x["members"] in (refs,refs[::-1]) and digest(x["source"])
-                and digest(x["id"]) and x["id"] not in links and number(x["path_m"])>0,
+                and digest(x["id"]) and identity(x["id"]) not in occupied and number(x["path_m"])>0,
                 "unverified existing connection")
         kind, change = "retained",D(0)
     else:
@@ -538,16 +779,18 @@ def _wall(a, review):
             kind = "replace"
             require(len(old)==2 and {v["device"] for v in old}==set(refs)
                     and {v["direction"] for v in old}=={"down","up"}
-                    and len({v["id"] for v in old})==2 and len({v["span"] for v in old})==1
+                    and len({identity(v["id"]) for v in old})==2
+                    and not {identity(v["id"]) for v in old}.intersection(identity(v["span"]) for v in old)
+                    and len({v["span"] for v in old})==1
                     and len({(v["finish_m"],v["slab_m"]) for v in old})==1,"incomplete replacement")
             for v in old:
                 fields(v,"id device direction finish_m slab_m span source floor group")
                 require(v["floor"]==g["floor"] and v["group"]==key_of(g)
-                        and all(digest(v[k]) and v[k] not in links for k in ("span","id","source"))
+                        and all(digest(v[k]) and identity(v[k]) not in occupied for k in ("span","id","source"))
                         and number(v["finish_m"])>=number(v["slab_m"]), "foreign wall event")
                 change -= number(v["finish_m"])+number(left["bottom_m"])-number(v["slab_m"])
     return dict(kind=kind,review=review,delta_pipe_m=str(change),delta_wire_m=str(change*3),
-                study_only=a["circuit"] is None,actual_spacing=None,formal=None,total=None,
+                study_only=bool(old or x) or a["circuit"] is None,actual_spacing=None,formal=None,total=None,
                 aggregatable=False)
 
 

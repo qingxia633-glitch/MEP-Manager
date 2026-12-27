@@ -667,3 +667,428 @@ class Components(unittest.TestCase):
             q["pools"][0]["edges"]=["10"]
             q["inventory_pin"]=key_of(q["inventory"])
             self.reject(register(a))
+
+
+class Admission(unittest.TestCase):
+    def refresh(self, a):
+        q=a["schedule"]
+        inv=q["inventory"]
+        for d,c in zip(inv["views"][0]["devices"],inv["cards"],strict=True):
+            c["native"]=key_of(d)
+        q["inventory_pin"]=key_of(inv)
+        return register(a)
+
+    def case(self, i, make=example, native=False, **changes):
+        a=make()
+        inv=a["schedule"]["inventory"]
+        items=inv["views"][0]["devices"] if native else inv["cards"]
+        items[i].update(changes)
+        return self.refresh(a)
+
+    def reject(self, a):
+        with self.assertRaises(ValueError):
+            run(a)
+
+    def test_foreign_panel(self):
+        self.reject(self.case(0,system="weak"))
+
+    def test_foreign_destination(self):
+        for name in ("fire","water","弱电","unknown"):
+            self.reject(self.case(1,system=name))
+
+    def test_reviewed_and_unspecified(self):
+        for i in (0,1):
+            for name in ("power",None):
+                self.assertEqual(run(self.case(i,system=name))["materials"]["wire:BV:4"]["m"],"3")
+
+    def test_unselected_device_not_a_veto(self):
+        a=self.case(2,system="fire",category="感烟火灾探测器",circuit="WL7")
+        self.assertEqual(run(a)["partial"]["WL8"]["edges"],["10"])
+
+    def test_unbound_terminal_circuit(self):
+        self.reject(self.case(1,circuit="WL7"))
+
+    def test_foreign_card_semantics(self):
+        for i,change in [(0,dict(model="DD")),(0,dict(category="弱电箱")),
+                         (1,dict(category="数据插座TD")),(1,dict(model="感烟火灾探测器")),
+                         (1,dict(part="火灾报警"))]:
+            for make in (socket,example):
+                self.reject(self.case(i,make,**change))
+
+    def test_dd_host_and_power_interface(self):
+        a=self.case(3,socket,system="weak")
+        self.assertEqual(D(run(a)["partial"]["WL2"]["pipe_m"]),5)
+        self.reject(self.case(1,socket,system="weak"))
+        a["feeds"][0]["arm"]["study"]["weak"]["C"]["installation"]=[]
+        self.reject(a)
+
+    def test_wrong_dd_label(self):
+        self.reject(self.case(3,socket,True,attributes=[dict(h="AA",k="$TEXT$",v="BE",flags="0")]))
+
+    def test_hidden_and_visible_conflicts(self):
+        for k,v in [("A","感烟火灾探测器"),("system","fire"),("circuit","WL7"),("stock","SC50")]:
+            attrs=[dict(h="77",k=k,v=v,flags="1"),dict(h="78",k="$TEXT$",v="X1",flags="0")]
+            self.reject(self.case(1,native=True,attributes=attrs))
+            self.reject(self.case(1,native=True,nested=[["AA","AB",attrs]]))
+
+    def test_native_competing_role(self):
+        for change in [dict(layer="EQUIP-消防"),dict(tag="数据插座"),dict(xd={"1001":["linenum"],"1000":["WL7"]})]:
+            self.reject(self.case(1,native=True,**change))
+
+    def test_nested_identity(self):
+        for child,target,attr in [("0010","F","AA"),("10","F","AA"),("AA","10","AB"),
+                                  ("AA","AF","10"),("AA","AF","B")]:
+            self.reject(self.case(1,native=True,nested=[[child,target,[dict(h=attr,k="A",v="",flags="1")]]]))
+
+    def test_foreign_layer(self):
+        a=example()
+        q=a["schedule"]
+        q["geometry"]["10"]["8"]=["FIRE-ALARM"]
+        q["inventory"]["views"][0]["wires"][0]["layer"]="FIRE-ALARM"
+        self.reject(self.refresh(a))
+
+    def test_card_reference_is_not_evidence(self):
+        a=example()
+        a["schedule"]["inventory"]["cards"][1]["native"]=key_of("new")
+        a["schedule"]["inventory_pin"]=key_of(a["schedule"]["inventory"])
+        self.reject(register(a))
+
+    def test_system_function(self):
+        a=example()
+        r=a["schedule"]["rows"][0]
+        r["use"]="socket"
+        a["feeds"][0]["row"]=key_of(r)
+        self.reject(register(a))
+
+    def test_breaker_cannot_hide_specification(self):
+        a=example()
+        q=a["schedule"]
+        r=q["rows"][0]
+        r["breaker"]="BV-3x6-RPE32-WC"
+        r["traces"][r["breaker"]]=r["traces"].pop("C20")
+        q["raw"]["202"]["1"]=[r["breaker"]]
+        a["feeds"][0]["row"]=key_of(r)
+        self.reject(register(a))
+
+    def test_arm_evidence_binding(self):
+        for k in ("reference","datum"):
+            a=socket()
+            a["feeds"][0]["arm"][k]["source" if k=="reference" else "evidence"]="b"*64
+            self.reject(a)
+
+    def test_survey_digest(self):
+        a=example()
+        a["survey"]["source"]="c"*64
+        self.reject(a)
+
+    def test_external_link_aliases(self):
+        for a1,a2 in (("CD","0cd"),("C","in"),("in","IN")):
+            a=wall()
+            a["group"].update(arrivals=[a1],departures=[a2])
+            with self.assertRaises(ValueError):
+                wall_adjustment(a,key_of(a))
+
+    def test_legacy_deduction_is_scenario_only(self):
+        a=wall()
+        g=a["group"]
+        a["replaces"]=[dict(id=key_of("id"+h),device=h,direction=direction,
+            finish_m="9",slab_m="8.9",span=key_of("span"),source=key_of(h),
+            floor=g["floor"],group=key_of(g)) for h,direction in [("C","down"),("D","up")]]
+        self.assertTrue(wall_adjustment(a,key_of(a))["study_only"])
+        g["arrivals"]=[a["replaces"][0]["id"].upper()]
+        for x in a["replaces"]:
+            x["group"]=key_of(g)
+        with self.assertRaises(ValueError):
+            wall_adjustment(a,key_of(a))
+
+    def test_competing_pool(self):
+        a=example()
+        q=a["schedule"]
+        t=schedule.Schedule()
+        t.q,t.raw=q,q["raw"]
+        t.system("WL9",0x300)
+        t.system("WL10",0x400)
+        q["pools"][0]["edges"]=["10"]
+        q["pools"].append(dict(q["pools"][0],edges=["11"],arrows=["A2"],labels=["WL9","WL10"]))
+        q["raw"]["A2"]=dict(schedule.proxy(["WL9","WL10"],[800,1200]),**{"5":["A2"]})
+        self.reject(register(a))
+        # Stop before the outlet. The competing tip alone must still prevent payment.
+        v=q["inventory"]["views"][0]
+        v["wires"][0]["v"][1]=[900,0,0]
+        q["geometry"]["10"]["10"][-1]="900"
+        v["hits"]=[x for x in v["hits"] if not (x["device"]=="C" and x["edge"]=="10")]
+        self.reject(self.refresh(a))
+
+    def test_wrong_plane(self):
+        self.reject(self.case(1,native=True,p=[1000,0,100]))
+
+    def test_repeated_witness_is_not_another_port(self):
+        a=socket()
+        hits=a["schedule"]["inventory"]["views"][0]["hits"]
+        hits.append(deepcopy(hits[1]))
+        self.assertEqual(run(self.refresh(a))["materials"],run(socket())["materials"])
+
+    def test_air_port(self):
+        def air():
+            a=example()
+            q=a["schedule"]
+            r=q["rows"][0]
+            r.update(purpose="空调室外机",use="空调室外机",size="6",pipe="RPE32",laying="FC/WC")
+            for k,v in (("厨房插座","空调室外机"),("CC","FC"),("BV-3x4-RPE25-WC","BV-3x6-RPE32-WC")):
+                r["traces"][v]=r["traces"].pop(k)
+                q["raw"][r["traces"][v][0]]["1"]=[v]
+            a["feeds"][0]["row"]=key_of(r)
+            return self.refresh(a)
+        self.assertEqual(run(air())["materials"]["wire:BV:6"]["m"],"3")
+        for k,v in (("model","X7"),("system","fire"),("circuit","WL2")):
+            self.reject(self.case(1,air,**{k:v}))
+
+    def test_attribute_as_contact_member(self):
+        self.reject(self.case(1,native=True,attributes=[dict(h="EE",k="REMARK",v="",flags="1")]))
+
+    def test_missing_power_role(self):
+        self.reject(self.case(1,model=None))
+
+    def test_foreign_nested_definition(self):
+        self.reject(self.case(1,native=True,nested=[["A0","F1",[]]]))
+
+    def test_panel_and_feed_plane(self):
+        self.reject(self.case(0,native=True,p=[0,0,15]))
+
+    def test_wrong_circuit_in_placement(self):
+        self.reject(self.case(1,installation="WL7消防专用"))
+
+    def test_unrelated_unmeasured_port(self):
+        a=example()
+        q=a["schedule"]
+        v=q["inventory"]["views"][0]
+        v["hits"]=[h for h in v["hits"] if h["device"]!="D"]
+        q["inventory"]["cards"][2]["system"]="weak"
+        self.assertEqual(run(self.refresh(a))["partial"]["WL8"]["edges"],["10"])
+
+    def test_competing_material_replay(self):
+        a=socket()
+        r=run(a)
+        r["materials"]["wire:BV:4"]["entries"][0]["circuit"]="WL3"
+        with self.assertRaises(ValueError):
+            replay(a,key_of(a),r)
+
+    def test_aliased_perimeter_span(self):
+        a=wall()
+        g=a["group"]
+        a["replaces"]=[dict(id=key_of("id"+h),device=h,direction=direction,
+            finish_m="9",slab_m="8.9",span=key_of("idC"),source=key_of(h),
+            floor=g["floor"],group=key_of(g)) for h,direction in [("C","down"),("D","up")]]
+        with self.assertRaises(ValueError):
+            wall_adjustment(a,key_of(a))
+
+    def projected(self):
+        a=example()
+        q=a["schedule"]
+        inv=q["inventory"]
+        v=inv["views"][0]
+        v["devices"].append(dict(v["devices"][-1],h="E",p=[3000,0,0]))
+        inv["cards"].append(deepcopy(inv["cards"][-1]))
+        v["scope"]["origin"]=a["scope"]["origin"]=[0,0]
+        for w in v["wires"]:
+            w["local"]=[p[:2] for p in w["v"]]
+        loc=dict(scope=dict(v["scope"],sheet="locator",frame="AB",panel=None,panel_ref=None),
+                 devices=[],wires=[],hits=[],arrows=[],rows=[])
+        for d,c,h in zip(v["devices"],inv["cards"],["90","91","92","93"]):
+            d["local"]=d["p"][:2]
+            d["transform"]=dict(handle=d["h"],definition="F",insertion=d["p"],base=[0,0,0],
+                                rotation=0,normal=[0,0,1],scale=[1,1,1])
+            ref=dict(d,h=h,transform=dict(d["transform"],handle=h))
+            loc["devices"].append(ref)
+            c.update(id=h,native=key_of(ref),aliases=[dict(view="power",h=d["h"])])
+        inv["location"]="locator"
+        inv["views"].append(loc)
+        q["inventory_pin"]=key_of(inv)
+        return register(a)
+
+    def test_placement_aliases(self):
+        a=self.projected()
+        self.assertEqual(run(a)["materials"],run(example())["materials"])
+        q=a["schedule"]
+        _,left,right,_=q["inventory"]["cards"]
+        left["aliases"],right["aliases"]=right["aliases"],left["aliases"]
+        q["inventory_pin"]=key_of(q["inventory"])
+        self.reject(register(a))
+
+    def test_locator_system_and_database(self):
+        for field in ("system","snapshot","parent"):
+            a=self.projected()
+            q=a["schedule"]
+            inv=q["inventory"]
+            if field=="system":
+                inv["cards"][1]["system"]="fire"
+            else:
+                inv["views"][1]["scope"][field]="d"*64 if field=="snapshot" else ["BC"]
+            q["inventory_pin"]=key_of(inv)
+            self.reject(register(a))
+
+    def test_cli_service_conflict(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p=Path(folder)/"case.json"
+            for i,name,code in ((0,"weak",2),(1,"fire",2),(1,None,0)):
+                a=self.case(i,system=name)
+                p.write_text(json.dumps(a),encoding="utf-8")
+                r=subprocess.run([sys.executable,"-B",str(Path(__file__).resolve().parents[1]/
+                    "power_components.py"),"query",str(p),key_of(a)],capture_output=True)
+                self.assertEqual(r.returncode,code)
+                if code:
+                    self.assertFalse(r.stdout)
+                else:
+                    self.assertEqual(json.loads(r.stdout),run(a))
+
+    def test_material_circuit_ownership(self):
+        for make in (socket,example):
+            r=run(make())
+            index={e["identity"]:code for code,part in r["partial"].items() for e in part["events"]}
+            self.assertTrue(index)
+            self.assertEqual(set(index),set(r["locations"]))
+            for spec,stock in r["materials"].items():
+                for line in stock["entries"]:
+                    self.assertEqual(line["circuit"],index[line["event"]])
+                    self.assertEqual(line["core"] is None,spec.startswith("pipe:"))
+
+    def test_explicit_foreign_panel_name(self):
+        for name in ("弱电箱","DD","FA-01"):
+            a=example()
+            q=a["schedule"]
+            a["scope"]["panel"]=q["inventory"]["views"][0]["scope"]["panel"]=name
+            q["rows"][0]["panel"]=name
+            q["raw"]["CC"]["1"]=[name]
+            a["feeds"][0]["row"]=key_of(q["rows"][0])
+            self.reject(self.refresh(a))
+
+    def test_foreign_circuit_series(self):
+        a=example()
+        q=a["schedule"]
+        row=q["rows"][0]
+        row["label"]="FA2"
+        row["traces"]["FA2"]=row["traces"].pop("WL8")
+        q["raw"]["200"]["1"]=["FA2"]
+        q["raw"]["A1"]=schedule.proxy(["FA2"],[800])
+        q["pools"][0]["labels"]=["FA2"]
+        q["inventory"]["views"][0]["arrows"][0]["label"]="FA2"
+        a["feeds"][0].update(code="FA2",row=key_of(row))
+        self.reject(self.refresh(a))
+
+    def test_alias_shift_cannot_supply_its_own_controls(self):
+        a=self.projected()
+        q=a["schedule"]
+        inv=q["inventory"]
+        for v,h in zip(inv["views"],("FF","94")):
+            d=deepcopy(v["devices"][-1])
+            d.update(h=h,p=[4000,0,0],local=[4000,0])
+            d["transform"].update(handle=h,insertion=d["p"])
+            v["devices"].append(d)
+        inv["cards"].append(dict(inv["cards"][-1],id="94",native=key_of(d),
+                                 aliases=[dict(view="power",h="FF")]))
+        inv["cards"][1]["system"]="fire"
+        for c,h in zip(inv["cards"][1:],["FF","C","D","E"]):
+            c["aliases"]=[dict(view="power",h=h)]
+        q["inventory_pin"]=key_of(inv)
+        self.reject(register(a))
+
+    def test_anchors_are_not_merely_aliases(self):
+        for case in ("plane","purpose","layer"):
+            a=self.projected()
+            q=a["schedule"]
+            inv=q["inventory"]
+            d=inv["views"][1]["devices"][-1]
+            if case=="plane":
+                d["p"][2]=d["transform"]["insertion"][2]=999
+            if case=="purpose":
+                inv["cards"][-1].update(system="fire",category="消防声光报警器",model="DD")
+            if case=="layer":
+                d["layer"]="FA-ALARM"
+            inv["cards"][-1]["native"]=key_of(d)
+            q["inventory_pin"]=key_of(inv)
+            self.reject(register(a))
+
+    def test_explicit_power_terminology(self):
+        for i in range(3):
+            self.assertEqual(run(self.case(i,socket,system="强电"))["materials"],run(socket())["materials"])
+
+    def test_empty_layer_suffix_and_foreign_contract(self):
+        self.reject(self.case(1,native=True,layer="FA-ALARM$"))
+        self.reject(self.case(1,contract="仅弱电线路"))
+
+    def test_owner_as_nested_definition(self):
+        a=example()
+        v=a["schedule"]["inventory"]["views"][0]
+        for d in v["devices"]:
+            d["definition"]=d["owner"]
+        for hit in v["hits"]:
+            hit["path"][1]="2"
+        self.reject(self.refresh(a))
+
+    def test_kitchen_insert_template(self):
+        for model,category,visible in (("X7","冰箱三孔插座","B"),("X8","油烟机三孔插座","Y"),
+                                       ("X9","厨房五孔插座","C")):
+            a=example()
+            inv=a["schedule"]["inventory"]
+            inv["cards"][1].update(model=model,category=category)
+            d=inv["views"][0]["devices"][1]
+            d.update(tag=model,kind="other",nested=[["30","31",[
+                dict(h="32",k="A",v="空调插座",flags="1"),
+                dict(h="33",k="$TEXT$",v=visible,flags="0")]]])
+            self.assertEqual(run(self.refresh(a))["partial"]["WL8"]["pipe_m"],"1")
+            d["nested"][0][2][1]["v"]="CT"
+            self.reject(self.refresh(a))
+            d["nested"]=[]
+            self.reject(self.refresh(a))
+
+    def shared_terminal(self):
+        a=example()
+        q=a["schedule"]
+        t=schedule.Schedule()
+        t.q,t.raw=q,q["raw"]
+        row=t.system("WL9",0x300)
+        q["pools"][0]["edges"]=["10"]
+        q["pools"].append(dict(q["pools"][0],edges=["11"],arrows=["A2"],labels=["WL9"]))
+        q["raw"]["A2"]=dict(schedule.proxy(["WL9"],[1200]),**{"5":["A2"]})
+        v=q["inventory"]["views"][0]
+        v["arrows"].append(dict(h="A2",tip=[1200,0,0],label="WL9"))
+        a["feeds"].append(dict(a["feeds"][0],code="WL9",first="11",leader="A2",row=key_of(row)))
+        return a
+
+    def test_same_terminal_two_outgoings(self):
+        a=self.shared_terminal()
+        self.reject(self.refresh(a))
+        both=deepcopy(a)
+        a["feeds"].pop()
+        self.reject(self.refresh(a))
+        q=both["schedule"]
+        v=q["inventory"]["views"][0]
+        v["wires"][1]["v"][1]=[1100,0,0]
+        q["geometry"]["11"]["10"][-1]="1100"
+        v["hits"]=[h for h in v["hits"] if not (h["device"]=="C" and h["edge"]=="11")]
+        self.assertEqual(set(run(self.refresh(both))["partial"]),{"WL8","WL9"})
+
+    def test_competition_survives_subdivision(self):
+        for gap in (0,10):
+            a=self.shared_terminal()
+            q=a["schedule"]
+            v=q["inventory"]["views"][0]
+            for i,(x,new) in enumerate([(900,"12"),(1100,"13")]):
+                w=v["wires"][i]
+                h=w["h"]
+                start=x-gap if i else x+gap
+                v["wires"].append(dict(w,h=new,v=[[start,0,0],w["v"][1]]))
+                w["v"][1]=[x,0,0]
+                q["geometry"][h]["10"][-1]=str(x)
+                q["geometry"][new]=dict(q["geometry"][h],**{"5":[new],"10":[str(start),"1000"]})
+                q["pools"][i]["edges"].append(new)
+                for hit in v["hits"]:
+                    if hit["device"]=="C" and hit["edge"]==h:
+                        hit["edge"]=new
+            for f in a["feeds"]:
+                with self.subTest(gap=gap,label=f["code"]):
+                    single=self.refresh(dict(a,feeds=[f]))
+                    if gap:
+                        self.assertEqual(D(run(single)["partial"][f["code"]]["pipe_m"]),D("0.9"))
+                    else:
+                        self.reject(single)
