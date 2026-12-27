@@ -6,7 +6,8 @@ import json
 import sys
 
 from socket_events import _placement, vertical, allowance, number, _steps, _measures, _box_key
-from socket_budget import key_of, require, fields, event_ref, digest
+from socket_budget import key_of, require, fields, event_ref, digest, handle
+from dwelling_book import index_view
 from tree_topology import topology
 
 
@@ -124,6 +125,7 @@ def _circuit(t,pin):
                 boxes=sorted(boxes),events=events,reserve=reserve,holds=holds,
                 status="partial" if missing else "conditional",**totals,
                 binding=pin,observation=t["view_pin"],source=t,actual_spacing=None,
+                aggregatable=False,installation=None,
                 formal=None,actual_connection=None,actual_box=None,actual_axis=None,
                 procurement=None,coverage=None)
 
@@ -146,12 +148,86 @@ def restore(request,pin,prior,*,project_pitch_mm="100"):
     return current
 
 
+def _reconcile(peers):
+    """Check co-observed claims in one floor, database and insertion before filtering."""
+    if len(peers)<2:
+        return
+    taken=set()
+    native,contacts,labels,rows,panels={},{},{},{},{}
+    books=[]
+    for result,assets in peers:
+        view=result["source"]["view"]
+        book=index_view(view,result["observation"])
+        books.append(book)
+        for edge in result["source"]["plan"]["stock"]:
+            contacts[edge]=set()
+            labels[edge]=set(book["labels"][edge])
+        for table in ("devices","wires"):
+            for item in view[table]:
+                if item["h"] in assets:
+                    identity=(table,key_of(item))
+                    require(native.setdefault(item["h"],identity)==identity,"contradictory peer entity")
+        for item in view["arrows"]:
+            h=item["h"]
+            require(native.setdefault(h,("arrows",key_of(item)))==("arrows",key_of(item)),
+                    "contradictory peer pointer")
+        for hit in view["hits"]:
+            if hit["edge"] in assets:
+                contacts[hit["edge"]].add(key_of(hit))
+        for row in view["rows"]:
+            if row["h"]==result["row"]:
+                panel=(row["source"],row["frame"],row["panel_h"])
+                require(panel not in rows,"shared peer system outlet")
+                rows[panel]=row
+                panels[result["scope"]["panel_ref"]]=row
+        keys={("box",box) for box in result["boxes"]}
+        for section in result["sections"]:
+            keys.update((k,_box_key(section["stock"][k])) for k in ("conduit","bundle"))
+        require(taken.isdisjoint(keys),"shared physical claim across dwellings")
+        taken.update(keys)
+    for book in books:
+        view=book["observation"]
+        for edge in labels.keys() & book["labels"].keys():
+            require(labels[edge].issuperset(book["labels"][edge]),"competing peer pointer")
+        for table in ("devices","wires","arrows","rows","hits"):
+            for item in view[table]:
+                h=item.get("h")
+                if table=="hits" and item["edge"] in contacts:
+                    require(key_of(item) in contacts[item["edge"]],"contradictory peer contact")
+                if table=="rows":
+                    if item["label"]=="WL2" and "panel_ref" in item:
+                        require(handle(item["panel_ref"]) not in panels,"peer outfeed claim")
+                    if {"frame","panel_h"}<=item.keys():
+                        panel=(item.get("source"),handle(item["frame"]),handle(item["panel_h"]))
+                        row=rows.get(panel)
+                        if row and (item["label"]=="WL2" or item["h"]==row["h"]):
+                            require(key_of(item)==key_of(row),"contradictory peer system row")
+                if table in ("devices","wires") and h in native:
+                    require(native[h]==(table,key_of(item)),"contradictory peer observation")
+                    continue
+                if table!="hits" and "device" in item:
+                    require(handle(item["device"]) not in native,"peer allocation")
+                for k,role in (("box","box"),("conduit","conduit"),("pipe_id","conduit"),
+                               ("bundle","bundle"),("bundle_id","bundle")):
+                    if k in item:
+                        require((role,_box_key(item[k])) not in taken,"peer occupancy")
+                for name in ("prior","conflicts","occupied"):
+                    for claim in item.get(name,[]):
+                        require(("box" not in claim or ("box",_box_key(claim["box"])) not in taken)
+                                and ("device" not in claim or handle(claim["device"]) not in native),
+                                "peer allocation")
+
+
+LENSES = "building floor dwelling circuit material spec device edge branch room scenario".split()
+
+
 def batch(requests,pin,*,project_pitch_mm="100",**filters):
+    """Compare scenarios. Neither a scope label nor a content pin attests a placement."""
     require(type(requests) is list and requests and key_of(requests)==pin,"different batch")
-    require(filters.keys()<=set("building floor dwelling circuit material spec device edge branch room".split()),
+    require(filters.keys()<=set(LENSES),
             "unknown lens")
-    circuits,rows=[],[]
-    used,origins,modes=set(),set(),{}
+    circuits,selections=[],{}
+    used,origins,modes,peers=set(),set(),{},{}
     for t in requests:
         y=query(t,key_of(t),project_pitch_mm=project_pitch_mm)
         s=y["scope"]
@@ -167,6 +243,11 @@ def batch(requests,pin,*,project_pitch_mm="100",**filters):
         used.add(place)
         origins.update(occupied)
         circuits.append(y)
+        peers.setdefault(source,[]).append((y,assets))
+    for group in peers.values():
+        _reconcile(group)
+    for y in circuits:
+        s,t=y["scope"],y["source"]
         ds=t["plan"]["devices"]
         rooms={h:d["room"] for h,d in ds.items()}
         rooms.update({d["h"]:g["room"] for g in t["plan"]["groups"] for d in g["members"]})
@@ -179,7 +260,7 @@ def batch(requests,pin,*,project_pitch_mm="100",**filters):
                 devices=[s["panel_ref"]]
             elif e["kind"] in ("up","down"):
                 devices=[e["ref"]]
-            keys=dict(building=[s["building"]],floor=[s["floor"]],dwelling=[s["dwelling"]],
+            keys=dict(scenario=[y["binding"]],building=[s["building"]],floor=[s["floor"]],dwelling=[s["dwelling"]],
                       circuit=["WL2"],edge=[h],device=devices,room=[rooms[d] for d in devices],
                       branch=[p[-1] for p in y["paths"] if h in p],
                       material=[k for k in ("pipe","wire") if e[k+"_m"] is not None])
@@ -189,8 +270,17 @@ def batch(requests,pin,*,project_pitch_mm="100",**filters):
                     rooms.get(filters["device"])!=filters["room"]):
                 continue
             if all(v in keys[k] for k,v in filters.items()):
-                rows.append(dict(e,scope=s,source=y["binding"]))
-    return dict(circuits=circuits,selected=rows,pin=pin,formal=None,procurement=None)
+                # Stable across lenses and display names. This identifies a drawing
+                # observation, not a debit, and must not coalesce template copies.
+                event=key_of([s["snapshot"],s["parent"],e["edge"],e["kind"],e["ref"]])
+                selections.setdefault(y["binding"],[]).append(
+                    dict(e,scope=s,source=y["binding"],observation_event=event,aggregatable=False))
+    # Only one matching scenario can ever supply a flat list. Do not also
+    # publish a second copy of the selected rows in the comparison groups.
+    single=selections.popitem()[1] if len(selections)==1 else []
+    return dict(circuits=circuits,selected=single,selections=selections,pin=pin,
+                aggregation="comparison_only",aggregatable=False,amounts=None,
+                formal=None,procurement=None)
 
 
 def _unique(pairs):
@@ -203,7 +293,7 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description="Read a pinned socket tree batch from stdin")
     parser.add_argument("pin")
     parser.add_argument("--project-pitch-mm",default="100")
-    for k in "building floor dwelling circuit material spec device edge branch room".split():
+    for k in LENSES:
         parser.add_argument("--"+k)
     args={k:v for k,v in vars(parser.parse_args()).items() if v is not None}
     try:

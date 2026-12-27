@@ -49,8 +49,10 @@ def ordinary_service(q, pin, row):
                        or "panel_ref" in x and handle(x["panel_ref"])==s["panel_ref"] for x in linked))
 
     def same_panel(x):
-        return (x["panel"]==s["panel"] or
-                x.get("source")==row["source"] and x.get("sheet")==row["sheet"]
+        return (x["panel"]==s["panel"] or x.get("dwelling")==s["dwelling"] or
+                x.get("scope")==s["dwelling"] or
+                "panel_ref" in x and handle(x["panel_ref"])==s["panel_ref"] or
+                x.get("source")==row["source"]
                 and handle(x.get("frame"))==row["frame"] and handle(x.get("panel_h"))==row["panel_h"])
 
     require(sum(1 for x in q["rows"] if x["label"]=="WL2" and same_panel(x))==1

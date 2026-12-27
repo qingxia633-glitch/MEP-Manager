@@ -2,10 +2,10 @@
 from decimal import Decimal as D, Context, localcontext
 from collections import defaultdict
 
-from dwelling_book import index_view, _end, _context, _local_xy, _station
+from dwelling_book import index_view, _end, _context, _local_xy, _station, _segment
 from socket_budget import fields, require, key_of, digest, handle, text
 from residential_identity import residence
-from socket_events import number, _measures
+from socket_events import number, _measures, _ordinary_nested
 
 
 def trace(book, edges):
@@ -22,7 +22,7 @@ def trace(book, edges):
             junctions[h,i] = token
     rows, adj = {}, defaultdict(list)
     owner=wires[edges[0]]["owner"]
-    require(owner not in {s["frame"],*s["parent"],*wires,*devices,
+    require(handle(owner)==owner and owner not in {s["frame"],*s["parent"],*wires,*devices,
             *(x["h"] for x in q["arrows"]+q["rows"]),
             *(x["definition"] for x in devices.values()),
             *(attr["h"] for x in devices.values() for attr in x.get("attributes",[])),
@@ -157,6 +157,12 @@ def study(request,pin):
     require(digest(request["source"]) and key_of(request)==pin,"unbound drawing comparison")
     view,qpin,g=request["view"],request["pin"],request["group"]
     projection=compare_ends(view,qpin,g,key_of([qpin,g]))
+    # Raw observations may overlap. A single trial must not debit them twice.
+    intervals=[]
+    for leg in projection["edges"].values():
+        pts=[_end(p)[:2] for p in leg["native"]["v"]]
+        for a,b in zip(pts,pts[1:]):
+            _segment(a,b,intervals)
     devices={d["h"]:d for d in view["devices"]}
     scope=view["scope"]
     require(residence(scope,scope["layout"],scope["dwelling"]),"unverified dwelling")
@@ -203,6 +209,8 @@ def study(request,pin):
             else:
                 require(d["kind"]=="socket" and d["tag"]=="X1" and
                         (role=="DD")== (h in request["weak"]), "ambiguous ordinary outlet")
+                for insert,_,attrs in d.get("nested",[]):
+                    _ordinary_nested(d,insert,attrs)
                 if role=="DD":
                     ref=request["weak"][h]
                     fields(ref,"leader installation source")
@@ -213,6 +221,9 @@ def study(request,pin):
                     require(request["five"][:2]==["单相五孔暗装插座","250V 10A"]
                             and len(request["five"])==3,"foreign ordinary legend")
                     height=_height(request["five"][2])
+            if height is not None:
+                require(all(d.get(k,"bottom")=="bottom" for k in ("reference","port")),
+                        "conflicting bottom reference")
             require(height==e["height_m"],"different mounting assumption")
             _measures(d,"finish",finish)
             _measures(d,"slab",slab)

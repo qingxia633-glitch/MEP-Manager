@@ -36,6 +36,18 @@ def _same_service(s, records):
                          for x in records for k in ("service","circuit","label"))
 
 
+def _native_service(record):
+    if not record.get("xd",{}):
+        require(record.get("xd",{})=={}, "unknown native service")
+        return
+    names,values=record["xd"]["1001"],record["xd"]["1000"]
+    expected=dict(linenum="WL2",ltype="BV",ldm="25",lmeth="RPE",linst="FC",lnoar="3x4")
+    require(set(record["xd"])=={"1001","1000"} and type(names) is type(values) is list
+            and len(names)==len(set(names)) and len(names)==len(values)
+            and all(k in expected and expected[k]==v for k,v in zip(names,values)),
+            "unreviewed native service override")
+
+
 def _continuous(view,book,devices,raw,walks,source):
     s=view["scope"]
     root=s["panel_ref"]
@@ -50,13 +62,7 @@ def _continuous(view,book,devices,raw,walks,source):
                 (h==source or not leg["pointers"]), "mixed circuit or household")
         points=[_station(p,plane) for p in w["v"]]
         # A projected schedule cannot silently replace a contrary native route.
-        if w["xd"]:
-            names,values=w["xd"]["1001"],w["xd"]["1000"]
-            expected=dict(linenum="WL2",ltype="BV",ldm="25",lmeth="RPE",linst="FC",lnoar="3x4")
-            require(set(w["xd"])=={"1001","1000"} and type(names) is type(values) is list
-                    and len(names)==len(set(names)) and len(names)==len(values)
-                    and all(expected.get(k)==v and k in expected for k,v in zip(names,values)),
-                    "unreviewed native route override")
+        _native_service(w)
         require(len(set(points))==len(points),"repeated vertex")
         interiors.update(points[1:-1])
         for i in (0,1):
@@ -238,6 +244,8 @@ def topology(t):
     f=dict(ports=ports,sections=[dict(h=h) for h in paths],subject=dict(row=row,arrow=labels[0]))
     _route_claims(q,paths,f,p["devices"],p["groups"])
     involved=set(ports)|{d["h"] for g in p["groups"] for d in g["members"]}
+    for h in involved:
+        _native_service(devices[h])
     for h in devices.keys()-involved:
         require(not _same_service(s,[devices[h]]),"unserved circuit device")
     walls=_groups(q,book,f,p["devices"],p["groups"],partial=True)
