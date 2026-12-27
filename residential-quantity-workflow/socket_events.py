@@ -5,6 +5,7 @@ from decimal import Decimal as D, localcontext, Context
 from fractions import Fraction
 import re
 
+from residential_identity import floor_id, private_name
 from socket_budget import digest, feed, fields, handle, key_of, require, text
 
 
@@ -18,6 +19,12 @@ def _verify(q,pin,keys):
     require(key_of(q)==pin and digest(q["source"]), "missing reviewed evidence")
 
 
+def _box_key(label):
+    # Possible aliases must not prove disjoint occupancy. Do not merge or rewrite the labels.
+    require(private_name(label) and not any(c.isspace() or c.isdecimal() and not c.isascii() for c in label), "unknown enclosure")
+    return re.sub(r"0+(?=[0-9])", "", label.casefold())
+
+
 def group(request,pin):
     """Investigate a single wall group on independently reviewed assembly evidence."""
     g = deepcopy(request)
@@ -25,6 +32,7 @@ def group(request,pin):
                   "departures special occupied connection spacing form inventory")
     items = g["members"]
     require(g["connection"]=="wall" and type(items) is list and len(items)>=2
+            and floor_id(g["floor"]) and private_name(g["scope"]) and private_name(g["room"]) and g["side"] in ("in","out")
             and g["row"]=="WL2" and g["power"] in ("220V","230V") and g["stock"]==["BV","4","3","RPE25"]
             and g["form"]=="separate" and g["reason"] in ("assembly","dimension","reviewed_symbols")
             and digest(g["inventory"]) and g["openings"]==g["special"]==g["occupied"]==[]
@@ -39,12 +47,12 @@ def group(request,pin):
         fields(d,"h kind service power scope room floor wall side box stock direction station_mm bottom_m source")
         h = handle(d["h"])
         require(d["kind"]=="socket" and h==d["h"] and h not in devices and text(d["box"])
-                and d["box"] not in boxes and digest(d["source"]) and d["service"]==g["row"]
+                and _box_key(d["box"]) not in boxes and digest(d["source"]) and d["service"]==g["row"]
                 and d["stock"]==g["stock"] and text(d["direction"])
                 and d["direction"]==items[0]["direction"]
                 and all(text(g[k]) and d[k]==g[k] for k in ("power","scope","room","floor","wall","side")),
                 "competing location or identity")
-        boxes.add(d["box"])
+        boxes.add(_box_key(d["box"]))
         devices.add(h)
         if g["spacing"] is not None:
             xy.append(number(d["station_mm"]))
@@ -68,9 +76,10 @@ def vertical(p,pin):
              "sources prior conflicts")
     require(type(p["entry_mm"]) is list and len(p["entry_mm"])==3
             and all(type(v) in (float,int) and D(str(v)).is_finite() for v in p["entry_mm"])
-            and text(p["room"]) and text(p["wall"]), "unlocated opening")
+            and private_name(p["room"]) and private_name(p["local"]) and private_name(p["wall"]), "unlocated opening")
     fields(p["sources"],"finish slab installation wall port datum")
     require(key_of(p)==pin and all(map(digest,p["sources"].values()))
+            and floor_id(p["floor"]) and p["side"] in ("in","out")
             and p["floor"]==p["floor_row"] and p["method"]=="FC" and p["prior"]==p["conflicts"]==[]
             and handle(p["device"])==p["device"] and p["type"] in ("panel","socket")
             and p["port"] in ("bottom","top","side","center") and p["reference"]==p["port"]
@@ -212,12 +221,12 @@ def _competing_claim(record, boxes, devices):
     if "device" in record:
         require(handle(record["device"]) not in devices, "other object claims a served device")
     if "box" in record:
-        require(text(record["box"]) and record["box"] not in boxes, "other object claims this box")
+        require(_box_key(record["box"]) not in boxes, "other object claims this box")
 
 
 def _outside(record, boxes, devices):
     _competing_claim(record,boxes,devices)
-    require(not record.keys() & {"pipe_id","bundle","route","cores","reserve"}
+    require(not record.keys() & {"pipe_id","bundle","route","cores","reserve","vertical","material"}
             and record.get("openings",[])==[], "unresolved outside debit")
     for key in ("prior","conflicts","occupied"):
         claims=record.get(key,[])
@@ -269,14 +278,14 @@ def _nested(q,involved,occupied):
     occupied.update(definitions|roles.keys())
 
 
-def _inventory(q,ds,groups,f):
+def _inventory(q,ds,groups,f,book):
     chain={s["h"] for s in f["sections"]}
     # Do not let view-level contrary claims disappear inside a fresh source hash.
     scope=q["scope"]
     flags={"prior","occupied","conflicts","openings"}
     require(q.keys()<=set("scope devices wires hits arrows rows other".split())|flags
             and scope.keys()<=set("frame space snapshot sheet project building floor unit layout panel "
-                                  "panel_ref revision parent dwelling underlay origin inner boundary dxf".split())|flags
+                                  "panel_ref revision parent dwelling residence underlay origin inner boundary dxf".split())|flags
             and all(o.get(k,[])==[] for o in (q,scope) for k in flags) and q.get("other",[])==[],
             "unresolved view evidence")
     members={d["h"]:d for g in groups for d in g["members"]}
@@ -301,8 +310,8 @@ def _inventory(q,ds,groups,f):
             continue
         box=members[h]["box"] if h in members else obj.get("box")
         if box is not None:
-            require(text(box) and box not in boxes,"reused enclosure")
-            boxes[box]=h
+            require(_box_key(box) not in boxes,"reused enclosure")
+            boxes[_box_key(box)]=h
         if "tag" in obj:
             require(obj["tag"]==("照明配电箱" if obj["kind"]=="panel" else "X1"),
                     "device label outside reviewed ordinary service")
@@ -319,13 +328,20 @@ def _inventory(q,ds,groups,f):
     for obj in q["devices"]:
         if obj["h"] not in involved:
             for g in groups:
-                if (obj.get("spacing_source")==g["spacing"] and obj.get("wall")==g["wall"]
-                        and obj.get("side")==g["side"]):
+                if obj.get("spacing_source")==g["spacing"] and g["spacing"] is not None:
+                    require(obj.get("wall")==g["wall"] and obj.get("side")==g["side"],
+                            "unbound station on the same receipt")
+                    require("station_mm" in obj or "station_m" in obj,"missing outside station")
                     for key,scale in (("station_mm",1),("station_m",1000)):
                         if key in obj:
                             require(all(number(obj[key])*scale!=number(d["station_mm"]) for d in g["members"]),
                                     "competing wall station")
             require(tuple(obj["p"]) not in positions,"competing insertion at served device")
+            if obj.get("entry_mm") is not None:
+                entry=obj["entry_mm"]
+                require(type(entry) is list and len(entry)==3
+                        and all(type(v) in (float,int) and D(str(v)).is_finite() for v in entry)
+                        and tuple(entry) not in positions,"competing opening at served device")
             _outside(obj,boxes,involved)
     extras=[x["p"] for x in q["devices"] if x["h"] in members and x["h"] not in ds]
     for w in q["wires"]:
@@ -334,9 +350,14 @@ def _inventory(q,ds,groups,f):
         require(not any(pt in extras for pt in (w["v"][0],w["v"][-1])),
                 "unallocated line at adjacent socket")
         hits=[x for x in q["hits"] if x["edge"]==w["h"]]
-        if (any(hit["device"]==scope["panel_ref"] for hit in hits)
-                or "panel_ref" in w and handle(w["panel_ref"])==scope["panel_ref"]):
-            require(all(x.get(k)!="WL2" for x in [w,*hits] for k in ("service","circuit")),
+        terminals={hit["device"] for hit in hits}
+        linked=[w,*hits,*(d for d in q["devices"] if d["h"] in terminals and d["h"]!=scope["panel_ref"]),
+                *(a for a in q["arrows"] if w["h"] in book["targets"][a["h"]])]
+        if (scope["panel_ref"] in terminals
+                or any("panel_ref" in obj and handle(obj["panel_ref"])==scope["panel_ref"] for obj in linked)):
+            labels=[x[k] for x in linked for k in ("service","circuit","label") if k in x]
+            require(all(type(v) is str and re.fullmatch("WL[1-9][0-9]*",v)
+                        and v!="WL2" and v==labels[0] for v in labels),
                     "competing outlet on the same panel")
         _outside(w,boxes,involved)
     for hit in q["hits"]:
@@ -416,7 +437,7 @@ def _groups(q,book,f,ds,groups):
         if k not in claimed:
             obj = symbols[k]
             _location(obj,scope,d)
-    _inventory(q,ds,groups,f)
+    _inventory(q,ds,groups,f,book)
     return runs
 
 

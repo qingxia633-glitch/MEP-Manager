@@ -7,6 +7,7 @@ from time import perf_counter
 from delivery_ledger import digest
 from dwelling_inventory import require
 from quantity_review import examine
+from residential_identity import floor_id, private_name, text
 from route_intervals import key_of
 from slab_sources import handle
 from spatial_record import recover
@@ -127,7 +128,9 @@ def _unit(q, clock):
             and (q["finish_m"] is None or _text(q["finish_m"]) and D(q["finish_m"]).is_finite()),
             "invalid dwelling record")
     scope=q["scope"]
-    require(all(_text(scope[k]) for k in ("project_id","building","floor","dwelling")),
+    require(floor_id(scope["floor"]) and private_name(scope["dwelling"]) and private_name(q["layout"])
+            and private_name(q["unit"])
+            and all(text(scope[k]) for k in ("project_id","building","datum")),
             "ambiguous location key")
     native={k:scope[k] for k in ("project_id","drawing_id","snapshot","space","parent_path")}
     group={k:scope[k] for k in ("building","floor","dwelling")}
@@ -208,7 +211,7 @@ def _unit(q, clock):
         k=candidate["route"],candidate["end"],candidate["floor"]
         require(set(candidate)=={"route","end","floor","source"} and digest(candidate["source"])
                 and k[0] in records and type(k[1]) is int and k[1] in (0,1)
-                and _text(k[2]) and k[2]!=scope["floor"] and k not in used,"invalid cross-floor candidate")
+                and floor_id(k[2]) and k[2]!=scope["floor"] and k not in used,"invalid cross-floor candidate")
         used.add(k)
     clock["link"]+=perf_counter()-start
     return dict(records=records,ledger=report,**{k:v for k,v in q.items() if k not in ("routes","review")})
@@ -218,14 +221,16 @@ def _level(unit, reg, plan, schedule):
     if schedule is None:
         return None
     s = unit["scope"]
-    from socket_budget import text
-    row = schedule["rows"][s["floor"]]
+    row = schedule["rows"].get(s["floor"])
+    require(type(row) is dict, "missing physical level row")
     target = reg["target"]
-    require(all(schedule[k] == target[k] for k in ("building", "project_id", "datum"))
+    require(set(row)==set("scope floor storey registration position design source resolution finish top".split())
+            and type(row["storey"]) is str and row["storey"].startswith("L") and floor_id(row["storey"][1:])
+            and all(schedule[k] == target[k] for k in ("building", "project_id", "datum"))
             and schedule["unit"] in ("m", "mm") and digest(schedule["source"])
             and row["position"] == unit["reference"] and row["registration"] == reg["proof"]
             and row["design"] == plan["basis"]["source"] and row["floor"] == s["floor"]
-            and row["scope"] == key_of(s) and text(row["storey"]) and digest(row["source"]),
+            and row["scope"] == key_of(s) and digest(row["source"]),
             "unbound level schedule")
     scale = 1000 if schedule["unit"] == "mm" else 1
     values = [row[k] for k in ("finish", "top", "resolution")]
@@ -237,7 +242,7 @@ def _level(unit, reg, plan, schedule):
             and finish == Fraction(unit["finish_m"]) + delta
             and top == Fraction(plan["basis"]["top_m"]) + delta and top > finish,
             "unconfirmed schedule elevations")
-    return row["storey"], row["source"], step
+    return row["storey"][1:], row["source"], step
 
 
 def _placement(unit, path, schedule):
@@ -289,6 +294,17 @@ def _apart(left, right):
                    for x,y in zip(p,q)) for order in (right,reversed(right)))
 
 
+def _distinct_rows(a, b):
+    if not a["level"] or not b["level"]:
+        return False
+    (x, u, p), (y, v, q) = a["level"], b["level"]
+    low,high = sorted((a,b),key=lambda r:r["top"])
+    return (x != y and u != v and a["proof"] != b["proof"] and a["plan"] != b["plan"]
+            and a["reference"] != b["reference"]
+            and 2*(Fraction(min(high["tops"]))-Fraction(max(low["tops"]))) > p+q
+            and 2*(Fraction(high["finish"])-Fraction(low["finish"])) > p+q)
+
+
 def _separate(a,b):
     require(all(a[k]==b[k] for k in ("snapshot","owner","project","building","datum","frame","unit","delta")),
             "alternative revision or inconsistent origin")
@@ -307,13 +323,8 @@ def _separate(a,b):
     if not distinct or a["plan"] == b["plan"]:
         return False
     low,high=sorted((a,b),key=lambda p:p["top"])
-    clearance=Fraction(min(high["tops"]))-Fraction(max(low["tops"]))
     if a["level"] or b["level"]:
-        if not a["level"] or not b["level"]:
-            return False
-        (x, u, p), (y, v, q) = a["level"], b["level"]
-        return x != y and u != v and 2*clearance>p+q and all(
-            abs(Fraction(a[k])-Fraction(b[k]))*2 > p+q for k in ("finish", "top"))
+        return _distinct_rows(a,b)
     # Legacy reviewed plan + registration. Require separate vertical bands,
     # not a nominal storey height threshold or a nonzero numeric displacement.
     # Finer-than-mm levels require an explicit schedule and source precision.
@@ -328,9 +339,12 @@ def batch(requests, pins, *, metrics=None, schedule=None, schedule_pin=None):
             "incomplete batch")
     if schedule is not None:
         schedule = deepcopy(schedule)
-        require(key_of(schedule) == schedule_pin, "unreviewed level table")
+        require(key_of(schedule) == schedule_pin and type(schedule) is dict
+                and set(schedule)==set("source building project_id datum unit rows".split())
+                and type(schedule["rows"]) is dict and all(floor_id(k) for k in schedule["rows"]), "unreviewed level table")
     else:
         require(schedule_pin is None, "missing level table")
+    levels=[]
     editions,charges={},{}
     units,amounts,seen,can_sum={},{},{},True
     with localcontext(Context(prec=220)):
@@ -349,6 +363,12 @@ def batch(requests, pins, *, metrics=None, schedule=None, schedule_pin=None):
             places={}
             for h,record in unit["records"].items():
                 places[h]=place=_placement(unit,record["path"],schedule)
+                # A displayed storey may duplicate another row. Keep details, not a second debit.
+                if schedule is not None and unit["ledger"]:
+                    if not place["level"] or place["level"][0]!=s["floor"] or any(
+                            not _distinct_rows(prev,place) for prev in levels if prev["floor"]!=s["floor"]):
+                        can_sum=False
+                    levels.append(place)
                 keys=(("database",place["snapshot"],h),("drawing",place["project"],place["drawing"],h),
                       ("source",place["source"],h))
                 others={k:v for key in keys for k,v in seen.get(key,{}).items()}

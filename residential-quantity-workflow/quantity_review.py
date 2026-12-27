@@ -4,8 +4,9 @@ from collections.abc import Iterator
 from decimal import Decimal as D, Context, localcontext
 from fractions import Fraction
 
-from delivery_ledger import audit, digest, token, _validate
+from delivery_ledger import audit, digest, token, validated_scope, _validate
 from dwelling_inventory import require
+from residential_identity import description, event_ref, private_name, text
 from route_intervals import key_of
 from slab_sources import handle
 
@@ -22,6 +23,8 @@ def rollup(rows, dimensions):
     fields=tuple(dict.fromkeys(("stock","unit","model","size",*fields)))
     totals,used={},set()
     scene=None
+    pipe_intervals={}
+    terminals=set()
     with localcontext(Context(prec=220)):
         for value in rows:
             row=deepcopy(value)
@@ -30,7 +33,22 @@ def rollup(rows, dimensions):
                     and not row.keys()-required-{"shared"},"not an examined row")
             event={k:row[k] for k in "scope owner axis physical kind stock model size interval m n source".split()}
             s=event["scope"]
-            _validate(s,event)
+            validated_scope(s)
+            lo,hi=_validate(s,event)
+            require(token(row["plan"]) and text(row["plan"]) and private_name(row["layout"]) and private_name(s["dwelling"]) and text(s["floor"])
+                    and all(row[k] is None or description(row[k]) for k in ("system","circuit","use")),
+                    "unresolved placement or service")
+            if row["kind"] in ("drop","box"):
+                point=("bundle" if row["stock"] in ("wire","cable") else row["stock"],handle(row["device"]))
+                require(row["axis"]==row["kind"]+":"+point[1] and point not in terminals,
+                        "duplicate or unbound vertical")
+                terminals.add(point)
+            if row["stock"]=="pipe" and row["kind"]=="horizontal":
+                for part in [row,*row.get("shared",[])]:
+                    a,b=(lo,hi) if part is row else _validate(s,part)
+                    prior=pipe_intervals.setdefault(handle(part["owner"]),[])
+                    require(all(a>=end or b<=start for start,end in prior),"repeated pipe interval")
+                    prior.append((a,b))
             stock=row["stock"]
             unit={"wire":"single_m","pipe":"pipe_m","cable":"cable_m"}.get(stock,"count")
             require(row["unit"]==unit and type(row["amount"]) is str
@@ -60,12 +78,13 @@ def _index(lines):
     for line in lines:
         h=line["owner"]
         require(set(line)==set("owner use circuit system ends policy vertical steps reserves overlaps reason".split())
+                and all(line[k] is None or description(line[k]) for k in ("use","system","circuit"))
                 and handle(h) not in indexed and type(line["ends"]) is list and len(line["ends"])==2
                 and line["policy"] in ("paired","empty","review","control")
                 and type(line["overlaps"]) is list, "invalid source or duplicate line")
         for name in ("steps","reserves"):
             items=line[name]
-            require(items is None or type(items) is list and all(token(i) for i in items)
+            require(items is None or type(items) is list and all(token(i) and event_ref(i) for i in items)
                     and len(set(items))==len(items),"duplicate expected event")
         if line["vertical"]:
             require(line["vertical"] in line["ends"],"unrelated vertical")
@@ -77,9 +96,10 @@ def _index(lines):
 def examine(request, pin):
     q=deepcopy(request)
     require(set(q)==set("scope plan layout lines events proofs".split()) and key_of(q)==pin
-            and token(q["plan"]) and all(type(q[n]) is list for n in ("events","proofs","lines")),
+            and private_name(q["layout"]) and token(q["plan"]) and text(q["plan"]) and all(type(q[n]) is list for n in ("events","proofs","lines")),
             "foreign material inventory")
     s=q["scope"]
+    validated_scope(s)
     ledger_id=key_of(dict(q,**{k:sorted(q[k],key=key_of) for k in ("lines","events","proofs")}))
     index=_index(q["lines"])
     ev=q["events"]

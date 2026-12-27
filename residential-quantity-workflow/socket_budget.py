@@ -4,6 +4,7 @@ import re
 from decimal import Decimal, Context, localcontext
 
 from delivery_ledger import digest
+from residential_identity import description, event_ref, private_name, residence, text
 from dwelling_book import index_view, socket_trial, key_of
 from dwelling_inventory import require
 from slab_sources import handle
@@ -13,21 +14,13 @@ def fields(row, expected):
     require(type(row) is dict and set(row) == set(expected.split()), "unexpected record")
 
 
-def text(s):
-    return (type(s) is str and bool(s) and s.strip() == s and
-            s.casefold() not in {"pending","unknown","null","none","tbd","待核","未决","未知"})
-
-
-def residence(layout):
-    return text(layout) and layout.casefold() not in {"boundary","joint","public","platform"}
-
-
 def subject(q, pin, chain):
     """Recreate the source tuple independently of the proposed policy."""
     trial = socket_trial(q, pin, chain)
     s = q["scope"]
     row = trial["row"]
-    require(residence(s["layout"]) and text(s["floor"]) and text(s.get("dwelling")) and row["label"] == "WL2" and row["purpose"] == "普通插座+弱电箱电源"
+    require(residence(s, s["layout"], s.get("dwelling")) and private_name(s["panel"])
+            and row["label"] == "WL2" and row["purpose"] == "普通插座+弱电箱电源"
             and row["laying"] == "FC/WC" and row["pipe"] == "RPE25" and row["model"] == "BV"
             and row["size"] == "4" and row["n"] == 3 and text(row["sheet"])
             and all(handle(row[k]) == row[k] for k in ("panel_h","frame","h")), "different service")
@@ -58,7 +51,12 @@ def subject(q, pin, chain):
                 or any(x.get("dwelling")==s["dwelling"] or x.get("scope")==s["dwelling"]
                        or "panel_ref" in x and handle(x["panel_ref"])==s["panel_ref"] for x in linked))
 
-    require(sum(1 for x in q["rows"] if x["label"]=="WL2" and x["panel"]==s["panel"])==1
+    def same_panel(x):
+        return (x["panel"]==s["panel"] or
+                x.get("source")==row["source"] and x.get("sheet")==row["sheet"]
+                and handle(x.get("frame"))==row["frame"] and handle(x.get("panel_h"))==row["panel_h"])
+
+    require(sum(1 for x in q["rows"] if x["label"]=="WL2" and same_panel(x))==1
             and sum(1 for a in q["arrows"] if a["label"]=="WL2"
                     and any(w["h"] in book["targets"][a["h"]] and competes(w,a)
                             for w in q["wires"]))==1, "ambiguous feed")
@@ -88,7 +86,7 @@ def feed(observation, pin, chain, review, seal):
     subject_now = subject(q,pin,chain)
     require(key_of(subject_now)==key_of(r["target"]) and type(r["version"]) is int and r["version"]==1
             and r["options"]==["1A","2A","3A+D","4A+C"] and r["status"]=="reviewed"
-            and digest(r["source"]) and text(r["quote"]) and r["prior"]==[] and r["exceptions"]==[],
+            and digest(r["source"]) and type(r["quote"]) is str and description(" ".join(r["quote"].splitlines())) and r["prior"]==[] and r["exceptions"]==[],
             "revoked, occupied or foreign service")
     require(type(r["spans"]) is list and len(r["spans"])==len(chain) and type(r["local"]) is list,
             "incomplete segment manifest")
@@ -112,7 +110,7 @@ def feed(observation, pin, chain, review, seal):
             h = seg["h"]
             require(h==link["h"] and seg["interval"]==link["interval"] and seg["service"]=="WL2"
                     and seg["method"] in ("FC","pending") and type(seg["clear"]) is bool
-                    and digest(seg["source"]) and all(text(seg[k]) for k in ("pipe","bundle"))
+                    and digest(seg["source"]) and all(event_ref(seg[k]) for k in ("pipe","bundle"))
                     and seg["pipe"] not in pipes and seg["bundle"] not in bundles,
                     "wrong scope or ambiguous pipe/bundle")
             pipes.add(seg["pipe"])

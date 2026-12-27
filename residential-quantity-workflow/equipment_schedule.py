@@ -4,6 +4,7 @@ from copy import deepcopy
 
 from dwelling_book import index_view, _context
 from decimal import Decimal
+from residential_identity import description, floor_id
 from socket_budget import residence, fields, text, digest, key_of, require
 
 
@@ -11,7 +12,7 @@ def inventory(request,pin):
     q = deepcopy(request)
     fields(q,"views location layout dwelling cards")
     require(pin==key_of(q) and type(q["views"]) is list and q["views"] and type(q["cards"]) is list
-            and residence(q["layout"]) and text(q["dwelling"]),
+            and text(q["dwelling"]),
             "unbound placement")
     scope = q["views"][0]["scope"]
     books, devices, instances = {}, {}, set()
@@ -31,7 +32,7 @@ def inventory(request,pin):
             p = obj["p"] if "p" in obj else obj["v"][0]
             _context(obj,s,owner,Decimal(str(p[2])))
             if obj["area"] in (q["layout"],"boundary"):
-                require(obj.get("dwelling",q["dwelling"])==q["dwelling"], "wrong dwelling")
+                require(all(obj.get(k,q["dwelling"])==q["dwelling"] for k in ("dwelling","scope")), "wrong dwelling")
             else:
                 require(all(obj.get(k)!=q["dwelling"] for k in ("dwelling","scope")),
                         "classification hides a household observation")
@@ -51,6 +52,15 @@ def inventory(request,pin):
                 unclear.append([sheet,h])
     sheet = q["location"]
     require(sheet in books,"missing locator")
+    locator = books[sheet]["observation"]["scope"]
+    if locator["layout"] == "joint":
+        # A shared sheet can locate records for two plans, never settle a dwelling.
+        areas = {d["area"] for (k,h),d in devices.items() if k == sheet and floor_id(d["area"])}
+        require("residence" not in locator and q["layout"] in areas and len(areas) > 1
+                and floor_id(locator["floor"]) and q["dwelling"] == locator["floor"]+"F-"+q["layout"], "unbound plan on shared sheet")
+        locator = dict(locator,layout=q["layout"])
+    require(residence(locator, q["layout"], q["dwelling"], locator=True),
+            "no independent residential locator")
     targets = {h:d for (k,h),d in devices.items() if k==sheet and d["area"] in (q["layout"],"boundary")}
     inside, boundary = Counter(), Counter()
     cards, boxes, repeats = {}, [], {}
@@ -58,8 +68,8 @@ def inventory(request,pin):
         fields(item,"id native category model height installation room system circuit part legend contract aliases")
         h = item["id"]
         require(h in targets and h not in cards and key_of(targets[h])==item["native"]
-                and text(item["category"]) and digest(item["legend"]) and type(item["aliases"]) is list
-                and all(item[k] is None or text(item[k]) for k in
+                and description(item["category"]) and digest(item["legend"]) and type(item["aliases"]) is list
+                and all(item[k] is None or description(item[k]) for k in
                         ("model","height","installation","room","system","circuit","part","contract")),
                 "missing symbol review")
         d = targets[h]

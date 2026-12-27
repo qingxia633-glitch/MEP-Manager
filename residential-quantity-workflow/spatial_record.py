@@ -7,6 +7,7 @@ from math import isfinite
 from delivery_ledger import digest
 from dwelling_inventory import require
 from interval_geometry import decimal, segments
+from residential_identity import event_ref, floor_id, private_name, text
 from route_intervals import key_of
 from slab_sources import handle
 
@@ -57,7 +58,8 @@ def _frame(s):
             and s["space"]=="ModelSpace" and digest(s["snapshot"]) and handle(s["frame"]) and s["unit"] in ("mm","m")
             and type(s["parent_path"]) is list
             and len(set(map(handle,s["parent_path"]+[s["frame"]])))==len(s["parent_path"])+1
-            and all(type(x) is str and x.strip() for k,x in s.items() if k!="parent_path"), "missing frame identity")
+            and floor_id(s["floor"]) and private_name(s["dwelling"])
+            and all(text(x) for k,x in s.items() if k!="parent_path"), "missing frame identity")
 
 
 def _canonical(scope):
@@ -137,7 +139,7 @@ def _design(s, h, plan, transform, datum):
     require(count is None or type(count) is int and count>0, "invalid count")
     for item in plan["extras"]:
         require(set(item)=={"id","m","source"} and digest(item["source"]) and count and
-                type(item["id"]) is str and item["id"] and item["id"].strip()==item["id"] and item["id"] not in ids and _number(item["m"])>0,
+                event_ref(item["id"]) and item["id"] not in ids and _number(item["m"])>0,
                 "unbound or repeated budget item")
         ids.add(item["id"])
         reserve+=_number(item["m"])
@@ -158,6 +160,8 @@ def recover(request, pin):
     h,owner=handle(raw["h"]),handle(raw["owner"])
     reserved=set(map(handle,s["parent_path"]+[s["frame"]]))
     require(h!=owner and not {h,owner}.intersection(reserved)
+            and raw.get("storey","L"+s["floor"])=="L"+s["floor"]
+            and raw.get("floor_row",s["floor"])==s["floor"] and "structural_floor" not in raw
             and raw.get("sheet",s["drawing_id"])==s["drawing_id"]
             and raw.get("project",s["project_id"])==s["project_id"]
             and all(key_of(raw[k])==key_of(s[k]) for k in s.keys() & raw.keys())
