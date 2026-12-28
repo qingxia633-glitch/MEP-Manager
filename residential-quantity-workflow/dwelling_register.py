@@ -6,19 +6,83 @@ from collections import Counter, defaultdict
 from decimal import Decimal,localcontext
 from html import escape
 from math import dist
+import re
+from project_legend import compact, restriction, semantics
 from socket_budget import require,key_of
 
 
 def family(text):
-    for word,name in (("弱电箱内","箱内电源"),("床头","床头柜插座"),("厨房","厨房插座"),
-                      ("空调","空调插座"),("防溅","防水插座"),("防水插座","防水插座"),
-                      ("防水","防水灯"),("普通灯","普通灯"),("普通五孔","普通五孔"),
-                      ("双控","双控开关"),("双联","多联开关"),("多联","多联开关"),
-                      ("单联","单联开关"),("配电箱","配电箱"),("等电位","等电位箱"),
-                      ("接线盒","接线盒"),("暗盒","暗盒候选"),("底盒","底盒候选")):
-        if word in text:
-            return name
-    return text
+    item=semantics(text)
+    noun=item["entity"]
+    s=compact(text)
+    if item["status"]=="compound":
+        return "组合待核"
+    if noun=="插座":
+        if item["host"]:
+            return "箱内电源"
+        if "防水" in s or "防溅" in s:
+            return "防水插座" if "防水" in s else "防溅插座"
+        if "床头" in s:
+            return "床头柜插座"
+        if "厨房" in s:
+            return "厨房插座"
+        if "空调" in s:
+            return "空调插座"
+        if "普通五孔" in s:
+            return "普通五孔"
+    if noun=="灯具":
+        if "防水" in s:
+            return "防水灯"
+        return "普通灯" if "普通灯" in s else "灯具"
+    if noun=="开关":
+        if "双控" in s:
+            return "双控开关"
+        if "双联" in s or "多联" in s:
+            return "多联开关"
+        if "单联" in s:
+            return "单联开关"
+    return noun or "未识别"
+
+
+# Finite *approval* vocabulary. A broader observation never expands this list.
+_CLASSES={
+    "普通灯": ("照明","照明",r"普通灯(?:,吸顶候选)?",r"吸顶灯"),
+    "防水灯": ("照明","照明",r"防水(?:防尘)?(?:吸顶)?灯具?",r"防水(?:防尘)?(?:吸顶)?灯具?(?:\(密闭型IP\d\d\))?"),
+    "厨房插座": ("插座","动力",r"厨房(?:五孔)?插座",r"厨房五孔(?:暗装)?插座"),
+    "床头柜插座": ("插座","动力",r"床头柜插座",r"(?:单相二、三极)?床头柜插座"),
+    "接线盒": ("动力","动力",r"接线盒(?:,室外机候选)?",r"接线盒"),
+    "等电位箱": ("插座","照明",r"等电位端子箱",r"(?:局部)?等电位(?:联结)?端子箱"),
+    "普通五孔": ("插座","动力",r"普通五孔插座",r"(?:单相)?五孔(?:暗装)?插座"),
+}
+
+
+def compatible(raw,text,label):
+    if label not in _CLASSES or label!=family(raw):
+        return False
+    _,_,name,legend=_CLASSES[label]
+    a,b=semantics(raw),semantics(text)
+    return (a["status"]==b["status"]=="single" and a["entity"]==b["entity"] and
+            bool(re.fullmatch(name,compact(raw)) and re.fullmatch(legend,compact(text))))
+
+
+def _symbol(device,legend,noun):
+    kind=device.get("kind")
+    if restriction(device["layer"]) or restriction(device["tag"]):
+        return False
+    if kind not in (None,"other") and (kind!="socket" or noun!="插座"):
+        return False
+    # Hidden A may be a template name. Check the type and the complete displayed signature.
+    if "attrs" not in legend:
+        return "nested" not in device
+    children=device.get("nested",[])
+    if len(children)!=1:
+        return False
+    def signature(attrs):
+        return sorted((t["k"],t["v"]) for t in attrs if t["k"] in ("A","$TEXT$"))
+    child=signature(children[0][2])
+    return (bool(child) and not any(restriction(v) for _,v in child) and child==signature(legend["attrs"]) and
+            sum(k=="A" for k,v in child)==1 and sum(k=="$TEXT$" for k,v in child)<=1 and
+            all(semantics(v)["entity"]==noun for k,v in child if k=="A"))
 
 
 def equipment(report,info,index,alias_mm):
@@ -40,8 +104,9 @@ def equipment(report,info,index,alias_mm):
         legend=index["legend"].get(c["model"]) or {}
         title=legend.get("label")
         text=title[1] if title else ""
-        basis={"厨房插座":"厨房五孔","床头柜插座":"床头柜","防水灯":"防水",
-               "普通灯":"吸顶灯","等电位箱":"等电位","接线盒":"接线盒"}
+        noun=semantics(row["category"])["entity"]
+        matched=(row["category"]==c.get("category") and compatible(row["category"],text,label)
+                 and _symbol(main,legend,noun) and all(_symbol(symbols[k],legend,noun) for k in refs))
         same=bool(main.get("local")) and positions[tuple(main["local"])]==1
         projected=bool(refs) and all(v!=inv["location"] and aliases[v,h]==1 and
                  symbols[v,h]["area"]==own and dist(symbols[v,h]["local"],main["local"])<=alias_mm
@@ -49,19 +114,25 @@ def equipment(report,info,index,alias_mm):
                          for key in ("base","rotation","normal","scale"))
                  and symbols[v,h]["definition"]==main["definition"]
                  and symbols[v,h]["tag"]==main["tag"] for v,h in refs)
-        title_role="照明" if label in ("普通灯","防水灯","等电位箱") else "动力"
-        layer="照明" if label in ("普通灯","防水灯") else "动力" if label=="接线盒" else "插座"
+        layer,title_role=_CLASSES.get(label,("",""))[:2]
         sheets=index["sheets"]
-        discipline=(main["layer"].endswith("-"+layer)
+        titles=[inv["location"],*(v for v,h in refs)]
+        if legend.get("sheet"):
+            titles.append(legend["sheet"])
+        discipline=(all(not restriction(sheets[k]["attrs"]["图名"]) for k in titles)
+            and main["layer"].endswith("-"+layer)
             and all(symbols[v,h]["layer"].endswith("-"+layer)
                     and title_role in sheets[v]["attrs"]["图名"] for v,h in refs)
             and all(sheets[v]["attrs"].get("专业")=="电气" and
-                    sheets[v]["attrs"]["版本"]==scope["revision"] for v in [inv["location"],*(v for v,h in refs)]))
+                    sheets[v]["attrs"]["版本"]==scope["revision"] for v in titles))
         qualified=(discipline and report["state"]=="隔离条件分量" and c["legend"] and same and projected
-                   and len({v for v,h in refs})==len(refs) and label in basis and basis[label] in text
+                   and len({v for v,h in refs})==len(refs) and matched and label!="普通五孔"
                    and c["system"] in (None,"power","强电") and main["area"]==own
                    and "冲突" not in row["category"] and not c["contract"])
         pieces=row["quantity"]
+        if pieces is not None:
+            # Independent pre-existing outlet review resolves nearby aliases separately.
+            require(label=="普通五孔" and matched and discipline,"contradictory equipment evidence")
         out.append(dict(id=c["id"],sheet=inv["location"],source=c["native"],model=c["model"],
             category=label,raw=row["category"],area=main["area"],symbols=1+sum(aliases[k]==1 for k in set(refs)),shared_refs=sum(aliases[k]>1 for k in set(refs)),
             aliases=refs,legend=text,legend_id=legend.get("symbol"),reference=main["p"],room=c["room"],

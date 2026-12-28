@@ -11,6 +11,7 @@ import re
 
 from auto_requests import _local_lines, _trace
 from cad_capture import area
+from legend_material import reservation
 from cad_dxf import first, point
 from contacts import CONTACT_EPSILON as EPS, residual
 from dwelling_book import _end, _segment, index_view
@@ -50,7 +51,7 @@ def _projections(local, walls):
 def _spec(row):
     keys = ("purpose","use","model","size","pipe","n","laying")
     if (all(row.get(k) for k in keys) and type(row["n"]) is int and row["n"]>0
-            and "预留" not in row["use"]+row["purpose"]):
+            and not any(reservation(row[k])["observed"] for k in ("purpose","use"))):
         return {k:row[k] for k in keys}
 
 
@@ -459,5 +460,5 @@ def analyze(info,config,components,cap):
                     installations=mounts,adjacent=list(_adjacent(mounts,config.get("neighbour_search_mm"))),
                     junctions=junctions,open_ends=open_ends,shared_specs=shared,
                     reserved=[dict(row=k,source=row["h"],use=row["use"],installed=None,quantity=None)
-                              for k,row in rows.items() if "预留" in row["use"]],
+                              for k,row in rows.items() if reservation(row["use"])["status"]=="positive"],
                     questions=questions,total=None,aggregatable=False)

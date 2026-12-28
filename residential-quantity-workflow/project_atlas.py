@@ -9,7 +9,7 @@ import contacts as ct
 from cad_capture import _polygon_markers
 from cad_dxf import Drawing, first, num, point, proxy, vertices
 from dwelling_input import load
-from project_legend import device, legend_fields, legend_rows, material, normalize, symbols
+from project_legend import compact, device, legend_fields, legend_rows, material, normalize, symbols
 from project_registration import register
 from socket_budget import require
 
@@ -373,9 +373,9 @@ def _observations(db,atlas,sheets,selection):
                                                    revision=None,remarks=cols[2:]))
             obs=dict(source=s["source"],sheet=s["sheet"],scope=scope,**c)
             parsed=material(text)
-            if parsed["wires"] or parsed["conduits"]:
+            if parsed["wires"] or parsed["conduits"] or parsed["reservation"]["observed"] or parsed["uncertain"]:
                 atlas["materials"].append(dict(obs,**parsed))
-            if re.search("弱电箱|电位|插座|开关|灯具|空调|接线盒|配电箱",text):
+            if re.search("弱电箱|电位|插座|开关|灯|空调|接线盒|配电箱|探测器|面板",compact(text)):
                 atlas["rules"].append(dict(obs,parsed=device(text),applicability=None,review_required=True))
             if re.search("卫生间|阳台|厨房|楼梯|走道|设备平台|板厚|降板|标高|高差|完成面|层板底|标准层|镜像",text):
                 atlas["spatial_notes"].append(dict(obs,applicability=None))

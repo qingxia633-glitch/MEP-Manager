@@ -232,6 +232,7 @@ def _view(db,s,cfg,bg):
 
 def _legend(db,sheets,cfg):
     """Resolve attribute / visible sample / co-row text. Repeated names are allowed."""
+    from project_legend import restriction
     samples = {}
     for sheet,s in sheets.items():
         if s["category"]!="图例" or not s["boundary"]:
@@ -241,6 +242,13 @@ def _legend(db,sheets,cfg):
                 if db.owner(h)==db.model and _inside(p,box) and not num(db.raw[h],60)}
         inserts = {h:point(db.raw[h]) for h in db.entities if first(db.raw[h],0)=="INSERT"
                    and _inside(point(db.raw[h]),box) and cfg["layers"]["device"] in first(db.raw[h],8)}
+        exclusions=[p for t,p in text.values() if restriction(t)]
+        for k in db.entities:
+            entity=db.raw[k]
+            if (first(entity,0) in ("TEXT","MTEXT") and not num(entity,60)
+                    and _inside(point(entity),box)
+                    and restriction("".join(entity.get("3",[]))+first(entity,1))):
+                exclusions.append(point(entity))
         for model,rule in cfg["legend"].items():
             for h,(label,(x,y)) in text.items():
                 if label!=rule.get("text"):
@@ -254,6 +262,8 @@ def _legend(db,sheets,cfg):
                           and re.fullmatch(r"底边距地[0-9]+(?:\.[0-9]+)?[m米]安装",t)]
                 if not symbols or ("rating" in rule and not rating):
                     continue
+                require(not any(0<=pos[0]-x<18000 and abs(pos[1]-y)<150 for pos in exclusions),
+                        "restricted legend row requires separate review")
                 require(model not in samples and len(symbols)==1 and len(rating)<=1 and len(height)<=1,
                         "competing legend row")
                 samples[model] = dict(sheet=sheet,symbol=symbols[0],attrs=db.attributes(symbols[0]),
@@ -380,7 +390,7 @@ def schedule(db,sheets,layout,panel):
                 method, = traces.keys() & {"CC","FC"}
         source = key_of([head,r[head],{k:r[k] for ref in traces.values() for k in ref}])
         rows.append(dict(label=label,h=h,layout=layout,panel=panel,frame=s["frame"],sheet=sheet,
-                    breaker=breaker,use="socket" if "普通插座" in purpose else purpose,purpose=purpose,
+                    breaker=breaker,use="socket" if purpose in ("普通插座","普通插座+弱电箱电源") else purpose,purpose=purpose,
                     traces=traces,source=source,panel_h=head,n=count,model=model,size=section,
                     pipe=pipe,laying=method+"/WC" if method else None))
     _system(r,rows,layout,db.model)

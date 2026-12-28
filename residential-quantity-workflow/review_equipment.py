@@ -19,6 +19,11 @@ def select(rows,binding,choices,reviewer,basis):
         row=rows[i-1]
         require(row["reviewable"] and row["conditional"] is None and row["diagram"]==1,
                 "not an independent candidate")
+        if any(k in row for k in ("category","raw","legend")):
+            from dwelling_register import compatible
+            require(row.get("category")!="普通五孔" and
+                    compatible(row.get("raw",""),row.get("legend",""),row.get("category")),
+                    "inconsistent device and legend")
         approved.append(key_of(row))
     return dict(purpose="diagram-only",binding=binding,items=approved,reviewer=reviewer,
                 basis=basis,choices=sorted(choices))

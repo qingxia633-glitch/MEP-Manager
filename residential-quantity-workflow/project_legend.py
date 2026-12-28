@@ -3,48 +3,72 @@ import re
 import unicodedata
 
 from cad_dxf import first, point
+from legend_material import material, drawing_text, scope_restricted
 
 
 def normalize(s):
     return unicodedata.normalize("NFKC",s).upper().replace("×","X")
 
 
-# Keep model modifiers verbatim. Never infer a bare model from an unknown family.
-_WIRE=re.compile(r"(?<![A-Z0-9-])((?:(?:WDZ[A-D]?N?|NH|ZR)-)?(?:BYJ|BVR|BV|RVV|RYJS|RVS|YJY|YJV))"
-                 r"(?![A-Z])(?:[- ]*([1-9]\d*)\s*[X*]\s*(\d+(?:\.\d+)?)(?![\d.]))?")
-_PIPE=re.compile(r"(?<![A-Z])(?:[1-9]\d*\s*[X*]\s*)?(PVC|RPE|JDG|PC|SC)\s*[-Φ]?\s*([1-9]\d*)(?![.0-9A-Z])")
-_LAYING=re.compile(r"(?<![A-Z0-9])(?:CC|FC|WC|WS|CT|CE|SCE|WE|F|BE|BC)(?![A-Z0-9])")
-_CIRCUIT=re.compile(r"(?<![A-Z0-9])((?:W[A-Z]{0,3}|LA|AL|LP)[-]?[1-9]\d*)(?![A-Z0-9])")
+def compact(text):
+    return re.sub(r"\s+","",drawing_text(text))
 
 
-def material(text):
-    s=normalize(text)
-    wires=[dict(model=m,count=int(n) if n else None,section=sec or None)
-           for m,n,sec in _WIRE.findall(s)]
-    pipes=[dict(model=m,diameter=d) for m,d in _PIPE.findall(s)]
-    return dict(raw=text,wires=wires,conduits=pipes,circuits=_CIRCUIT.findall(s),
-                laying=_LAYING.findall(s),reserved="预留" in s or "空管" in s,
-                multiple=len(wires)>1 or len(pipes)>1,eligible=False,review_required=True)
+# Compound hosts are explicit relationships, never inferred by two nearby words.
+_NOUN=re.compile("等电位(?:联结)?(?:端子)?箱|弱电箱|配电箱|接线盒|暗盒|底盒|插座|开关|探测器|灯具?")
+_CONTEXT=re.compile("图例|回路|配管|电源线|出线|统计|安装高度|大样|接线图|布置图|系统图|示意|保护盖|应带|详见|孔洞|说明")
+_HOLD=re.compile("不|非|未|无须|禁|拆|除外|暂|预留|备用|待定|冲突|改为|改成|仅供|后装|停用|[?]")
+
+
+def restriction(text):
+    value=compact(text)
+    return bool(_HOLD.search(value)) or scope_restricted(value)
+
+
+def semantics(name,note=""):
+    """Separate the named object, its modifiers and related objects in a note."""
+    text=compact(name)
+    context=compact(note)
+    host=re.search(r"弱电箱内(?:独立)?(?:强电)?(?:五孔(?:暗装)?(?:插座)?|电源|插座)",text)
+    main=text if not host else text[:host.start()]+"插座"+text[host.end():]
+    nouns=["灯具" if v=="灯" else "等电位箱" if "等电位" in v else v for v in _NOUN.findall(main)]
+    other=_NOUN.findall(context)
+    if len(nouns)>1 or re.search("组合|多联面板",text):
+        state="compound"
+    elif restriction(text+context) or other:
+        state="review"
+    elif _CONTEXT.search(text):
+        state="context"
+    else:
+        state="single" if nouns else "unknown"
+    return dict(entity=nouns[0] if len(nouns)==1 else None,entities=nouns,status=state,
+                host="弱电箱" if host else None,
+                space=re.findall("卫生间|厨房|客厅|卧室|阳台|走道|楼梯间|弱电间|车库|机房|床头柜?",text),
+                service=re.findall("空调|洗衣机|冰箱|油烟机|热水器|壁挂炉|电视|检修|应急|照明",text),
+                protection=re.findall(r"IP\d\d|防水|防尘|防溅|密闭|防潮|安全型",text+context),
+                mounting=re.findall("暗装|明装|嵌墙|壁装|吊装|吸顶|落地|嵌入",text+context),
+                specific_position=None,physical_port=None,assembly=None)
 
 
 def device(name,note=""):
-    s=normalize(name+" "+note)
+    s=drawing_text(name+" "+note)
+    subject=semantics(name,note)
     poles=[]
     for token in re.findall(r"([单一二三四双\d]+(?:[、/][一二三四\d]+)*)(?:极|P(?![A-Z]))",s):
         poles.extend(re.split("[、/]",token))
     purposes=[p for p in ("普通","床头","厨房","空调","洗衣机","冰箱","油烟机","热水器","壁挂炉")
-              if p in s and "插座" in s]
+              if p in compact(name) and subject["entity"]=="插座"]
     if re.search("弱电箱(?:内)?(?:独立)?(?:强电)?电源",s):
         purposes.append("弱电箱电源")
-    if "五孔" in s and "插座" in s and not purposes:
+    if "五孔" in s and subject["entity"]=="插座" and not purposes:
         purposes.append("五孔")
-    return dict(name=name,design_note=note,voltage=re.findall(r"(\d+(?:\.\d+)?)\s*V(?![A-Z])",s),
+    return dict(name=name,design_note=note,semantic=subject,voltage=re.findall(r"(\d+(?:\.\d+)?)\s*V(?![A-Z])",s),
                 current=re.findall(r"(\d+(?:\.\d+)?)\s*A(?![A-Z])",s),poles=poles,purpose=purposes,
                 installation_height=re.findall(r"(\d+(?:\.\d+)?\s*(?:MM|M|米))(?![A-Z])",s),
                 mounting=re.findall("暗装|明装|嵌墙|壁装|吊装|吸顶|落地|嵌入",s),
                 reference=re.findall("底边|顶边|下缘|上缘|中心|距地|完成面|板底|底部",s),
                 protection=re.findall(r"IP\d\d|防水|防尘|防溅|密闭|防潮|安全型",s),
-                device_type=re.findall("插座|开关|灯具?|配电箱|弱电箱|接线盒|等电位(?:联结)?(?:端子)?箱",name))
+                device_type=subject["entities"])
 
 
 def symbols(db, sheet, inserts):
@@ -92,17 +116,19 @@ def legend_rows(db,sheet,cells,inserts):
                  re.search(r"\d\s*(?:A|V|W|安|伏|瓦)",normalize(z["text"]))]
         mounting=[z for z in related if 10000<z["location"][0]-x<18000
                   and re.search(r"装|距地|完成面|下缘|上缘|安装|敷设|吊|壁|嵌|吸顶",z["text"])]
-        note=" ".join(z["text"].strip() for z in ratings+mounting)
+        exceptions=[z for z in related if 0<z["location"][0]-x<18000 and
+                    z not in ratings+mounting and restriction(z["text"])]
+        note=" ".join(z["text"].strip() for z in ratings+mounting+exceptions)
         parsed=device(label,note)
         # Separate columns for reference height and mounting method are complementary.
         complementary=(len(mounting)==2 and len(parsed["installation_height"])==1
                        and len(parsed["mounting"])==1 and
                        any(not device("",v["text"])["mounting"] for v in mounting))
-        conflict=(len(choices)>1 or len(ratings)>1 or len(parsed["installation_height"])>1
+        conflict=(parsed["semantic"]["status"]!="single" or len(choices)>1 or len(ratings)>1 or len(parsed["installation_height"])>1
                   or ("明装" in parsed["mounting"] and "暗装" in parsed["mounting"])
                   or (len(mounting)>1 and not complementary))
         yield dict(**c,source=sheet["source"],sheet=sheet["sheet"],samples=choices,
-                   ratings=ratings,mounting_cells=mounting,parsed=parsed,
+                   exceptions=exceptions,ratings=ratings,mounting_cells=mounting,parsed=parsed,
                    status="conflict" if conflict else "candidate",
                    review_required=True)
 
@@ -139,7 +165,7 @@ def legend_fields(models,rows,field):
                         matches.append((row,sample))
         if not matches:
             continue
-        conflict=len(matches)!=1 or any(d["status"]=="conflict" for d in fields.values())
+        conflict=len(matches)!=1 or any(r["status"]=="conflict" for r,_ in matches) or any(d["status"]=="conflict" for d in fields.values())
         fields["text"]=field([dict(r,value=r["text"].strip()) for r,_ in matches],
                              "同文件图例列及样例属性候选",conflict)
         ratings=[dict(z,source=r["source"],sheet=r["sheet"],value=z["text"].strip())
