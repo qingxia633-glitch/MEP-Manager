@@ -109,7 +109,7 @@ function sheet(book, name, table, note, headers, widths, rows) {
   widths.forEach((w, i) => range(col(i) + '2').format.columnWidth = w);
   range('B2:B7').values = [[literal(report.title + '  ' + (book === main ? '强电计算书' : '人工对量模板'))],
     [name], [null], [literal(project + '    楼栋 ' + building + '    楼层 ' + floor + '    户型 ' + layout + '    住户 ' + dwelling)],
-    [state + '    ' + note], ['版本 ' + revision]];
+    ['展示副本，单表未核验 · ' + state + '    ' + note], ['版本 ' + revision]];
   range('B2').format.font = {...font, bold:true, size:14};
   range('B2').format.rowHeight = 28;
   range('B2:' + last + '2').format.borders = {bottom:{style:'thin',color:'#91BCBE'}};
@@ -197,6 +197,18 @@ const inventory = sheet(main,'设备清册','DeviceList','仅列有依据的独�
 if (devices.length) numeric(inventory,'I10:I'+end(devices.length),'0');
 sheet(main,'待核事项','OpenQuestions','按定位对象回查图元或回路，确认依据后再复算。',
   ['问题编号','定位对象','待核原因','计量影响'],[24,35,54,48],questions.map(q => [q.code,q.object,q.issue,q.effect]));
+
+if (report.equipment) {
+  sheet(main,'定位复核','Locations','定位与平面别名共用同一条记录。空白待核，计件不推算实装或底盒。',
+    ['定位','图号','型号','类别','区域','图符','图示件','条件件','新增条件件','面板','底盒','接线盒','实装','待核','依据','处置'],
+    [20,18,18,25,13,11,11,11,14,12,12,12,12,12,34,40], report.equipment.map(d =>
+    [d.id,d.sheet,d.model,d.category,d.area,d.symbols,d.diagram,d.conditional,d.extra,d.panel,d.box,d.junction,
+      d.installed,d.pending,d.legend,d.decision]));
+  const changes = report.changes;
+  sheet(main,'审核变更','Revisions','按本次独立裁定列示。无变化时不虚构差量。',
+    ['版本','材料','原隔离量','本次增量','本次隔离量'],[34,20,26,26,26],
+    Object.entries(report.totals).map(([k,v])=>[report.revision,k,changes?.before[k] ?? v,changes?.added[k] ?? null,v]));
+}
 
 const manual = Workbook.create();
 const hint = '录入对方量及依据。差量为对方量减程序量。';
