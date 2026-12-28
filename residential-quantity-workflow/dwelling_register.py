@@ -7,6 +7,7 @@ from decimal import Decimal,localcontext
 from html import escape
 from math import dist
 import re
+import installation_evidence as mounting
 from project_legend import compact, restriction, semantics
 from socket_budget import require,key_of
 
@@ -62,12 +63,13 @@ def compatible(raw,text,label):
     _,_,name,legend=_CLASSES[label]
     a,b=semantics(raw),semantics(text)
     return (a["status"]==b["status"]=="single" and a["entity"]==b["entity"] and
+            mounting.consistent((raw,text)) and
             bool(re.fullmatch(name,compact(raw)) and re.fullmatch(legend,compact(text))))
 
 
 def _symbol(device,legend,noun):
     kind=device.get("kind")
-    if restriction(device["layer"]) or restriction(device["tag"]):
+    if restriction(device["layer"]) or restriction(device["tag"]) or mounting.foreign_system(device["layer"]):
         return False
     if kind not in (None,"other") and (kind!="socket" or noun!="插座"):
         return False
@@ -89,12 +91,14 @@ def equipment(report,info,index,alias_mm):
     scope=report["scope"]
     inv=info["request"]["schedule"]["inventory"]
     own=scope["layout"]
+    contexts={v["scope"]["sheet"]:v["scope"] for v in inv["views"]}
     symbols={(v["scope"]["sheet"],d["h"]):d for v in inv["views"] for d in v["devices"]}
     cards={c["id"]:c for c in inv["cards"]}
     aliases=Counter((a["view"],a["h"]) for c in inv["cards"] for a in c["aliases"])
     positions=Counter(tuple(d["local"]) for (view,_),d in symbols.items()
                       if view==inv["location"] and d.get("local"))
     require(len(cards)==len(inv["cards"]) and len(cards)==len(report["devices"]),"missing locations")
+    charged={r["device"] for r in report.get("materials",[]) if r.get("device")}
     out=[]
     for row in report["devices"]:
         c=cards[row["id"]]
@@ -119,12 +123,31 @@ def equipment(report,info,index,alias_mm):
         titles=[inv["location"],*(v for v,h in refs)]
         if legend.get("sheet"):
             titles.append(legend["sheet"])
-        discipline=(all(not restriction(sheets[k]["attrs"]["图名"]) for k in titles)
+        discipline=(all(not restriction(sheets[k]["attrs"]["图名"]) and not mounting.foreign_system(sheets[k]["attrs"]["图名"]) for k in titles)
             and main["layer"].endswith("-"+layer)
             and all(symbols[v,h]["layer"].endswith("-"+layer)
                     and title_role in sheets[v]["attrs"]["图名"] for v,h in refs)
             and all(sheets[v]["attrs"].get("专业")=="电气" and
                     sheets[v]["attrs"]["版本"]==scope["revision"] for v in titles))
+        sources=[(inv["location"],main)]+[(s,symbols[s,h]) for s,h in refs]
+        bound=(row.get("model",c["model"])==c["model"] and row.get("sheet",inv["location"])==inv["location"]
+               and all(obj.get(k,scope[k])==scope[k] for obj in [index,legend]+[contexts[s] for s,_ in sources]
+                       for k in ("project","snapshot","dxf","building","revision","floor","dwelling") if k in scope)
+               and all(sheets[s]["attrs"].get("图号",s)==s
+                       and mounting.sheet_applies(sheets[s]["attrs"],scope.get("floor")) for s in titles))
+        bound=(bound and len({sheets[k]["attrs"].get("工程编号") for k in titles})==1
+               and all(sheets[k]["attrs"].get(field)==scope[name] for k in titles
+                       for field,name in (("子项名称","building"),("单位","unit")) if name in scope))
+        if legend.get("sheet"):
+            page=sheets[legend["sheet"]]
+            bound=(bound and page.get("category","图例")=="图例" and "图例" in page["attrs"]["图名"]
+                   and legend["sheet"] not in contexts)
+        bound=bound and all("frame" not in contexts[k] or contexts[k]["frame"]==sheets[k].get("frame")
+                            for k,_ in sources)
+        consistent=mounting.matches(c,row,legend,sources,index.get("pointers",{}),scope.get("floor"))
+        if any(device["h"] in charged for _,device in sources):
+            require(bound and consistent,"conflicting installation on material event")
+        matched=matched and bound and consistent
         qualified=(discipline and report["state"]=="隔离条件分量" and c["legend"] and same and projected
                    and len({v for v,h in refs})==len(refs) and matched and label!="普通五孔"
                    and c["system"] in (None,"power","强电") and main["area"]==own
@@ -140,7 +163,7 @@ def equipment(report,info,index,alias_mm):
             conditional=pieces,extra=None,reviewable=bool(qualified and pieces is None),
             panel=None,box=None,junction=None,installed=None,excluded=None,pending=None if pieces else 1,
             decision="原独立审核" if row["quantity"] else "图例与唯一定位候选，需另审" if qualified
-                     else "核对用途、重名、相邻面板及配套关系"))
+                     else "安装证据不一致或待核" if not consistent else "核对用途、重名、相邻面板及配套关系"))
     return out
 
 

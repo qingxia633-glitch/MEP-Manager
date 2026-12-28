@@ -88,6 +88,8 @@ def _sheets(db,cfg):
         if "图号" in tags:
             for k in ("图号","图名","版本","单位","子项名称","比例"):
                 require(sum(a["k"]==k for a in fields)==1 and tags[k],"ambiguous title")
+            for k in ("工程编号","专业","楼层","楼层编号","层号","FLOOR","LEVEL","图名第一行","图名第二行"):
+                require(sum(a["k"]==k for a in fields)<=1,"competing title attributes")
             require(tags["图号"] not in frames,"ambiguous sheet")
             frames[tags["图号"]] = dict(frame=h,attrs=tags,category=category(tags["图名"]))
             continue
@@ -233,6 +235,7 @@ def _view(db,s,cfg,bg):
 def _legend(db,sheets,cfg):
     """Resolve attribute / visible sample / co-row text. Repeated names are allowed."""
     from project_legend import restriction
+    from installation_evidence import relevant, instructions
     samples = {}
     for sheet,s in sheets.items():
         if s["category"]!="图例" or not s["boundary"]:
@@ -242,13 +245,17 @@ def _legend(db,sheets,cfg):
                 if db.owner(h)==db.model and _inside(p,box) and not num(db.raw[h],60)}
         inserts = {h:point(db.raw[h]) for h in db.entities if first(db.raw[h],0)=="INSERT"
                    and _inside(point(db.raw[h]),box) and cfg["layers"]["device"] in first(db.raw[h],8)}
-        exclusions=[p for t,p in text.values() if restriction(t)]
+        ordinary={}
+        exclusions=[p for t,p in text.values() if restriction(instructions(t))]
         for k in db.entities:
             entity=db.raw[k]
             if (first(entity,0) in ("TEXT","MTEXT") and not num(entity,60)
-                    and _inside(point(entity),box)
-                    and restriction("".join(entity.get("3",[]))+first(entity,1))):
-                exclusions.append(point(entity))
+                    and _inside(point(entity),box)):
+                raw="".join(entity.get("3",[]))+first(entity,1)
+                if restriction(instructions(raw)):
+                    exclusions.append(point(entity))
+                if relevant(raw):
+                    ordinary[k]=(raw,point(entity)[:2])
         for model,rule in cfg["legend"].items():
             for h,(label,(x,y)) in text.items():
                 if label!=rule.get("text"):
@@ -266,7 +273,9 @@ def _legend(db,sheets,cfg):
                         "restricted legend row requires separate review")
                 require(model not in samples and len(symbols)==1 and len(rating)<=1 and len(height)<=1,
                         "competing legend row")
-                samples[model] = dict(sheet=sheet,symbol=symbols[0],attrs=db.attributes(symbols[0]),
+                notes=[[k,t,[u,v],[]] for cells in (text,ordinary) for k,(t,(u,v)) in cells.items()
+                       if k!=h and k not in height and 0<=u-x<18000 and abs(v-y)<150 and relevant(t)]
+                samples[model] = dict(notes=notes,sheet=sheet,symbol=symbols[0],attrs=db.attributes(symbols[0]),
                                  label=db.decoded[h],rating=[db.decoded[k] for k in rating],
                                  installation=[db.decoded[k] for k in height],
                                  height="底边"+text[height[0]][0][4:-3] if height else None)
@@ -301,6 +310,24 @@ def _cards(db,views,location,cfg,legend):
                      part=rule.get("part"),legend=key_of([rule,sample,d["attributes"],d["nested"]]),
                      contract=None,aliases=aliases))
     return cards
+
+
+def _installation_pointers(db,views,geometry):
+    from installation_evidence import relevant
+    by_sheet = {}
+    for h,(_,text,p,tips) in db.decoded.items():
+        if not tips or db.owner(h)!=db.model or num(db.raw[h],60) or not relevant(text):
+            continue
+        for sheet,v in views.items():
+            if not _inside(p,_bounds(v["scope"]["boundary"])):
+                continue
+            for tip in tips:
+                ids = {m["device"] for m in _hits(geometry[sheet],tip+[0])}
+                ids.update(d["h"] for d in v["devices"] if math.dist(d["p"][:2],tip)<=ct.CONTACT_EPSILON)
+                for device in ids:
+                    by_sheet.setdefault(sheet,{}).setdefault(device,[]).append(
+                        dict(h=h,text=text,tip=tip,unique=len(ids)==len(tips)==1))
+    return by_sheet
 
 
 def _panel(db,views,geometry,location,power,standard,cfg):
@@ -431,7 +458,12 @@ def capture(path,config):
         views[n],geometry[n] = _view(db,targets[n],cfg,bg)
     extracted = perf_counter()
     legend = _legend(db,sheets,cfg)
+    # Keep the existing application signature. Piece evidence is independently
+    # reconstructed from the pinned DXF at survey, application and replay.
+    notes = {k:v.pop("notes") for k,v in legend.items()}
     cards = _cards(db,views,location,cfg,legend)
+    for k,v in legend.items():
+        v["notes"] = notes[k]
     dwelling = cfg["floor"]+"F-"+layout
     inv = dict(views=list(views.values()),location=location,layout=layout,dwelling=dwelling,cards=cards)
     inventory(inv,key_of(inv))
@@ -439,6 +471,7 @@ def capture(path,config):
     panel = _panel(db,views,geometry,location,power,standard,cfg)
     rows = schedule(db,sheets,layout,panel["panel"])
     index = dict(sheets=sheets,rooms=rooms,apartment_markers=markers,plans=cfg["plans"],
+                 pointers=_installation_pointers(db,views,geometry),alias_mm=cfg["alias_mm"],
                  legend=legend,panel_link=panel,scope=key_of(cfg),header=db.header,
                  entities=db.counts,omitted_model=db.omitted,issues=sorted(db.issues),
                  layouts=[dict(id=h,name=r["1"][-1],record=db.owner(h),active=db.owner(h)==db.model)

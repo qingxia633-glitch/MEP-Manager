@@ -69,7 +69,7 @@ def proposal(request, config, rooms=()):
                     or d["area"] != s["layout"] or sum(c["id"]==card["id"] for c,_ in bound.values()) != 1):
                 continue
             try:
-                _admit(d,(card,loc),row,row["purpose"])
+                _admit(d,(card,loc),row,row["purpose"],diagram_only=True)
             except ValueError:
                 continue
             if any(dist(d["local"],other["local"]) < 1e-6 for other in devices.values()
@@ -77,6 +77,9 @@ def proposal(request, config, rooms=()):
                 continue
             offers.append(dict(type="outlet",id=card["id"],device=h,source=card["native"],
                                rule="attachment2/QD.011",legend=card["legend"]))
+            # A repeated mounting note does not qualify the point as a link endpoint.
+            if any(a["k"]=="REMARK" and a["v"] for item in (d,loc) for a in item["attributes"]):
+                continue
             walls = wall_hits(d,s,data["walls"])
             if len(walls) == 2 and len({x["snapshot"] for x in walls}) == 2:
                 valid[h] = (card, key_of(walls))

@@ -214,7 +214,8 @@ def _bindings(q, view):
     return {h:p[0] for h,p in fixed.items() if len(p)==1}
 
 
-def _symbol(d, model, role):
+def _symbol(d, model, role, point_height=None):
+    from installation_evidence import outlet_note
     # Only the supported insert dialect. A hidden generic nested symbol is
     # meaningful in conjunction with its *own* display attribute.
     cabinet = role in ("panel","host")
@@ -226,7 +227,8 @@ def _symbol(d, model, role):
     tag = d.get("tag")
     attrs = d["attributes"]
     require(all((a["k"]=="A" and a["v"]==tag and a["flags"]=="1")
-                or (a["k"]=="REMARK" and a["v"]=="")
+                or (a["k"]=="REMARK" and (a["v"]=="" or
+                    point_height and a["flags"] in ("0","1") and outlet_note(a["v"],point_height)))
                 or (role=="host" and a["k"]=="$TEXT$" and a["flags"]=="0" and a["v"]=="DD")
                 for a in attrs) and len({a["k"] for a in attrs})==len(attrs),
             "opposing device attribute")
@@ -251,7 +253,7 @@ def _symbol(d, model, role):
                 "conflicting nested symbol")
 
 
-def _admit(d, binding, row, role):
+def _admit(d, binding, row, role, *, diagram_only=False):
     card, loc = binding
     model = card["model"]
     accepted = {
@@ -278,9 +280,10 @@ def _admit(d, binding, row, role):
     require(d["p"][2]==loc["p"][2]==0 and d["kind"]==loc["kind"]==kind and d.get("nested")==loc.get("nested")
             and d.get("installation_z") is None and loc.get("installation_z") is None,
             "different endpoint evidence")
-    _symbol(d,model,role)
+    height = card.get("height") if diagram_only and model=="X1" and role=="普通插座+弱电箱电源" else None
+    _symbol(d,model,role,height)
     if loc is not d:
-        _symbol(loc,model,role)
+        _symbol(loc,model,role,height)
 
 
 def _projection(view, locs, cards, dd, loc, arrivals):
@@ -319,7 +322,7 @@ def _projection(view, locs, cards, dd, loc, arrivals):
             "inconsistent cross-view socket placement")
 
 
-def _ports(arm, q, view, report):
+def _ports(arm, q, view, report, *, index=None):
     inv = q["inventory"]
     views = inv["views"]
     dd,loc,box = arm["socket"],arm["location"],arm["box"]
@@ -390,6 +393,12 @@ def _ports(arm, q, view, report):
                 "different DD height")
     require(all(report["devices"][h]["evidence"]["circuit"] in (None,"WL2")
                 for h in (loc,box)), "conflicting DD circuit")
+    # Both cabinets contribute elevations, even though the DD event is owned
+    # by the outlet and the standard plan does not carry the measured edge.
+    from installation_evidence import reference_matches
+    for source, note in ((panel,authority["panel_note"].splitlines()[0]),(card,arm["legend"])):
+        require(reference_matches(inv, source, note, s["floor"], index),
+                "conflicting height reference")
 
 
 def _geometry(view, route):
