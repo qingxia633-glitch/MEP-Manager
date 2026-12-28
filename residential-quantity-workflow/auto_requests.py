@@ -241,10 +241,22 @@ def _cells(capture,sheet,owner):
             if _inside(p,boundary):
                 require(proxy(row)==record, "foreign decoded note")
                 yield h,text.strip(),p
-        elif row["0"] in (["TEXT"],["INSERT"]):
+        elif row["0"] in (["TEXT"],["MTEXT"],["INSERT"]):
             p = point(row)
             if _inside(p,boundary):
-                yield h,row.get("1",[""])[0].strip(),p
+                yield h,("".join(row.get("3",[]))+row.get("1",[""])[0]).strip(),p
+
+
+def _height_witness(cells, unit="m", *, floor=None, subject=None):
+    """Keep a unique native metre witness. Check other height references as well."""
+    from installation_evidence import consistent, matches
+    heights = [(k,t) for k,t in cells if re.fullmatch(r"底边距地[0-9]+(?:\.[0-9]+)?"+unit+"安装",t)]
+    if subject is not None:
+        row = {"notes": cells}
+        if not matches({"category": subject}, {}, row, [], {}, floor):
+            return None
+    if len(heights)==1 and consistent([v for _,v in cells], floor):
+        return heights[0]
 
 
 def _details(capture,scope,row,owner):
@@ -287,11 +299,9 @@ def _details(capture,scope,row,owner):
                 width = p[0]-q[0]
                 right = [(a,b) for a,b,z in cells if p[0]<z[0]<p[0]+18*width and abs(z[1]-p[1])<0.25*width]
                 ratings = [(a,b) for a,b in right if b.startswith("250V")]
-                levels = [(a,b) for a,b in right if b.startswith("底边距地")]
-                if len(ratings)==1 and ratings[0][1]=="250V 10A" and len(levels)==1:
-                    m = re.fullmatch(r"底边距地([0-9.]+)m安装",levels[0][1])
-                    if m:
-                        rows.append(([t,ratings[0][1],levels[0][1]],m[1],j,[h,j,ratings[0][0],levels[0][0]]))
+                level = _height_witness(right, floor=scope["floor"], subject=title)
+                if len(ratings)==1 and ratings[0][1]=="250V 10A" and level:
+                    rows.append(([t,ratings[0][1],level[1]],level[1][4:-3],j,[h,j,ratings[0][0],level[0]]))
         return _one(rows,"unresolved outlet legend "+title)
     ordinary = symbol("单相五孔暗装插座",[("A","带保护接点暗装插座","9")])
     bedside = symbol("单相二、三极床头柜插座",[("$TEXT$","CT","0"),("A","空调插座","1")])
@@ -300,11 +310,22 @@ def _details(capture,scope,row,owner):
         "ambiguous multimedia box row")
     names = [(i,q) for i,t,q in cells if t=="多媒体箱" and q[0]>p[0] and abs(q[1]-p[1])<0.3*(q[0]-p[0])]
     xy = _one({tuple(q[:2]) for _,q in names},"competing box rows")
-    box,statement = _one(((i,t) for i,t,q in cells if t.startswith("底边距地") and
-                          xy[0]<q[0]<xy[0]+15*(xy[0]-p[0]) and abs(q[1]-xy[1])<0.25*(xy[0]-p[0])),
-                         "missing box bottom")
+    width = xy[0]-p[0]
+    notes = [(i,t) for i,t,q in cells if xy[0]<q[0]<xy[0]+15*width and abs(q[1]-xy[1])<0.25*width]
+    bottom = _height_witness(notes, unit="米", floor=scope["floor"])
+    require(bottom, "missing or conflicting box bottom")
+    box,statement = bottom
     pos = re.fullmatch(r"底边距地([0-9.]+)米安装",statement)
     require(pos, "invalid box legend")
+    from installation_evidence import consistent
+    cards = capture["inventory"]["cards"]
+    reference = dict(view=scope["sheet"], h=scope["panel_ref"])
+    model = _one((c["model"] for c in cards if reference in c["aliases"]), "unbound panel projection")
+    sample = capture["index"]["legend"].get(model, {})
+    require(consistent(["嵌墙暗装，底边距地"+height[1]+"m",
+                        *(cell[1] for k in ("installation","notes") for cell in sample.get(k, [])),
+                        *(t for h,t,z in system if h!=profile and abs(z[0]-point[0])<=scale
+                          and abs(z[1]-point[1])<=scale)],scope["floor"]), "conflicting panel profile")
     witness = dict(legend=legend,profile=profile,ordinary=ordinary[3],bedside=bedside[3],
                    box=[dd,*(i for i,q in names),box])
     ct = dict(sheet=legend,instance=bedside[2],attrs=attrs[bedside[2]],labels=bedside[0],
@@ -326,10 +347,11 @@ def _inside_outlet(capture,scope,dd,owner):
                "ambiguous weak enclosure")
     h = supply["id"]
     require(supply["model"]=="X1" and devices[h]["area"]==scope["layout"], "foreign DD outlet")
+    from installation_evidence import box_supply
     tips = []
     for k,record in capture["decoded"].items():
         _,text,p,arrows = record
-        if (text.splitlines()!=["弱电箱电源","弱电箱内设置"]
+        if (not box_supply(text)
                 or not _inside(p,locator["scope"]["boundary"])):
             continue
         raw = capture["raw"][k]
@@ -398,7 +420,7 @@ def _arm(capture,scope,q,feed,row,pool,trace,basis,witness):
                 datum=datum,reference=authority)
 
 
-def _preflight(q,graph,placed,feed,bound):
+def _preflight(q,graph,placed,feed,bound,capture):
     """Separate unallocatable circuits before review. No quantity or service is issued."""
     row,pool = _feed(feed,graph,placed)
     arm = feed["arm"]
@@ -406,7 +428,7 @@ def _preflight(q,graph,placed,feed,bound):
     panel = scope["panel_ref"]
     devices = {d["h"]:d for d in placed["devices"]}
     if arm is not None:
-        _ports(arm,q,placed,graph)
+        _ports(arm,q,placed,graph,index=capture.get("index"))
         ordinary_service(placed,key_of(placed),row)
     require(pool["status"]=="tip_candidate", "unresolved interval or household")
     _geometry(placed,pool["edges"])
@@ -417,6 +439,14 @@ def _preflight(q,graph,placed,feed,bound):
         require(h in bound, "no independent locator projection: "+h)
         role = "panel" if h==panel else "supply" if arm and arm["socket"]==h else row["purpose"]
         _admit(devices[h],bound[h],row,role)
+        if "index" in capture or q["inventory"]["location"] != scope["sheet"]:
+            from installation_evidence import check_endpoint, projections
+            card, loc = bound[h]
+            ends = [(q["inventory"]["location"],loc),(scope["sheet"],devices[h])]
+            if card.get("aliases"):
+                ends = list(projections(q["inventory"], card))
+            require(check_endpoint(capture["index"],scope["floor"],ends,card,row["label"],system=row["sheet"]),
+                    "conflicting installation evidence: "+h)
 
 
 def _discover(capture,config,review):
@@ -479,7 +509,7 @@ def _discover(capture,config,review):
             if row["purpose"]=="普通插座+弱电箱电源":
                 feed["arm"]=_arm(capture,scope,q,feed,row,pool,trace,basis,witness)
                 feed["source"]=basis["level_source"]
-            _preflight(q,graph,placed,feed,bound)
+            _preflight(q,graph,placed,feed,bound,capture)
             feeds.append(feed)
         except (ValueError,KeyError) as problem:
             holds.append(dict(code=code,reason=str(problem)))

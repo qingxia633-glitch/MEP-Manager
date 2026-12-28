@@ -37,7 +37,7 @@ def room_proof(records,layout,position,reach):
     return nearest[0] if len(nearest)==1 else None
 
 
-def proposal(request, config, rooms=()):
+def proposal(request, config, rooms=(), *, index=None):
     """Offer only evidenced point counts and conditional short links. Never infer switchboards."""
     from auto_requests import wall_hits
     q = request["schedule"]
@@ -69,7 +69,7 @@ def proposal(request, config, rooms=()):
                     or d["area"] != s["layout"] or sum(c["id"]==card["id"] for c,_ in bound.values()) != 1):
                 continue
             try:
-                _admit(d,(card,loc),row,row["purpose"])
+                _admit(d,(card,loc),row,row["purpose"],diagram_only=True)
             except ValueError:
                 continue
             if any(dist(d["local"],other["local"]) < 1e-6 for other in devices.values()
@@ -77,6 +77,13 @@ def proposal(request, config, rooms=()):
                 continue
             offers.append(dict(type="outlet",id=card["id"],device=h,source=card["native"],
                                rule="attachment2/QD.011",legend=card["legend"]))
+            # A repeated mounting note does not qualify the point as a link endpoint.
+            if any(a["k"]=="REMARK" and a["v"] for item in (d,loc) for a in item["attributes"]):
+                continue
+            from installation_evidence import check_endpoint, projections
+            if not check_endpoint(index, s["floor"], list(projections(inv,card)), card, row["label"],
+                                  basis=arm["study"]["five"]):
+                continue
             walls = wall_hits(d,s,data["walls"])
             if len(walls) == 2 and len({x["snapshot"] for x in walls}) == 2:
                 valid[h] = (card, key_of(walls))
@@ -142,13 +149,18 @@ def extra_event(item):
                 wire_m=dict.fromkeys(("L","N","PE"),x["delta_pipe_m"]))
 
 
-def ledger(request, result, accepted, *, config=None, rooms=(), review=None, binding=None):
+def ledger(request, result, accepted, *, config=None, rooms=(), review=None, binding=None, index=None):
     """Rebuild exceptional items even when a caller bypasses the projection in the CLI."""
     replay(request,result["review"],result)
     if accepted or review is not None:
         require(review and config and binding and binding["request"]==key_of(request),
                 "missing reviewed offer context")
-        require(accepted==accept(review,binding,proposal(request,config,rooms)), "changed offer")
+        require(accepted==accept(review,binding,proposal(request,config,rooms,index=index)), "changed offer")
+    return _project_ledger(request,result,accepted)
+
+
+def _project_ledger(request,result,accepted):
+    """One projection for the quantity engine and the archive consistency check."""
     s = request["scope"]
     seen, joined, materials, space = set(),set(),[],[]
     totals = defaultdict(D)

@@ -1,12 +1,18 @@
 """Rebuild one residence from the configured drawing set, with optional isolated replay."""
 import argparse
 import csv
+import hashlib
+import io
 import json
 import os
 import subprocess
 import sys
 import time
 import zipfile
+import tempfile
+from delivery_integrity import publish, items, seal, check, replay, workbook
+import dwelling_register as registers
+import continuation_review as additions
 from collections import defaultdict
 from copy import deepcopy
 from html import escape
@@ -18,9 +24,11 @@ from socket_budget import require, key_of
 from power_components import _bindings
 
 
-def save(path, obj):
-    with path.open("x", encoding="utf-8") as out:
-        json.dump(obj, out, ensure_ascii=False, allow_nan=False, indent=2)
+def _write(path, data):
+    raw=data.encode("utf8")
+    with path.open("xb") as f:
+        f.write(raw)
+    return hashlib.sha256(raw).hexdigest()
 
 
 def to_csv(path, rows, columns):
@@ -28,10 +36,11 @@ def to_csv(path, rows, columns):
         if isinstance(x,str) and x.lstrip().startswith(("=","+","-","@")):
             return "'"+x
         return x
-    with path.open("x", encoding="utf-8-sig", newline="") as out:
-        writer = csv.writer(out)
-        writer.writerow(columns)
-        writer.writerows([plain(r.get(c)) for c in columns] for r in rows)
+    out=io.StringIO(newline="")
+    writer = csv.writer(out)
+    writer.writerow(columns)
+    writer.writerows([plain(r.get(c)) for c in columns] for r in rows)
+    return _write(path,"\ufeff"+out.getvalue())
 
 
 def spatial(info, result, config):
@@ -65,17 +74,21 @@ def spatial(info, result, config):
                                   "全项目坐标配准","同管共用的实物身份","施工安装偏差"]))
 
 
-def restore(info,result,config,stored,*,review=None,binding=None,rooms=()):
+def restore(info,result,config,stored,*,review=None,binding=None,rooms=(),index=None):
+    """Consistency check for a display projection. Only CLI source replay verifies origin."""
     if result is not None:
         from power_components import query
         from dwelling_events import recover
         req=info["request"]
-        accepted = accept(review,binding,proposal(req,config,rooms)) if review else []
+        accepted = accept(review,binding,proposal(req,config,rooms,index=index)) if review else []
         recover(req,query(req,result["review"]),accepted,result,
-                config=config,rooms=rooms,review=review,binding=binding)
+                config=config,rooms=rooms,review=review,binding=binding,index=index)
     levels=config["quantity"]
     if "cells" in levels:
         cells=levels["cells"]
+        from decimal import Decimal
+        require((Decimal(levels["upper_m"])-Decimal(levels["slab_m"]))*1000
+                ==Decimal(cells["section"][2]["text"]), "changed height or upper level")
         require(levels["upper_m"]==cells["check"][2]["text"]
                 and levels["finish_m"]==cells["section"][1]["text"]
                 and levels["slab_m"]==cells["structure"][1]["text"]==cells["check"][1]["text"],
@@ -90,7 +103,7 @@ def restore(info,result,config,stored,*,review=None,binding=None,rooms=()):
                     "spatial grade contradicts reviewed feed")
     actual = spatial(info,result,config)
     require(key_of(actual)==key_of(stored), "inconsistent spatial record")
-    return actual
+    return dict(actual, verification="display_only")
 
 
 def tables(info,result,accepted):
@@ -138,7 +151,10 @@ def tables(info,result,accepted):
         if not measured:
             hold(code, "、".join(tips) or r["panel"],r["purpose"]+"。请核对该行出线、实际供电范围及端部",
                  "未从系统图单独推算平面长度")
+    applied=info.get("approved",[])
     for x in info.get("study",{}).get("bedside",[]):
+        if any(y["kind"]=="ports" and y["proof"]["device"]==x["device"] for y in applied):
+            continue
         hold(x["circuit"],x["device"],"床头插座。" + ("、".join(x["reason"]) or "按端核对下游用途和施工转供"),
              "按端核查，不跨留白续算，研究分量未入账")
     for x in info.get("study",{}).get("shared_specs",[]):
@@ -148,6 +164,8 @@ def tables(info,result,accepted):
     seen = set()
     for g in graph["gaps"] + [g for name,t in info["traces"].items() if name in info.get("unit_sheets",[s["sheet"]]) for g in t["gaps"]]:
         pair = tuple(sorted(g["parts"]))
+        if any(y["kind"]=="gap" and y["proof"]["observed"]["id"]==g["id"] for y in applied):
+            continue
         if pair not in seen:
             hold("留白"," / ".join(pair),"图线留白处是否属于同一连续管路？横穿线不自动连接",
                  "图示间距 %.3f mm，未补长"%float(g["mm"]))
@@ -182,7 +200,7 @@ def render(body,info):
     anchors = [pt for path in paths.values() for pt in path]+[d["p"] for d in symbols.values()]
     xs,ys = [p[0] for p in anchors] or [0],[-p[1] for p in anchors] or [0]
     bounds = f"{min(xs)-300} {min(ys)-300} {max(xs)-min(xs)+600} {max(ys)-min(ys)+600}"
-    title = e(body["title"])
+    title = e(body["title"]) + " · " + e(s.get("floor")) + "层 · " + e(s.get("revision"))
     doc = ['''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
     <style>body{font:15px system-ui;margin:2% 4%;color:#16304a}small{color:#475d70}
     svg{width:100%;height:46vh;background:#f3f7fa;border-radius:10px}
@@ -192,14 +210,14 @@ def render(body,info):
     th{background:#12425b;color:white}tr:hover{background:#edf8f7}button,input{padding:7px;margin:4px}
     [data-edge],button{cursor:pointer}section{overflow:auto}article{position:sticky;top:0;background:white}
     @media print{article{position:static}button,input{display:none}}</style>''',
-    f"<title>{title}</title><h2>{title}</h2><p>{e(body['state'])} · 仅含独立分量，禁止跨版本相加。图示件不等于实际安装。<p>",
+    f"<title>{title}</title><h2>{title}</h2><strong>展示副本 · 单页未核验，请凭独立回执重放原图及审核依据</strong><p>{e(body['state'])} · 仅含独立分量，禁止跨版本相加。图示件不等于实际安装。<p>",
     "　".join(e(k)+"　"+format(float(v),".6f")+" m" for k,v in body["totals"].items()),
     '<article><button id="all">全户</button><input id="filter" placeholder="查回路、规格、设备或图元"><small id="link">点选动力线或材料行放大。绿线为有入账分量的图线，灰线待核。短接按首端定位。</small>',
     f'<svg viewBox="{bounds}">']
     for h,points in paths.items():
         seq = " ".join(str(float(x[0]))+","+str(-float(x[1])) for x in points)
         doc.append(f'<polyline points="{seq}" class="{"active" if h in cover else ""}" data-edge="{e(h)}">'
-                   f'<title>{e(h)} {e(" ".join(cover[h]))}</title></polyline>')
+                   f'<title>{e(h)} {e(" ".join(sorted(cover[h])))}</title></polyline>')
     for h,d in symbols.items():
         x,y = d["p"][:2]
         doc.append(f'<circle cx="{x}" cy="{-y}" r="68" data-edge="{e(h)}"/><text x="{x+66}" y="{-y}">{e(h)}</text>')
@@ -210,8 +228,8 @@ def render(body,info):
         targets[card["id"]].append(h)
     aliases = {k:v[0] for k,v in targets.items() if len(v)==1}
     for name,rows,keys,head in [
-            ("逐项材料",body["materials"],"circuit edge device room kind spec core unit m sheet rule",
-             "回路 线路 设备 房间 分项 规格 芯别 单位 米 图号 依据"),
+            ("逐项材料",body["materials"],"circuit edge device room kind spec core unit m sheet rule event",
+             "回路 线路 设备 房间 分项 规格 芯别 单位 米 图号 依据 事件"),
             ("系统行",body["circuits"],"panel code purpose breaker pipe wire method targets edges status",
              "箱号 回路 用途 保护 管材 导线 敷设 引线落点 计量图线 状态"),
             ("设备",body["devices"],"id category room height area part quantity status",
@@ -244,14 +262,14 @@ def render(body,info):
 
 
 def bundle(out,body,info):
-    with (out/"核图计算书.html").open("x",encoding="utf8") as f:
-        f.write(render(body,info))
+    hashes={"核图计算书.html":_write(out/"核图计算书.html",render(body,info))}
     for name,field,names in [
         ("材料明细","materials","event circuit edge device room kind spec core unit m sheet rule"),
         ("回路矩阵","circuits","panel code purpose breaker pipe wire method sheet edges targets status"),
         ("设备与暗盒","devices","id category model room height area sheet quantity part box_quantity status"),
         ("工程问题","questions","code object issue effect")]:
-        to_csv(out/(name+".csv"),body[field],names.split())
+        hashes[name+".csv"]=to_csv(out/(name+".csv"),body[field],names.split())
+    return hashes
 
 def books(out,node,packages):
     """Run the shipped module from an independently installed Node dependency root."""
@@ -262,10 +280,17 @@ def books(out,node,packages):
     subprocess.run([node,"--permission","--allow-addons","--allow-fs-read="+str(packages),
                     "--allow-fs-read="+str(out.resolve()),"--allow-fs-write="+str(out.resolve()),
                     "--input-type=module","-",out.resolve()/"report.json",out.resolve()],
-                   cwd=packages,input=script.read_bytes(),env=env,check=True)
+                   cwd=packages,input=script.read_bytes(),env=env,check=True,stdout=sys.stderr)
 
 
-def build(args):
+def _generate(args,out,mode,generated):
+    def save(path,obj):
+        h=_write(path,json.dumps(obj,ensure_ascii=False,allow_nan=False,indent=2))
+        if path.parent==out:
+            generated[path.name]=h
+        else:
+            require(h==generated[path.name],"workbook input mismatch")
+    from branch_continuity import analyze
     from cad_capture import capture
     from auto_requests import discover
     from power_components import query
@@ -277,8 +302,8 @@ def build(args):
         times[label] = now-t
         t = now
 
-    out = args.output
-    require(not out.exists(), "output directory must be new")
+    require(bool(args.continuations)==bool(args.decision_sha256) and
+            (not args.continuations or args.review),"independent decision and digest required")
     require((args.scenario=="trial") == bool(args.review), "only trial accepts external review")
     project = load(args.config)
     selection = {k:getattr(args,k) for k in ("project","building","revision","floor","layout","dwelling")}
@@ -292,8 +317,9 @@ def build(args):
     require(all(req["scope"][k]==v for k,v in selection.items()), "mismatched dwelling request")
     require(req["scope"]["snapshot"] == config["snapshot"] and req["scope"]["dxf"] == config["dxf"],
             "wrong source")
-    rooms = cap["index"]["rooms"].get(req["scope"]["sheet"],[])
-    offers = proposal(req,config,rooms)
+    index = cap["index"]
+    rooms = index["rooms"].get(req["scope"]["sheet"],[])
+    offers = proposal(req,config,rooms,index=index)
     binding = pin(selection,project,req)
     mark("application")
     steps = info.pop("timings",{})
@@ -303,17 +329,50 @@ def build(args):
         review = load(args.review)
         accepted = accept(review,binding,offers)
         components = query(req,review["binding"]["request"])
-        result = ledger(req,components,accepted,config=config,rooms=rooms,review=review,binding=binding)
+        result = ledger(req,components,accepted,config=config,rooms=rooms,review=review,binding=binding,index=index)
     mark("query_and_replay")
     from downstream_study import inspect
     info["study"] = inspect(info,config,components)
+    info["continuity"] = analyze(info,config,components,cap)
     data = spatial(info,result,config)
-    restore(info,result,config,data,review=review,binding=binding,rooms=rooms)
+    restore(info,result,config,data,review=review,binding=binding,rooms=rooms,index=index)
+    base = result
+    if result:
+        info["menu"]=additions.offers(info,config,components,binding,review,index=cap["index"])
+        save(out/"接续建议.json",info["menu"])
+    if args.continuations:
+        decision=load(args.continuations)
+        require(digest_file(args.continuations)==args.decision_sha256,"independent decision changed")
+        result,delta=additions.extend(base,info["menu"],decision,info["graph"])
+        save(out/"接续差异.json",delta)
+        save(out/"接续裁定.json",decision)
+        save(out/"base-ledger.json",base)
+        info["approved"]=decision["approved"]
+        data=spatial(info,result,config)
     body = tables(info,result,accepted)
+    body["equipment"]=registers.equipment(body,info,cap["index"],config["alias_mm"])
+    if args.pieces or args.piece_sha256:
+        from review_equipment import apply
+        require(result and args.pieces and digest_file(args.pieces)==args.piece_sha256,"piece review required")
+        pieces=load(args.pieces)
+        apply(body["equipment"],binding,pieces)
+        save(out/"图示件审核.json",pieces)
+        confirmed={r["id"] for r in body["equipment"] if r["extra"]}
+        for d in body["devices"]:
+            if d["id"] in confirmed:
+                d.update(quantity=1,status="单独审核图示件，不推暗盒")
+    body["revision"]="residential-delivery-v2"
+    body["changes"]=delta if args.continuations else None
+    data["relationships"]=registers.reconcile(body,data)
+    data["verification"]="display_only"
+    data["source_binding"]=binding
+    issues=registers.questions(body,info)
+    save(out/"设备计件清册.json",body["equipment"])
+    save(out/"复核清单.json",issues)
     mark("spatial")
     catalog(args.inputs, project["sources"])
     require(project == load(args.config),"changed project")
-    out.mkdir(parents=True)
+    require(not args.review or load(args.review)==review,"changed independent review")
     for name,value in [("request",req),("proposal",dict(binding=binding,offers=offers)),
                        ("survey",{k:v for k,v in info.items() if k not in ("request","result")}),
                        ("source_index",cap.get("index",{})),("levels",{k:v for k,v in config["quantity"].items()
@@ -325,21 +384,61 @@ def build(args):
         save(out/"isolated-review.json",review)
     save(out/"空间准备度.json",data["readiness"])
     mark("json")
-    bundle(out,body,info)
-    mark("csv_html")
-    if args.node or args.packages:
-        require(args.node and args.packages,"pass both Node and package directory")
-        books(out,args.node,args.packages)
+    if mode in ("full","web"):
+        generated.update(bundle(out,body,info))
+        generated["设备计件清册.csv"]=to_csv(out/"设备计件清册.csv",body["equipment"],
+               "id sheet model category area symbols shared_refs reviewable diagram conditional extra panel box junction installed pending excluded legend decision".split())
+        generated["审核问题图册.html"]=_write(out/"审核问题图册.html",registers.atlas(info,body,issues))
+        mark("csv_html")
+    if mode in ("full","excel"):
+        with tempfile.TemporaryDirectory(dir=out.parent) as temp:
+            cache=Path(temp)
+            save(cache/"report.json",body)
+            books(cache,args.node,args.packages)
+            require(load(cache/"report.json")==load(out/"report.json"),"workbook input changed")
+            for book in ("强电计算书.xlsx","人工对量模板.xlsx"):
+                generated[book]=digest_file(cache/book)
+                workbook(cache/book)
+                (cache/book).rename(out/book)
         mark("excel")
+    if args.pieces:
+        require(digest_file(args.pieces)==args.piece_sha256 and pieces==load(args.pieces),"piece review changed")
     save(out/"runtime.json",dict(times=times,steps=steps,capture=cap.get("timings"),sources=project["sources"],
-                                 scenario=args.scenario,binding=binding))
-    files = sorted(p for p in out.iterdir() if not p.name.endswith(".inspect.ndjson"))
-    save(out/"manifest.json",{p.name:digest_file(p) for p in files})
-    with zipfile.ZipFile(out/"核图包.zip","x",zipfile.ZIP_DEFLATED) as pack:
-        for file in files+[out/"manifest.json"]:
-            pack.write(file,file.name)
-    print(json.dumps(dict(scenario=args.scenario,request=binding["request"],offers=len(offers),
-                          rows=len(body["materials"]),timings=times),ensure_ascii=False))
+                                 scenario=args.scenario,binding=binding,mode=mode,version=2))
+    for k,v in (("report",body),("space",data),("request",req),("ledger",result),("components",components)):
+        if v is not None:
+            require(key_of(load(out/(k+".json")))==key_of(v),"delivery readback failed: "+k)
+    catalog(args.inputs,project["sources"])
+    require(project==load(args.config) and (not review or load(args.review)==review)
+            and (not args.continuations or (decision==load(args.continuations)
+                and digest_file(args.continuations)==args.decision_sha256)),"late change to source")
+    return dict(scenario=args.scenario,request=binding["request"],offers=len(offers),mode=mode,
+                rows=len(body["materials"]),timings=times,options=len(info.get("menu",{}).get("options",[])))
+
+
+def build(args):
+    mode=args.mode or ("full" if args.node or args.packages else "web")
+    if mode in ("full","excel"):
+        require(args.node and args.packages and args.node.is_file()
+                and (args.packages/"node_modules/@oai/artifact-tool/package.json").is_file(),
+                "pass both Node and installed package directory")
+    expected=items(args.scenario,mode,bool(args.continuations))
+    if args.pieces:
+        expected.add("图示件审核.json")
+    generated={}
+    if args.verify:
+        check(args.verify,args.receipt,expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            summary=_generate(args,Path(tmp),mode,generated)
+            seal(Path(tmp),expected,generated)
+            replay(args.verify,args.receipt,Path(tmp),expected)
+            summary.update(verified=True,receipt=args.receipt)
+    else:
+        require(not args.receipt,"receipt is for independent replay only")
+        with publish(args.output) as out:
+            summary=_generate(args,out,mode,generated)
+            summary.update(receipt=seal(out,expected,generated))
+    print(json.dumps(summary,ensure_ascii=False))
 
 
 def main():
@@ -347,12 +446,20 @@ def main():
     for k in ("project","building","revision","floor","layout","dwelling"):
         parser.add_argument("--"+k,required=True)
     parser.add_argument("--scenario",choices=["survey","trial"],required=True)
-    for k in ("inputs","config","output","review","node","packages"):
-        parser.add_argument("--"+k,type=Path,required=k in ("inputs","config","output"))
+    parser.add_argument("--mode",choices=["web","data","full","excel"])
+    parser.add_argument("--receipt")
+    parser.add_argument("--pieces",type=Path)
+    parser.add_argument("--piece-sha256")
+    parser.add_argument("--decision-sha256")
+    target=parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--output",type=Path)
+    target.add_argument("--verify",type=Path)
+    for k in ("inputs","config","review","node","packages","continuations"):
+        parser.add_argument("--"+k,type=Path,required=k in ("inputs","config"))
     try:
         build(parser.parse_args())
     except (OSError, ValueError, ArithmeticError, KeyError, TypeError, IndexError,
-            AttributeError, subprocess.CalledProcessError) as exc:
+            AttributeError, zipfile.BadZipFile, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
 
 
