@@ -247,10 +247,14 @@ def _cells(capture,sheet,owner):
                 yield h,("".join(row.get("3",[]))+row.get("1",[""])[0]).strip(),p
 
 
-def _height_witness(cells, unit="m", *, floor=None):
+def _height_witness(cells, unit="m", *, floor=None, subject=None):
     """Keep a unique native metre witness. Check other height references as well."""
-    from installation_evidence import consistent
+    from installation_evidence import consistent, matches
     heights = [(k,t) for k,t in cells if re.fullmatch(r"底边距地[0-9]+(?:\.[0-9]+)?"+unit+"安装",t)]
+    if subject is not None:
+        row = {"notes": cells}
+        if not matches({"category": subject}, {}, row, [], {}, floor):
+            return None
     if len(heights)==1 and consistent([v for _,v in cells], floor):
         return heights[0]
 
@@ -295,7 +299,7 @@ def _details(capture,scope,row,owner):
                 width = p[0]-q[0]
                 right = [(a,b) for a,b,z in cells if p[0]<z[0]<p[0]+18*width and abs(z[1]-p[1])<0.25*width]
                 ratings = [(a,b) for a,b in right if b.startswith("250V")]
-                level = _height_witness(right, floor=scope["floor"])
+                level = _height_witness(right, floor=scope["floor"], subject=title)
                 if len(ratings)==1 and ratings[0][1]=="250V 10A" and level:
                     rows.append(([t,ratings[0][1],level[1]],level[1][4:-3],j,[h,j,ratings[0][0],level[0]]))
         return _one(rows,"unresolved outlet legend "+title)
@@ -343,10 +347,11 @@ def _inside_outlet(capture,scope,dd,owner):
                "ambiguous weak enclosure")
     h = supply["id"]
     require(supply["model"]=="X1" and devices[h]["area"]==scope["layout"], "foreign DD outlet")
+    from installation_evidence import box_supply
     tips = []
     for k,record in capture["decoded"].items():
         _,text,p,arrows = record
-        if (text.splitlines()!=["弱电箱电源","弱电箱内设置"]
+        if (not box_supply(text)
                 or not _inside(p,locator["scope"]["boundary"])):
             continue
         raw = capture["raw"][k]
@@ -435,9 +440,11 @@ def _preflight(q,graph,placed,feed,bound,capture):
         role = "panel" if h==panel else "supply" if arm and arm["socket"]==h else row["purpose"]
         _admit(devices[h],bound[h],row,role)
         if "index" in capture or q["inventory"]["location"] != scope["sheet"]:
-            from installation_evidence import check_endpoint
+            from installation_evidence import check_endpoint, projections
             card, loc = bound[h]
             ends = [(q["inventory"]["location"],loc),(scope["sheet"],devices[h])]
+            if card.get("aliases"):
+                ends = list(projections(q["inventory"], card))
             require(check_endpoint(capture["index"],scope["floor"],ends,card,row["label"],system=row["sheet"]),
                     "conflicting installation evidence: "+h)
 

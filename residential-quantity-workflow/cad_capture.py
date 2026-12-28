@@ -88,8 +88,10 @@ def _sheets(db,cfg):
         if "图号" in tags:
             for k in ("图号","图名","版本","单位","子项名称","比例"):
                 require(sum(a["k"]==k for a in fields)==1 and tags[k],"ambiguous title")
-            for k in ("工程编号","专业","楼层","楼层编号","层号","FLOOR","LEVEL","图名第一行","图名第二行"):
-                require(sum(a["k"]==k for a in fields)<=1,"competing title attributes")
+            from installation_evidence import normalized, SCOPE_FIELDS
+            keys = [normalized(a["k"]) for a in fields]
+            for k in ("工程编号", "专业", *SCOPE_FIELDS):
+                require(keys.count(k)<=1,"competing title attributes")
             require(tags["图号"] not in frames,"ambiguous sheet")
             frames[tags["图号"]] = dict(frame=h,attrs=tags,category=category(tags["图名"]))
             continue
@@ -313,10 +315,12 @@ def _cards(db,views,location,cfg,legend):
 
 
 def _installation_pointers(db,views,geometry):
-    from installation_evidence import relevant
+    from installation_evidence import box_supply, relevant
     by_sheet = {}
     for h,(_,text,p,tips) in db.decoded.items():
         if not tips or db.owner(h)!=db.model or num(db.raw[h],60) or not relevant(text):
+            continue
+        if box_supply(text) and len(tips)>1:
             continue
         for sheet,v in views.items():
             if not _inside(p,_bounds(v["scope"]["boundary"])):
@@ -428,7 +432,9 @@ def capture(path,config):
     """Single household, independent of previously delivered requests or results."""
     cfg = config
     layout = cfg["layout"]
-    require(layout in cfg["plans"] and cfg["floor"] in cfg["standard_floors"]
+    require(layout in cfg["plans"] and type(cfg["standard_floors"]) is list
+            and all(isinstance(v,str) and v for v in cfg["standard_floors"])
+            and cfg["floor"] in cfg["standard_floors"]
             and digest(cfg["snapshot"]) and digest(cfg["dxf"])
             and type(cfg["alias_mm"]) in (int,float) and 0<cfg["alias_mm"]<math.inf,
             "unbound layout, level or source")

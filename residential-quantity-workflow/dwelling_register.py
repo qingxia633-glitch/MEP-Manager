@@ -87,17 +87,51 @@ def _symbol(device,legend,noun):
             all(semantics(v)["entity"]==noun for k,v in child if k=="A"))
 
 
+def _check_views(inv, scope):
+    # A drawing handle denotes one native occurrence in this model space.
+    # Labels below a block definition are not independent top-level instances.
+    seen=set()
+    references=set()
+    def native(h):
+        return (h.upper().lstrip("0") or "0") if re.fullmatch("[a-fA-F0-9]+",h) else h
+    for v in inv["views"]:
+        ctx=v["scope"]
+        require(ctx.get("layout","joint") in ("joint",scope["layout"])
+                and not ctx.get("parent") and ("dxf" not in scope or ctx.get("dxf")==scope["dxf"])
+                and all(ctx.get(k,scope[k])==scope[k]
+                    for k in ("unit","space") if k in scope),
+                "foreign equipment view")
+        db=ctx.get("snapshot"),ctx.get("dxf")
+        declared=[ctx.get("frame"),ctx.get("underlay")]
+        for kind in ("devices","wires","arrows","rows"):
+            declared.extend(item["h"] for item in v.get(kind,[]))
+        for device in v["devices"]:
+            declared.extend(a["h"] for a in device.get("attributes",[]) if "h" in a)
+            references.update((db,native(device[k])) for k in ("definition","owner") if device.get(k))
+        for h in declared:
+            if h is None:
+                continue
+            key=db,native(h)
+            require(key not in seen, "repeated equipment source")
+            seen.add(key)
+    require(seen.isdisjoint(references), "owner or definition reused as equipment")
+
+
 def equipment(report,info,index,alias_mm):
     scope=report["scope"]
     inv=info["request"]["schedule"]["inventory"]
     own=scope["layout"]
+    _check_views(inv,scope)
     contexts={v["scope"]["sheet"]:v["scope"] for v in inv["views"]}
     symbols={(v["scope"]["sheet"],d["h"]):d for v in inv["views"] for d in v["devices"]}
+    require(len(contexts)==len(inv["views"]) and
+            len(symbols)==sum(len(v["devices"]) for v in inv["views"]), "duplicate equipment projection")
     cards={c["id"]:c for c in inv["cards"]}
     aliases=Counter((a["view"],a["h"]) for c in inv["cards"] for a in c["aliases"])
     positions=Counter(tuple(d["local"]) for (view,_),d in symbols.items()
                       if view==inv["location"] and d.get("local"))
-    require(len(cards)==len(inv["cards"]) and len(cards)==len(report["devices"]),"missing locations")
+    require(len(cards)==len(inv["cards"]) and len(cards)==len(report["devices"])
+            and set(cards)=={r["id"] for r in report["devices"]}, "missing locations")
     charged={r["device"] for r in report.get("materials",[]) if r.get("device")}
     out=[]
     for row in report["devices"]:
@@ -123,14 +157,16 @@ def equipment(report,info,index,alias_mm):
         titles=[inv["location"],*(v for v,h in refs)]
         if legend.get("sheet"):
             titles.append(legend["sheet"])
-        discipline=(all(not restriction(sheets[k]["attrs"]["图名"]) and not mounting.foreign_system(sheets[k]["attrs"]["图名"]) for k in titles)
+        discipline=(all(mounting.plan_title(sheets[k]["attrs"]) for k in titles if k in contexts)
+            and all(not restriction(sheets[k]["attrs"]["图名"]) and not mounting.foreign_system(sheets[k]["attrs"]["图名"]) for k in titles)
             and main["layer"].endswith("-"+layer)
             and all(symbols[v,h]["layer"].endswith("-"+layer)
                     and title_role in sheets[v]["attrs"]["图名"] for v,h in refs)
             and all(sheets[v]["attrs"].get("专业")=="电气" and
                     sheets[v]["attrs"]["版本"]==scope["revision"] for v in titles))
         sources=[(inv["location"],main)]+[(s,symbols[s,h]) for s,h in refs]
-        bound=(row.get("model",c["model"])==c["model"] and row.get("sheet",inv["location"])==inv["location"]
+        bound=(row.get("area",main["area"])==main["area"]
+               and row.get("model",c["model"])==c["model"] and row.get("sheet",inv["location"])==inv["location"]
                and all(obj.get(k,scope[k])==scope[k] for obj in [index,legend]+[contexts[s] for s,_ in sources]
                        for k in ("project","snapshot","dxf","building","revision","floor","dwelling") if k in scope)
                and all(sheets[s]["attrs"].get("图号",s)==s
@@ -138,6 +174,8 @@ def equipment(report,info,index,alias_mm):
         bound=(bound and len({sheets[k]["attrs"].get("工程编号") for k in titles})==1
                and all(sheets[k]["attrs"].get(field)==scope[name] for k in titles
                        for field,name in (("子项名称","building"),("单位","unit")) if name in scope))
+        if any("frame" in contexts[k] for k,_ in sources):
+            bound = bound and all(sheets[k]["attrs"].get("工程编号") for k in titles)
         if legend.get("sheet"):
             page=sheets[legend["sheet"]]
             bound=(bound and page.get("category","图例")=="图例" and "图例" in page["attrs"]["图名"]
@@ -147,7 +185,10 @@ def equipment(report,info,index,alias_mm):
         consistent=mounting.matches(c,row,legend,sources,index.get("pointers",{}),scope.get("floor"))
         if any(device["h"] in charged for _,device in sources):
             require(bound and consistent,"conflicting installation on material event")
-        matched=matched and bound and consistent
+        # Legacy unscoped diagrams can lack a separate legend view. A project
+        # placement must always identify it, including a repacked review.
+        scoped=any(k in scope for k in ("snapshot","floor","project","dxf"))
+        matched=matched and (not scoped or bool(legend.get("sheet"))) and bound and consistent
         qualified=(discipline and report["state"]=="隔离条件分量" and c["legend"] and same and projected
                    and len({v for v,h in refs})==len(refs) and matched and label!="普通五孔"
                    and c["system"] in (None,"power","强电") and main["area"]==own
@@ -155,7 +196,8 @@ def equipment(report,info,index,alias_mm):
         pieces=row["quantity"]
         if pieces is not None:
             # Independent pre-existing outlet review resolves nearby aliases separately.
-            require(label=="普通五孔" and matched and discipline,"contradictory equipment evidence")
+            require(report["state"]=="隔离条件分量" and type(pieces) is int and pieces==1
+                    and label=="普通五孔" and matched and discipline,"contradictory equipment evidence")
         out.append(dict(id=c["id"],sheet=inv["location"],source=c["native"],model=c["model"],
             category=label,raw=row["category"],area=main["area"],symbols=1+sum(aliases[k]==1 for k in set(refs)),shared_refs=sum(aliases[k]>1 for k in set(refs)),
             aliases=refs,legend=text,legend_id=legend.get("symbol"),reference=main["p"],room=c["room"],

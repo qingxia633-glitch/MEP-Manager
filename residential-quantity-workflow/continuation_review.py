@@ -25,7 +25,7 @@ def anchor(part, code, edge):
     return first["identity"]
 
 
-def path_check(info, feed, view, trace, edges, route, device):
+def path_check(info, feed, view, trace, edges, route, device, index):
     scope=info["request"]["scope"]
     row=info["graph"]["rows"][feed["code"]]
     require(not feed["conflicts"] and not feed["prior"] and row["source"] and row["panel"]==scope["panel"],
@@ -44,6 +44,13 @@ def path_check(info, feed, view, trace, edges, route, device):
     bound=_bindings(info["request"]["schedule"],view)
     require(device["area"]==scope["layout"],"foreign endpoint")
     _admit(device,bound[device["h"]],row,row["purpose"])
+    # Horizontal entries have no charged device ID. Verify the destination
+    # before offering the continuation, including restrictions in other views.
+    from installation_evidence import check_endpoint, projections
+    card = bound[device["h"]][0]
+    ends = list(projections(info["request"]["schedule"]["inventory"], card))
+    require(check_endpoint(index,scope["floor"],ends,card,row["label"]),
+            "conflicting continuation endpoint")
 
 
 def crossing(gap, obs, feed, edges, trace):
@@ -105,7 +112,7 @@ def bedside(study, mount, feed, edges, config):
     return incoming,outgoing,j,wall,str(top),q["slab_m"]
 
 
-def offers(info,config,components,binding,review):
+def offers(info,config,components,binding,review,*,index=None):
     g=info["graph"]
     req=info["request"]
     s=req["scope"]
@@ -123,7 +130,7 @@ def offers(info,config,components,binding,review):
         row=part["row"]
         def add(kind,source,chain,terminal,proof):
             require(row==g["rows"][code] and not taken.intersection(chain),"already assigned")
-            path_check(info,feed,view,trace,edges,chain,terminal)
+            path_check(info,feed,view,trace,edges,chain,terminal,index)
             result["options"].append(dict(kind=kind,circuit=code,first=source,anchor=anchor(part,code,source),
                 target=terminal["h"],chain=chain,proof=proof,row=row,feed=key_of(feed),
                 scope=s,conduit=True,all_cores=True))

@@ -602,7 +602,7 @@ def _dd(arm, report, view, edges, first, bound):
     return route, vertical, D(trial["if_one_reserve_m"]), trial
 
 
-def _measure(feed, report, view, intervals, used, bound, terminals):
+def _measure(feed, report, view, intervals, used, bound, terminals, inventory):
     row,pool = _feed(feed,report,view)
     s, first = view["scope"],feed["first"]
     edges = {e["h"]:e for e in report["edges"] if e["h"] in pool["edges"]}
@@ -614,7 +614,12 @@ def _measure(feed, report, view, intervals, used, bound, terminals):
         route = list(reversed(_continuous(edges,first,0)))+_continuous(edges,first,1)[1:]
         vertical,reserve,trial = [],None,None
     panel, = [d for d in view["devices"] if d["h"]==s["panel_ref"]]
+    from installation_evidence import check_endpoint, projections
     _admit(panel,bound[s["panel_ref"]],row,"panel")
+    if feed["arm"] is None:
+        card = bound[s["panel_ref"]][0]
+        require(check_endpoint(None,s["floor"],list(projections(inventory,card)),card,row["label"]),
+                "conflicting panel projection")
     competing = set()
     # Pools limit requested quantities, never the evidence for competing feeds.
     if any(a["h"] != feed["leader"] for a in view["arrows"]):
@@ -678,6 +683,15 @@ def _measure(feed, report, view, intervals, used, bound, terminals):
                 if h0!=s["panel_ref"]:
                     role = "supply" if feed["arm"] and h0==feed["arm"]["socket"] else row["purpose"]
                     _admit(device,bound[h0],row,role)
+                    card = bound[h0][0]
+                    basis = ()
+                    if role == "supply":
+                        basis = feed["arm"]["study"]["weak"][h0]["installation"]
+                    elif feed["arm"]:
+                        study = feed["arm"]["study"]
+                        basis = study["ct"]["labels"] if card["model"]=="CT" else study["five"]
+                    require(check_endpoint(None, s["floor"], list(projections(inventory,card)), card,
+                                           row["label"], basis=basis), "conflicting endpoint projection")
         for obj in [w,*(o for end in e["devices"] for o in end)]:
             require(all(obj.get(k,row["label"]) == row["label"] for k in ("service","circuit"))
                     and obj.get("installation_z") is None
@@ -744,7 +758,7 @@ def query(data, review):
                             if v["scope"]["sheet"]==data["schedule"]["inventory"]["location"]]
                     host, = [d for d in loc["devices"] if d["h"]==box]
                     _admit(host,(report["devices"][box]["evidence"],host),report["rows"][code],"host")
-                partial[code] = _measure(feed,report,view,intervals,used,bound,terminals)
+                partial[code] = _measure(feed,report,view,intervals,used,bound,terminals,data["schedule"]["inventory"])
             covered = {h for p in partial.values() for h in p["edges"]}
             materials, locations = _ledger(partial,view)
             return dict(review=review,scope=data["scope"],partial=partial,observation=report,

@@ -74,15 +74,15 @@ def spatial(info, result, config):
                                   "全项目坐标配准","同管共用的实物身份","施工安装偏差"]))
 
 
-def restore(info,result,config,stored,*,review=None,binding=None,rooms=()):
+def restore(info,result,config,stored,*,review=None,binding=None,rooms=(),index=None):
     """Consistency check for a display projection. Only CLI source replay verifies origin."""
     if result is not None:
         from power_components import query
         from dwelling_events import recover
         req=info["request"]
-        accepted = accept(review,binding,proposal(req,config,rooms)) if review else []
+        accepted = accept(review,binding,proposal(req,config,rooms,index=index)) if review else []
         recover(req,query(req,result["review"]),accepted,result,
-                config=config,rooms=rooms,review=review,binding=binding)
+                config=config,rooms=rooms,review=review,binding=binding,index=index)
     levels=config["quantity"]
     if "cells" in levels:
         cells=levels["cells"]
@@ -317,8 +317,9 @@ def _generate(args,out,mode,generated):
     require(all(req["scope"][k]==v for k,v in selection.items()), "mismatched dwelling request")
     require(req["scope"]["snapshot"] == config["snapshot"] and req["scope"]["dxf"] == config["dxf"],
             "wrong source")
-    rooms = cap["index"]["rooms"].get(req["scope"]["sheet"],[])
-    offers = proposal(req,config,rooms)
+    index = cap["index"]
+    rooms = index["rooms"].get(req["scope"]["sheet"],[])
+    offers = proposal(req,config,rooms,index=index)
     binding = pin(selection,project,req)
     mark("application")
     steps = info.pop("timings",{})
@@ -328,16 +329,16 @@ def _generate(args,out,mode,generated):
         review = load(args.review)
         accepted = accept(review,binding,offers)
         components = query(req,review["binding"]["request"])
-        result = ledger(req,components,accepted,config=config,rooms=rooms,review=review,binding=binding)
+        result = ledger(req,components,accepted,config=config,rooms=rooms,review=review,binding=binding,index=index)
     mark("query_and_replay")
     from downstream_study import inspect
     info["study"] = inspect(info,config,components)
     info["continuity"] = analyze(info,config,components,cap)
     data = spatial(info,result,config)
-    restore(info,result,config,data,review=review,binding=binding,rooms=rooms)
+    restore(info,result,config,data,review=review,binding=binding,rooms=rooms,index=index)
     base = result
     if result:
-        info["menu"]=additions.offers(info,config,components,binding,review)
+        info["menu"]=additions.offers(info,config,components,binding,review,index=cap["index"])
         save(out/"接续建议.json",info["menu"])
     if args.continuations:
         decision=load(args.continuations)
