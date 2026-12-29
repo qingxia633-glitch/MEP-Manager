@@ -90,12 +90,14 @@ def reservation(text):
 
 
 _NUM=r"[1-9][0-9]{0,5}|[一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九]"
-_MULT=rf"(?P<n>{_NUM})\s*(?P<op>[X*根套组条]?)\s*"
+_MULT=rf"(?P<n>{_NUM})\s*(?P<op>[X*根支套组条]?)\s*"
 _FRONT=rf"(?<![A-Z0-9.])(?:{_MULT})?(?P<open>\(\s*)?"
+_TOTAL=r"(?:共\s*计|合\s*计|总\s*计|总\s*共|共|总数|数量|根数)\s*:?\s*"
 _PIPE=re.compile(_FRONT+r"(?P<model>PVC|RPE|JDG|PC|SC)\s*[-ΦØ]?\s*"
-                 r"(?P<size>[1-9][0-9]{0,3})(?![.0-9A-WYZ])"
-                 rf"(?:\s*(?:[X*]\s*(?P<x>[1-9]\d{{0,5}})(?![\d.])|"
-                 rf"-?(?P<after>{_NUM})\s*根(?!\s*(?:PVC|RPE|JDG|PC|SC))|\(\s*(?P<post>{_NUM})\s*根\s*\)))?")
+                 r"(?P<size>[1-9][0-9]{0,3})(?:\s*(?:MM|毫米))?(?![.0-9A-WYZ])"
+                 rf"(?:\s*[,:]?\s*(?:[X*]\s*(?P<x>{_NUM})(?![\d.])(?:\s*[根支])?|"
+                 rf"(?:{_TOTAL})?(?P<after>{_NUM})\s*[根支](?!\s*(?:PVC|RPE|JDG|PC|SC))|"
+                 rf"\(\s*(?:{_TOTAL})?(?P<post>{_NUM})\s*[根支]\s*\)))?")
 _MODEL=r"(?:(?:WDZ[A-D]?N?|NH|ZR)-)?(?:BYJ|BVR|BV|RVV|RYJS|RVS|YJY|YJV)"
 _CORE=r"([1-9][0-9]{0,5})\s*[X*]\s*([0-9]+(?:\.[0-9]+)?)(?![\d.])"
 _WIRE=re.compile(r"(?<![A-Z0-9]-)"+_FRONT+rf"(?P<model>{_MODEL})(?![A-Z])"
@@ -126,6 +128,11 @@ def _copies(match):
     multiplier=_number(match["n"])
     if match.re==_PIPE:
         post=_number(match["x"] or match["after"] or match["post"])
+        # A trailing number may introduce a different object, dimension or range.
+        if post and suffix and not re.match(r"[,;:、。()+/]|^(?:CC|FC|WC)(?![A-Z])|^(?:管道|导管|套管|管)(?:$|[,;。])",suffix):
+            return None
+        if multiplier and re.search(r"[0-9一二三四五六七八九十两]\s*(?:[、~–—-]|至|到)\s*$",prefix):
+            return None
         if post and multiplier:
             return None
         return post or multiplier or 1
@@ -159,6 +166,45 @@ def _allocations(s):
                    used=_number(m[5]),span=list(m.span()),route=None)
 
 
+def _quantity_context(s, pipes, wires, allocations, reference, circuits):
+    """Observe scoped quantities separately. Never distribute them to physical routes."""
+    scoped=[]
+    if not pipes:
+        return scoped,False
+    compact=re.sub(r"\s+","",s)
+    for basis,pattern in (("segment","每(?:一)?段"),("circuit","每(?:个)?回路"),
+                          ("wire_per_pipe","每(?:根)?管(?:内)?(?:穿入?|敷设)?")):
+        for m in re.finditer(rf"{pattern}({_NUM})根",compact):
+            scoped.append(dict(basis=basis,count=_number(m[1])))
+    # A matched diameter alone must not hide an unparsed amount or contradictory qualifier.
+    rest=list(s)
+    for term in pipes+wires+allocations:
+        a,b=term["span"]
+        rest[a:b]=" "*(b-a)
+    residual=re.sub(r"\s+","","".join(rest)).replace("共穿","穿")
+    # Prefix totals are outside the match span.
+    if len(pipes)==1 and re.search(rf"{_TOTAL}(?:{_NUM})[根支](?:PVC|RPE|JDG|PC|SC)",compact):
+        residual=re.sub(_TOTAL,"",residual,count=1)
+    ambiguous=bool(
+        reference or scoped or
+        re.search(r"(?:[0-9一二两三四五六七八九十])[—–~-](?:[0-9一二两三四五六七八九十]+)[根支]|[X*][0-9]+(?:毫米|MM)",compact) or s.count("(")!=s.count(")") or
+        re.search(r"或|若干|待定|另定|除外|变更|改为|改用|取消|作废|删除|不计|不超过|不少于|"
+                  r"上限|下限|以上|以下|以内|约|至少|最多|按需|各|每|[?]|/[段管户组套根层]|/回路|"
+                  r"仅|局部|另有|另设|另增|[<>≤≥]|零[根支]|[两二三四五六七八九十0-9][段路]",compact) or
+        re.search(r"(?:根|支)(?:[\u4e00-\u9fff]{0,6}(?:线|电缆)|BV|BYJ)",compact) or
+        re.search(r"(?<![穿])(?:不|非|无须|无需|未|禁)(?!穿线|预留)",residual) or
+        re.search(rf"{_TOTAL}|(?:{_NUM}|[0-9.])[根支条套组芯米M]|[0-9.]\s*[X*]|[~至—]|[+-]?\d+(?:\.\d+)?\)?$",_CIRCUIT.sub("",residual))
+        or re.match(r"^[-+]",compact)
+        or (len(pipes)>1 and (re.search(_TOTAL,compact) or "/" in compact))
+        or (allocations and any(p["count"]==1 and not p["explicit_count"] for p in pipes))
+        or (len(_CIRCUIT.findall(s))>1 or compact.count("段")>1)
+        or (circuits and "共穿" not in compact))
+    if ambiguous:
+        for pipe in pipes:
+            pipe["count"]=None
+    return scoped,ambiguous or bool(circuits)
+
+
 def material(text):
     s=drawing_text(text)
     wires=[]
@@ -183,6 +229,7 @@ def material(text):
         sets=_number(m["n"]) if m["op"] in ("组","套") else None
         count=None if sets else _copies(m)
         pipes.append(dict(model=m["model"],sets=sets,diameter=m["size"],count=count,notation=m[0],
+                          explicit_count=bool(m["n"] or m["x"] or m["after"] or m["post"]),
                           span=list(m.span()),axis=None,physical_route=None,shared=None))
         uncertain |= count is None
     # Do not swallow an invalid scale, then default to one pipe.
@@ -202,6 +249,8 @@ def material(text):
         for pipe in pipes:
             pipe["count"]=None
     reference=bool(re.search("余同|同上|同前|详见",re.sub(r"\s+","",s)))
+    scoped,hold=_quantity_context(s,pipes,wires,allocations,reference,circuits)
+    uncertain |= hold or len(pipes)>1 or len(wires)>1
     # Keep the compact v1 shape for unit terms only. Do not project an uncertain count as one.
     legacy_wires=[]
     for w in wires:
@@ -215,7 +264,7 @@ def material(text):
                           for p in pipes],
                 circuits=_CIRCUIT.findall(s),laying=_LAYING.findall(s),
                 reserved={"positive":True,"negative":False}.get(state["status"]),
-                circuit_counts=circuits,allocations=allocations,groups=groups,
+                circuit_counts=circuits,allocations=allocations,groups=groups,scoped_counts=scoped,
                 reservation=state,wire_terms=wires,pipe_terms=pipes,reference_required=reference,
                 uncertain=uncertain or reference or state["status"] in ("unknown","conditional","conflict"),
                 multiple=len(wires)>1 or len(pipes)>1,eligible=False,review_required=True)

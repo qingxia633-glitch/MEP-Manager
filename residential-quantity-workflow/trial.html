@@ -1,0 +1,228 @@
+<!doctype html><html lang="zh"><meta charset=utf-8><title>住宅强电 · 算量工作台</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f7;color:#162f40;font:15px/1.6 "Microsoft YaHei",sans-serif}
+nav,header,.bar,section{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+nav{background:#102d40;color:white;padding:16px 4%;border-bottom:3px solid #029c86}
+nav b{letter-spacing:2px;font-size:19px}nav button{background:#28475a;color:white;border:0}
+main{margin:30px auto;width:93%;max-width:1560px}
+h1,h2,h3,p{margin:0 0 10px}h1{font-weight:600;font-size:29px}h2{font-size:20px}
+small,.muted{color:#537080;font-size:13px}label{display:block;font-size:14px;margin:6px 0}b{font-weight:600}
+article,section,.row{border:1px solid #d7e2e6;background:white;padding:19px;border-radius:9px;margin:10px 0;overflow-wrap:anywhere}
+article{padding:24px}section{flex:1;min-width:295px;display:block;border-top:3px solid #077e76}
+button,input,select{padding:8px 13px;font:inherit;border:1px solid #bfd1d9;border-radius:6px;background:white;color:#163c52;max-width:100%}
+button{cursor:pointer;font-weight:600}button:hover{border-color:#00816f;color:#00816f;background:#effffa}
+.pri,.pri:hover{background:#007767;color:white;border-color:#007767}.push{margin-left:auto}
+.num{font:600 24px/1.4 Consolas;color:#007767}#busy{position:fixed;inset:0;background:#0e2a3cca;z-index:10;color:white;padding:24vh 20vw}progress{width:100%;accent-color:#01ae91}
+.grid{display:grid;grid-template-columns:minmax(45%,1.3fr) minmax(390px,1fr);gap:18px}
+#map{width:100%;height:52vh;background:#132d3e;touch-action:none;border-radius:8px}
+#map [data-id]{cursor:pointer}#map [data-id]:hover{stroke:#fff;stroke-width:7}
+#list{overflow:auto;max-height:62vh}.row{padding:12px}.active{border-color:#00816f;background:#edf9f5}
+.alert{background:#fff6e5;color:#814910;padding:12px;border-radius:6px;margin:10px 0}
+@media(max-width:900px){.grid{display:block}}
+</style>
+<nav><b>▰ 住宅强电</b> 算量试用版 1.0<button onclick="home()">项目</button><span class=push>本机运行　·　隔离试算</span><button onclick="quit()">退出软件</button></nav>
+<main id=app></main><div hidden id=busy><h2 id=msg></h2><progress></progress><button id=stop onclick="cancel()">取消本次计算</button></div>
+<script>
+const $=id=>document.getElementById(id),esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&#39;")
+const token=location.hash.slice(1),fmt=x=>Number(x).toFixed(6),tm=x=>new Date(x*1000).toLocaleString('zh-CN')
+let key,version,s,r,res,imagery,active,viewbox,abort,answers,tab,items
+const show=x=>$('app').innerHTML=x, head=()=>'<small>项目　/　'+esc(s.name)+'</small><h1>'+esc(Object.values(s.selection).join('　'))+'</h1>'
+async function send(d,file){
+const o=await fetch('/api',{method:'POST',headers:{'X-Session':token,...(file?{'X-Name':encodeURIComponent(file.name),'X-Key':key}:{})},body:file||JSON.stringify(d),signal:abort?.signal})
+if(!o.ok)throw Error('会话失效，请从启动窗口打开完整地址')
+const j=await o.json();if(j.error)throw Error(j.error);return j}
+function waiting(text,can=false){$('busy').hidden=!text;$('msg').textContent=text;$('stop').hidden=!can}
+let task
+document.addEventListener('click',e=>{if(!$('busy').hidden&&e.target!==$('stop'))e.stopPropagation()},true)
+function cancel(){if(abort)abort.abort();else send({action:'cancel',task})}
+window.onunhandledrejection=e=>{waiting('');alert(e.reason.name=='AbortError'?'已取消，未保存到项目列表':e.reason.message)}
+async function api(action,data={}){
+task=crypto.randomUUID();waiting('读取资料')
+let a=await send({task,action,key,version,...data})
+while(a.busy){waiting(a.busy,action=='run');await new Promise(f=>setTimeout(f,350));a=await send({action:'status',task})}
+waiting('');return a.done??a}
+async function quit(){await api('exit');show('<h1>已安全退出</h1>下次打开启动算量即可。')}
+async function home(){
+let t=await api('list')
+show('<header><h1>最近的项目</h1><button class="pri push" onclick="create()">＋ 新建调查项目</button></header><p class=muted>选择已核资料即可复算。新项目先调查图纸。所有结果仅供复核，不能用于采购或施工。</p><div class=bar>'+t.rows.map(x=>'<section><small>'+esc(x.ready?'既有采集与审核 · 可复算':'新导入 · 图纸调查')+'</small><h2>'+esc(x.name)+'</h2>'+esc(Object.values(x.selection).join(' · '))+'<p class=muted>'+x.versions+' 个版本　'+(x.versions?tm(x.time):'尚未运行')+'</p><button class=pri onclick="openP(\''+x.key+'\')">打开项目</button></section>').join('')+'</div><article><h2>开始前</h2>① 打开对应住户，核对图纸及范围。　② 开始核算，点击线路或设备看明细。　③ 确认变动后导出。<p>本机组件 '+(t.excel?'就绪':'缺失')+'　·　保存位置 '+esc(t.path)+'</p></article>')}
+function create(){show('<h1>新建调查项目</h1><article><p>只读取您选择的单层目录或文件。支持配套 DXF 与已采集 JSON。原始 DWG 可留档，需要另行导出可读资料。不要选取无关或未授权文件。</p>'+
+['项目名称','楼栋','楼层','户型'].map((t,i)=>'<label>'+t+'　<input id=i'+i+'></label>').join('')+
+'<label>选文件 <input type=file multiple id=files accept=".dxf,.json,.dwg"></label><label>或目录 <input type=file webkitdirectory multiple id=dir></label><button class=pri onclick="save()">导入并保存</button></article>')}
+async function save(){
+let files=[...$('files').files,...$('dir').files]
+if(!files.length||files.some(f=>f.webkitRelativePath.split('/').length>2||!/[.](dwg|dxf|json)$/i.test(f.name)))return alert('请只选择同层的 DXF、DWG 或采集 JSON')
+key=(await api('create',{name:$('i0').value,building:$('i1').value,floor:$('i2').value,layout:$('i3').value})).key
+abort=new AbortController()
+try{for(let f of files){waiting('正在复制 '+f.name,true);await send({},f)}}finally{abort=null}
+await api('save');await openP(key)}
+async function openP(k){
+const next=await api('open',{key:k});key=k;version=null;s=next
+const captions={building:'楼栋',floor:'楼层',layout:'户型',dwelling:'住户',revision:'版本',project:'项目'}
+show(head()+'<article><h2>'+(s.ready?'确认算量范围':'确认调查范围 · 不生成工程量')+'</h2><div class=bar>'+Object.entries(s.selection).map(([n,v])=>'<label>'+esc(captions[n])+'　<select><option>'+esc(v)+'</option></select></label>').join('')+
+'<label>专业　<select><option>住宅强电</option></select></label></div><p class=muted>按项目固定来源选择，切换楼层或住户请返回项目页。结果可筛选回路。</p>'+
+s.linked.map((x,i)=>'<p>六源逐份与已审项目一致，可单独切换，不影响本项目调查。 <button onclick="openP(s.linked['+i+'].key)">打开原审核 '+esc(x.name)+'</button></p>').join('')+s.files.map(x=>'▤ '+esc(x)).join('　')+
+'<div class=alert>'+(s.ready?'毫米 · 已核六源和独立审核。按已审分量及图示件核算，未入账的系统行仅供核对。':'新项目不借用既有户型配置、默认规则或历史数量。')+'</div>'+
+(s.ready?choices():'<button class=pri onclick="preview()">识别图纸</button>')+
+' <button onclick="api(\'folder\')">打开项目目录</button></article><div id=wiz></div><h2>已保存版本</h2>'+
+s.versions.map(x=>'<div class=row><button onclick="restore(\''+x.id+'\')">查看结果</button>　'+tm(x.time)+'　'+(s.ready?'打开后核对来源与审核记录':'图纸调查')+'</div>').join(''))}
+function display(a){return (a||[]).map(x=>'<div class=row><b>'+esc(x.title||x.object)+'</b> '+esc(x.detail??x)+'</div>').join('')}
+async function preview(){
+answers=await api('preview')
+$('wiz').innerHTML='<article>'+answers.files.map(x=>esc([x.name,x.kind,x.version,x.units].filter(Boolean).join(' · '))).join('　')+display(answers.issues)+answers.questions.map((q,i)=>'<label>'+esc(q.title)+' <select id=q'+i+'><option value="">待核</option>'+q.options.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.label)+'</option>').join('')+'</select> '+esc(q.detail)+'</label>').join('')+
+'<input id=reviewer placeholder=审核人> <button onclick="review()">确认并调查</button></article>'+display(answers.display)}
+function surveyed(z){
+$('wiz').innerHTML='<article><h2>'+(z.status=='surveyed'?'调查已保存 · 未签量':'待补充')+'</h2>设备 '+z.devices.length+'　图线 '+z.lines.length+'　系统行 '+z.rows.length+display(z.issues)+display(z.pending)+'</article>'+display(z.display)}
+async function review(){
+let choice={};answers.questions.forEach((q,i)=>{if($('q'+i).value)choice[q.id]=$('q'+i).value})
+let z=await api('survey',{token:answers.token,answers:choice,reviewer:$('reviewer').value})
+if(z.status=='surveyed')surveyed(z);else alert(z.issues.join('；'))}
+function choices(){
+if(!s.versions.length)return '<button class=pri onclick="run()">开始算量</button>'
+return '<p>最近版本暂缓 '+s.versions[0].deferred+' 件。沿用将保留暂缓，恢复基线将重新计入所有原审核件。旧版本仍可查看。</p><button class=pri onclick="run()">沿用最近选择重算</button> <button onclick="baseline()">按原审核基线重算</button>'}
+async function baseline(){
+if(confirm('确认取消所有暂缓并恢复原审核基线？将另存新版本。'))await run('baseline',{confirm:true})}
+async function run(mode='continue',data={}){
+let out=await api('run',{latest:s.versions[0]?.id??null,mode,...data})
+s.versions.unshift({id:out.id})
+await restore(out.id)}
+const opts=(all,rows)=>'<option value="">'+all+'</option>'+[...new Set(rows.filter(Boolean))].map(x=>'<option>'+esc(x)+'</option>').join('')
+async function restore(id){
+if(!s.ready)return surveyed(await api('read',{version:id}))
+res=await api('result',{version:id});version=id;r=res.report;active='';tab=0;viewbox=null
+show('<header><button onclick="openP(key)">‹ 版本</button><b>'+esc(s.name)+'　'+esc(r.scope.floor)+'层 · '+esc(r.scope.dwelling)+'</b>　'+tm(res.index.time)+'　暂缓序号 '+esc(res.index.omit.join('、')||'无')+
+'<button class=push onclick="notes()">图纸语义与经验</button><button onclick="power()">下游研究</button><button class=pri onclick="deliver()">导出成果</button></header><div id=dest></div>'+
+'<div class=bar>'+Object.entries(r.totals).map(([n,v])=>'<section>'+esc(n)+' · '+esc(r.materials.find(x=>x.spec==n).unit)+'<div class=num>'+fmt(v)+'</div></section>').join('')+
+'<section>图示件 · 已计 / 观察<div class=num>'+res.index.counted+' / '+r.equipment.length+'</div></section></div>'+
+'<p>整户合计不随筛选改变 · 仅限已审核分量 · 非完整工程量　'+(r.delta?'较上次　图示件 '+(r.diff>0?'+':'')+r.diff+'　'+Object.entries(r.delta).map(([k,v])=>esc(k)+' '+fmt(v)).join('　'):'首次试算')+'</p>'+
+'<div class=grid><div><div class=bar><select id=sheet onchange="refresh()">'+opts('全部图纸',r.lines.map(x=>x.sheet).concat(r.equipment.flatMap(d=>parts(d).map(a=>a[0]))))+'</select><button onclick="fit()">适应</button><button onclick="zoom(.7)">＋</button><button onclick="zoom(1.4)">－</button></div>'+
+'<svg id=map></svg><small>配准平面 · 虚线为调查范围 · 滚轮缩放 / 拖动平移　绿 已计水平分量或图示件（不代表整条完成）　黄 仅其他分量　灰 待核　红 排除　蓝 选中</small><div id=detail></div></div>'+
+'<div><div class=bar><select id=circuit onchange="refresh()">'+opts('全部回路',r.circuits.map(x=>x.code))+'</select><select id=spec onchange="refresh()">'+opts('全部材料',r.materials.map(x=>x.spec))+'</select><select id=room onchange="refresh()">'+opts('全部房间',r.equipment.concat(r.materials).map(x=>x.room))+'</select></div><p></p><div id=tabs class=bar></div><div id=list></div></div></div><div id=extra></div>')
+pan();refresh();window.scrollTo(0,0)}
+const filtering=()=>['spec','room','circuit'].some(k=>$(k).value)
+function match(x){return ['sheet','circuit','room','spec'].every(k=>!$(k).value||x[k]===$(k).value)}
+function parts(d){return [[d.sheet,d.id,d.point],...d.projections]}
+function device(sheet,id){
+  const ds=r.equipment.filter(d=>parts(d).some(([a,b])=>a===sheet&&b===id))
+  return ds.length===1?ds[0]:null
+}
+function link(x){
+  return (x.device&&device(x.sheet,x.device))||r.lines.find(l=>l.sheet===x.sheet&&l.edge===x.edge)
+}
+function bound(d,x){
+  return d.id?device(x.sheet,x.device)===d:d.edge===x.edge&&d.sheet===x.sheet
+}
+function rows(d){return r.materials.filter(x=>match(x)&&bound(d,x))}
+let chosen=null,targets=[]
+function issueMatches(x){
+  return (!$('circuit').value||$('circuit').value===x.code)&&(!$('sheet').value||x.location===$('sheet').value)&&
+    (!($('spec').value||$('room').value)||r.materials.some(a=>match(a)&&x.location===a.sheet&&a.circuit===x.code&&[a.edge,a.device].includes(x.object)))
+}
+function target(x){
+  const d=device(x.location,x.object),line=r.lines.find(l=>l.sheet===x.location&&l.edge===x.object)
+  return d&&line?null:d||line
+}
+function related(d){
+  return r.issues.find(x=>issueMatches(x)&&target(x)===d)
+}
+function projection(d){
+  const allowed=parts(d).filter(([s,h])=>(!$('sheet').value||$('sheet').value===s)&&device(s,h)===d)
+  const ref=d===active&&chosen||filtering()&&(rows(d)[0]||related(d))
+  return ref?allowed.find(([s,h])=>s===(ref.sheet||ref.location)&&h===(ref.device||ref.object)):allowed[0]
+}
+function devices(){
+  return r.equipment.filter(d=>projection(d)&&(!$('room').value||d.room===$('room').value||rows(d).length)
+    &&(!($('circuit').value||$('spec').value)||rows(d).length||related(d)))
+}
+function lines(){return r.lines.filter(l=>(!$('sheet').value||l.sheet===$('sheet').value)&&(!filtering()||rows(l).length||related(l)))}
+function state(d){
+  if(d.excluded===1)return ['明确排除','#ff7b7b']
+  if(d.id)return d.conditional===1?['已计图示件','#52e3ae']:['待核','#91abbc']
+  const a=rows(d)
+  return a.some(x=>x.kind==='水平')?['已计水平分量','#52e3ae']:a.length?['部分 · 仅其他分量','#ffbf57']:['待核','#91abbc']
+}
+function refresh(){active=null;$('detail').innerHTML='';draw();list(tab)}
+function ledger(x){return esc([x.circuit,x.kind,x.spec,x.core||'管',fmt(x.m),x.unit,x.rule].join(' · '))}
+function list(n){
+tab=n;$('tabs').innerHTML=['材料','设备','回路','问题','图线'].map((z,i)=>'<button class="'+(i==n?'pri':'')+'" onclick="list('+i+')">'+z+'</button>').join('')
+items=[];targets=[]
+function row(d,id,title,body,ref){
+  targets.push(ref)
+  items.push(d)
+  return '<div class="row '+(d&&d===active?'active':'')+'">'+(d?'<button onclick="locate(items['+(items.length-1)+'],targets['+(items.length-1)+'])">'+esc(id)+'</button> ':esc(id)+' ')+'<b>'+esc(title)+'</b><div>'+body+'</div></div>'
+}
+const all=r.materials.filter(match),f=$('circuit').value
+function applies(x){
+  return (!f||x.code===f)&&(!($('room').value||$('spec').value||$('sheet').value)||all.some(a=>a.circuit===x.code))
+}
+$('list').innerHTML=[
+()=>all.map(x=>row(link(x),x.device||x.edge,x.sheet,ledger(x),x)),
+()=>devices().map(x=>row(x,projection(x)[1],projection(x)[0]+' · '+x.category,esc(x.legend||x.raw)+' · '+state(x)[0])),
+()=>r.circuits.filter(applies).map(x=>row(null,'',x.code+' '+x.purpose,esc([x.pipe,x.wire,x.method,x.status].join(' · ')))),
+()=>r.issues.concat(r.questions).filter(issueMatches)
+  .map(x=>row(target(x),x.object,x.code+' '+x.issue,esc([x.status,x.reason,x.alternatives,x.effect].filter(Boolean).join(' · ')),x)),
+()=>lines().map(x=>row(x,x.edge,x.sheet,esc(x.layer)+' · '+state(x)[0]))][n]().join('')||'<div class=row>没有可靠对应项，试试取消筛选。</div>'}
+function formula(a){
+  let html=['水平','竖向','高差'].filter(k=>!a.some(x=>x.kind===k)).map(k=>k+'未单列').join('　')
+  for(const id of new Set(a.map(x=>x.event))){
+    const part=a.filter(x=>x.event===id),e=r.events.find(x=>x.id===id),p=e?.design
+    html+='<p>'+esc(part[0].kind)+' · '+(p?esc(p.kind)+' '+(p.start_m!=null?esc(p.stop_m)+' − '+esc(p.start_m)+' 取绝对值':'按设计路径')+' = '+fmt(p.m)+' m':'见分项依据')+' · '+(e?.pipe_identity?'已关联':'物理管路待核')+'</p>'
+    for(const spec of new Set(part.filter(x=>x.core).map(x=>x.spec))){
+      const wires=part.filter(x=>x.core&&x.spec===spec)
+      html+=esc(spec)+' · 本事件 '+wires.length+' 根 · '+(wires.every(x=>x.m===wires[0].m)?esc(wires[0].m)+' × '+wires.length:wires.map(x=>esc(x.m)).join(' + '))+' = '+fmt(wires.reduce((v,x)=>v+Number(x.m),0))+' 单线米<br>'
+    }
+    html+=part.map(x=>ledger(x)).join('<br>')+'<br><small>材料事件 '+esc(id)+'</small><br>'
+  }
+  return html
+}
+function locate(d,ref){
+const where=d.id&&projection(d)
+chosen=ref||(where&&{sheet:where[0],device:where[1]});active=d
+let content=d.id?esc([d.category,d.raw,d.legend,d.legend_id,...d.mount,d.decision].filter(Boolean).join(' · '))+'<br>'+esc(d.sheet+' / '+d.id)+'　同件投影 '+esc(d.aliases.map(x=>x.join('/')).join('、')||'无'):esc(d.sheet+' · '+d.layer)
+if(d.id&&res.allowed.includes(d.no))content+=' <button class=pri id=toggle onclick="toggle('+d.no+')">'+(res.index.omit.includes(d.no)?'撤销暂缓，恢复计件':'确认暂缓此件')+'</button>'
+$('detail').innerHTML='<div class=row><b>'+esc(d.id?projection(d).slice(0,2).join(' / '):d.edge)+'</b> '+state(d)[0]+' · '+content+'<p>当前筛选分量，未列项不代表零。</p>'+formula(rows(d))+'</div>'
+draw();list(tab)
+}
+async function toggle(n){
+if(confirm('仅将本件的选择应用到最近版本，保留其他选择并保存新版本。继续吗？'))
+  await run('toggle',{device:n,defer:!res.index.omit.includes(n)})}
+function fit(){viewbox=null;draw()}
+function update(){$('map').setAttribute('viewBox',viewbox.join(' '))}
+function zoom(k){let [x,y,w,h]=viewbox;viewbox=[x+w*(1-k)/2,y+h*(1-k)/2,w*k,h*k];update()}
+function pan(){
+let svg=$('map'),hold
+svg.onwheel=e=>{e.preventDefault();zoom(e.deltaY<0?.85:1.2)}
+svg.onpointerdown=e=>{hold=[e.clientX,e.clientY,...viewbox]}
+svg.onpointermove=e=>{if(!hold||!e.buttons)return;let a=svg.getScreenCTM().a;viewbox[0]=hold[2]+(hold[0]-e.clientX)/a;viewbox[1]=hold[3]+(hold[1]-e.clientY)/a;update()}
+svg.onclick=e=>{if(e.target.dataset.id)locate(mapped[e.target.dataset.id])}}
+let mapped=[]
+function draw(){
+mapped=[]
+const pts=r.equipment.flatMap(parts).map(x=>x[2]).filter(Boolean)
+const focus='#53cfff'
+if(!viewbox){
+let ps=pts.concat(r.lines.flatMap(p=>p.local)),xs=ps.map(p=>p[0]),ys=ps.map(p=>-p[1])
+if(!xs.length)return
+viewbox=[Math.min(...xs)-550,Math.min(...ys)-550,Math.max(...xs)-Math.min(...xs)+1100,Math.max(...ys)-Math.min(...ys)+1100]}
+$('map').innerHTML='<polygon fill="none" stroke="#647d8c" stroke-width="18" stroke-dasharray="80 40" points="'+r.line_scope.map(p=>Number(p[0])+','+(-p[1])).join(' ')+'"/>'+r.rooms.map(p=>'<text x="'+Number(p.local[0])+'" y="'+(-p.local[1])+'" font-size="260" text-anchor="middle" fill="#bfd3df">'+esc(p.value)+'</text>').join('')+
+lines().map(l=>{
+let color=l===active?focus:state(l)[1]
+return '<polyline data-id="'+(mapped.push(l)-1)+'" points="'+l.local.map(p=>Number(p[0])+','+(-p[1])).join(' ')+'" fill="none" stroke="'+color+'" stroke-width="'+(l===active?6:3)+'" vector-effect="non-scaling-stroke"/>'}).join('')+
+devices().map(d=>{
+let point=projection(d)[2]
+if(!point)return ''
+return '<circle data-id="'+(mapped.push(d)-1)+'" cx="'+Number(point[0])+'" cy="'+(-point[1])+'" r="'+(d===active?154:76)+'" stroke="#132d3e" stroke-width="14" fill="'+(d===active?focus:state(d)[1])+'"/>'}).join('')
+update()}
+async function deliver(){
+$('dest').innerHTML=''
+let a=await api('export');$('dest').innerHTML='<div class=row>已导出 Excel、材料汇总和核图包到 '+esc(a.path)+' <button>打开本次导出目录</button></div>'
+$('dest').querySelector('button').onclick=()=>api('open_export',{destination:a.destination})}
+function extra(x){$('extra').innerHTML='<article>'+x+'</article>';$('extra').scrollIntoView()}
+async function power(){let a=await api('power');extra('<h2>下游研究 · 未计入材料</h2>'+ (display(a.display)||'缺少独立证据'))}
+async function notes(action='notes',id=0){
+let a=await api(action,{id,content:$('content')?.value,reviewer:$('author')?.value,selected:Array.from(document.querySelectorAll('[name=check]:checked')).map(x=>Number(x.value))})
+extra('<h2>图纸原文与本地经验</h2><p>离线规则建议。仅勾选同源同主题，记录不改变任何计量或审批。</p><input id=author placeholder=记录人> <input id=content placeholder=经验及适用条件> <button onclick="notes(\'confirm\')">确认所选经验</button>'+
+a.history.map(h=>'<p>'+esc(h.content+' · '+h.reviewer+' · '+h.status)+(h.status=='有效'?'<button onclick="notes(\'revoke\','+Number(h.id)+')">撤销</button>':'')+'</p>').join('')+
+a.rows.map((x,i)=>'<label class=row><input type=checkbox name=check value='+i+'>'+esc(x.title+'　'+x.sheet+' · '+x.state)+'<p>'+esc(x.text)+'</p><small>'+esc(x.reason)+' '+esc(a.hints[i].map(y=>y.content+' '+y.reason).join('；'))+'</small></label>').join(''))}
+home()
+</script></html>
