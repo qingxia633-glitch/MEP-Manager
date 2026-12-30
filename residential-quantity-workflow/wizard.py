@@ -301,7 +301,7 @@ def _drawing_layers(root,d):
             layers["wire"],=values
 
 
-def _compile(root,selection,*,intake=False,diagram=False):
+def _compile(root,selection,*,intake=False,diagram=False,walk=False):
     root=Path(root)
     d=initialize(root,selection,normalize_cm=to_mm if diagram else None)
     p=d["project"]
@@ -333,7 +333,7 @@ def _compile(root,selection,*,intake=False,diagram=False):
     if issues and diagram and p["sources"]["electric"]["file"] and len(d["atlas"]["markers"])>=3:
         from wizard_instances import observe_instances
         try:
-            independent=observe_instances(root,d)
+            independent=observe_instances(root,d,walk=walk)
             independent["issues"].extend("整册待核 · "+v for v in issues)
             obs,issues,choices=independent,[],{}
         except (ValueError,KeyError,TypeError,ArithmeticError,IndexError) as exc:
@@ -356,6 +356,9 @@ def _compile(root,selection,*,intake=False,diagram=False):
     if intake:
         result.update(fields=d["fields"],sheets=d["atlas"]["sheets"],
                       inventory=d["atlas"]["files"],directory=d["atlas"]["directory"])
+    if walk:
+        from wizard_discovery import describe
+        result["discovery"]=describe(d)
     result["token"]=key_of([result,p,obs,choices])
     return result,p,obs,choices
 
@@ -399,7 +402,7 @@ def _review(root,token,answers,reviewer,compiled,*,direct=False):
         return result
     if direct:
         require(not answers and not reviewer,"自动识别不得附带代答")
-        if (obs.get("manual_pieces") or choices or (result.get("policy")!="diagram-v2" and
+        if (obs.get("manual_pieces") or choices or (result.get("policy") not in ("diagram-v2","diagram-v3") and
                 (result["pending"] or result["counts"].get("conflict")))):
             result["issues"].append("存在候选竞争或待核项，请先进行中文复核")
             return result

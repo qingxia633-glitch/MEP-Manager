@@ -1,6 +1,7 @@
-<!doctype html><html lang="zh"><meta charset=utf-8><title>住宅强电 · 算量工作台</title>
+<!doctype html><html lang="zh"><meta charset=utf-8><title>云颂 · 住宅强电工程核量台 V1.4</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
+
 *{box-sizing:border-box}body{margin:0;background:#f3f6f7;color:#162f40;font:15px/1.6 "Microsoft YaHei",sans-serif}
 nav,header,.bar,section{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 nav{background:#102d40;color:white;padding:16px 4%;border-bottom:3px solid #029c86}
@@ -20,8 +21,8 @@ button{cursor:pointer;font-weight:600}button:hover{border-color:#00816f;color:#0
 #list{overflow:auto;max-height:62vh}.row{padding:12px}.active{border-color:#00816f;background:#edf9f5}
 .alert{background:#fff6e5;color:#814910;padding:12px;border-radius:6px;margin:10px 0}
 @media(max-width:900px){.grid{display:block}}
-</style>
-<nav><b>▰ 住宅强电</b> V1.3　住宅强电核量台<button onclick="home()">项目</button><span class=push>本机运行　·　隔离试算</span><button onclick="quit()">退出软件</button></nav>
+</style><style id=night14><!--CSS14--></style>
+<nav><b>◆ 云颂　住宅强电</b> V1.4　住宅强电核量台<button onclick="home()">项目</button><span class=push>本机运行　·　隔离试算</span><button onclick="quit()">退出软件</button></nav>
 <main id=app></main><div hidden id=busy><h2 id=msg></h2><progress></progress><button id=stop onclick="cancel()">取消本次计算</button></div>
 <script>
 const $=id=>document.getElementById(id),esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&#39;")
@@ -40,13 +41,13 @@ window.onunhandledrejection=e=>{waiting('');alert(e.reason.name=='AbortError'?'�
 async function api(action,data={}){
 task=crypto.randomUUID();waiting('读取资料')
 let a=await send({task,action,key,version,...data})
-while(a.busy){waiting(a.busy,['run','review_export','workspace','prepare','open_floor','backup','practice','restore_backup','detect','preview','survey','read','intake_export','rescan','convert_copy'].includes(action));await new Promise(f=>setTimeout(f,120));a=await send({action:'status',task})}
+while(a.busy){waiting(a.busy,['run','review_export','workspace','prepare','open_floor','backup','practice','restore_backup','detect','preview','survey','read','intake_export','rescan','convert_copy'].includes(action));await new Promise(f=>setTimeout(f,55));a=await send({action:'status',task})}
 waiting('');return a.done??a}
 async function quit(){await api('exit');show('<h1>已安全退出</h1>下次打开启动算量即可。')}
 async function manageV(practice){
  if(practice)return createCopyV('practice')
- const a=await api('backup_list')
- show('<h1>本机备份与恢复</h1><article>包含项目来源、历史版本及手工修改。恢复与练习会新建独立目录，请从新目录双击启动。已导出计算书请另行保管。<p><button class=pri onclick="createCopyV(\'backup\')">备份当前项目</button></p></article>'+a.rows.map(x=>'<article>'+esc(x.key)+'　'+Math.ceil(x.bytes/1048576)+' MB　<button onclick="createCopyV(\'restore_backup\',\''+esc(x.key)+'\')">恢复到新副本</button></article>').join('')+'<button onclick="home()">返回首页</button>')
+ const a=await api('backup_list'),env=await api('list')
+ show('<h1>本机备份与恢复</h1><article>包含项目来源、历史版本及手工修改。恢复与练习会新建独立目录，请从新目录双击启动。已导出计算书请另行保管。<p><button class=pri onclick="createCopyV(\'backup\')">备份当前项目</button></p><details><summary>从 V1.3 备份另存新副本</summary><p>在旧版备份当前项目。把“项目数据.zip”和“内容清单.json”复制到下方新建的迁入文件夹，保留原件。核对历史和改量记录后另建 V1.4，不会修改当前项目。旧工程有冲突时请使用早期备份。</p><code>'+esc(env.path)+'\\迁入V13</code><p><button onclick="createCopyV(\'migrate_v13\')">核对并另存</button></p></details></article>'+a.rows.map(x=>'<article>'+esc(x.key)+'　'+Math.ceil(x.bytes/1048576)+' MB　<button onclick="createCopyV(\'restore_backup\',\''+esc(x.key)+'\')">恢复到新副本</button></article>').join('')+'<button onclick="home()">返回首页</button>')
 }
 async function createCopyV(action,key){
  if(!confirm('将新建独立副本，不覆盖现有项目。继续吗？'))return
@@ -56,7 +57,7 @@ async function createCopyV(action,key){
 async function home(){
 let t=await api('list')
 window.recent=t.rows
-show('<header><h1>住宅强电核量台　V1.3</h1><button onclick="desk.start()" class=pri>继续上次 · 整层核量</button><button class="pri push" onclick="create()">＋ 新建调查项目</button></header><p class=muted>启动自检通过 · 资料逐户核查，版本不全请另建副本。首次打开样例，洗衣机三段尚未补入。以后续接各户已保存版本。新项目先调查图纸。所有结果仅供复核，不能用于采购或施工。</p><article><b>4 号楼 · 四层</b>　<button onclick="desk.start()">打开4号楼四层</button> <button onclick="manageV(1)">新建独立练习副本</button> <button onclick="manageV()">备份与恢复</button> <button onclick="manageV(1)">另建干净样例</button> <button onclick="document.querySelector(&quot;#quick&quot;).open=true">使用说明</button>　仅两原户计入条件量 · 镜像独立对照</article><div class=bar>'+t.rows.map(x=>'<section><small>'+esc(x.ready?'既有采集与审核 · 可复算':'新导入 · 图纸调查')+'</small><h2>'+esc(x.name)+'</h2>'+esc(Object.values(x.selection).join(' · '))+'<p class=muted>'+x.versions+' 个版本　'+(x.versions?tm(x.time):'尚未运行')+'</p>'+(x.problem?'<span class=alert>'+esc(x.problem)+'</span>':'<button class=pri onclick="openP(\''+x.key+'\')">打开项目</button>')+' <button onclick="desk.recover(\''+x.key+'\')">资料与恢复</button></section>').join('')+'</div><article><details id=quick><summary>初次使用</summary>先点「打开4号楼四层」，左侧选配电箱回路，滚轮放大，空格查看原图。点击线路查看算式。修改时先预览，确认保存才会改变本机材料账。试改请先建立练习副本。</details><h2>开始前</h2>① 打开对应住户，核对图纸及范围。　② 开始核算，点击线路或设备看明细。　③ 确认变动后导出。<p>本机组件 '+(t.excel?'就绪':'缺失')+'　·　保存位置 '+esc(t.path)+'</p></article>')}
+show('<header><h1>住宅强电核量台　<strong>V1.4</strong></h1><button onclick="desk.start()" class=pri>继续上次 · 整层核量</button><button class="pri push" onclick="create()">＋ 新建调查项目</button></header><p class=muted>启动自检通过 · 资料逐户核查，版本不全请另建副本。首次打开样例，洗衣机三段尚未补入。以后续接各户已保存版本。新项目先调查图纸。所有结果仅供复核，不能用于采购或施工。</p><article><b>4 号楼 · 四层</b>　<button onclick="desk.start()">打开4号楼四层</button> <button onclick="manageV(1)">新建独立练习副本</button> <button onclick="manageV()">备份与恢复</button> <button onclick="manageV(1)">另建干净样例</button> <button onclick="document.querySelector(&quot;#quick&quot;).open=true">使用说明</button>　仅两原户计入条件量 · 镜像独立对照</article><div class=bar>'+t.rows.map(x=>'<section><small>'+esc(x.ready?'既有采集与审核 · 可复算':'新导入 · 图纸调查')+'</small><h2>'+esc(x.name)+'</h2>'+esc(Object.values(x.selection).join(' · '))+'<p class=muted>'+x.versions+' 个版本　'+(x.versions?tm(x.time):'尚未运行')+'</p>'+(x.problem?'<span class=alert>'+esc(x.problem)+'</span>':'<button class=pri onclick="openP(\''+x.key+'\')">打开项目</button>')+' <button onclick="desk.recover(\''+x.key+'\')">资料与恢复</button></section>').join('')+'</div><article><details id=quick><summary>初次使用</summary>先点「打开4号楼四层」，左侧选配电箱回路，滚轮放大，空格查看原图。点击线路查看算式。修改时先预览，确认保存才会改变本机材料账。试改请先建立练习副本。</details><h2>开始前</h2>① 打开对应住户，核对图纸及范围。　② 开始核算，点击线路或设备看明细。　③ 确认变动后导出。<p>本机组件 '+(t.excel?'就绪':'缺失')+'　·　保存位置 '+esc(t.path)+'</p></article>')}
 function create(){show('<h1>新建调查项目</h1><article><p>只读取您选择的单层目录或文件。支持配套 DXF 与已采集 JSON。原始 DWG 可留档，需要另行导出可读资料。不要选取无关或未授权文件。</p>'+
 ['项目名称','楼栋','楼层','户型'].map((t,i)=>'<label>'+t+'　<input id=i'+i+'></label>').join('')+
 '<label>选文件 <input type=file multiple id=files accept=".dxf,.json,.dwg"></label><label>或目录 <input type=file webkitdirectory multiple id=dir></label><button class=pri onclick="save()">导入并保存</button></article>')}

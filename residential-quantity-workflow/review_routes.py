@@ -261,7 +261,23 @@ def build(h, drawing, mirror, decision, actions):
             d['original'] = d.get('original',d['name'])
             d['name'] = text(a['name'])
             d['note'] = a['reason']
-            if a.get('height') is not None:
+            if 'placement' in a:
+                from cad_capture import wire_area
+                move=a['placement']
+                require(type(move)is dict and set(move)=={'sheet','from_local_mm','to_local_mm'}
+                        and move['sheet']==scope['sheet'],'仅能在本户动力图上试摆')
+                sources=[[d['sheet'],d['id'],d.get('point')],*d.get('projections',[])]
+                anchors=[p for s,_,p in sources if s==scope['sheet'] and p]
+                start,end=move['from_local_mm'],move['to_local_mm']
+                require(anchors==[start] and all(type(p)is list and len(p)==2 and
+                        all(type(x)in(int,float) and abs(x)<1e8 for x in p) for p in (start,end))
+                        and wire_area([start,end],drawing['plans'])==layout,
+                        '请从唯一的原设备位置选到本户内，跨界或来源不明不能试摆')
+                d['budget_placement']=dict(move,basis=a['reason'],physical_interface=None)
+            if 'clear_height' in a:
+                require(a.get('height') is None and a['clear_height'] is not None and d.get('trial_height')==a['clear_height'],'请核对上次对照高度')
+                del d['trial_height']
+            elif a.get('height') is not None:
                 require(0<=D(str(a['height']))<=100,'高度无效')
                 d['trial_height'] = a['height']
             continue

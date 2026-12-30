@@ -69,7 +69,7 @@ def describe(h):
     devices=equipment(h)
     for r in h['routes']:
         rows=amounts[r['id']]
-        result[r['id']]=dict(vertical=vertical(h,rows,events),reserve_m=reserve(rows),
+        result[r['id']]=dict(unlocated=rise_choices(h,r),vertical=vertical(h,rows,events),reserve_m=reserve(rows),
                             mixed=len(bundles(rows,events))>1,next=[],
                             proposals=list(proposals(h,r,devices,rows,events)))
     batch_choices(h,result,devices)
@@ -117,24 +117,79 @@ def equipment(h):
     return devices
 
 
+def projected_equipment(h):
+
+    """Resolve a projected pair only by reciprocal insertion evidence."""
+    from math import dist
+    all_devices = equipment(h)
+    found = {k:vs[0] for k,vs in all_devices.items() if len(vs)==1}
+    pairs = {}
+    for k,vs in all_devices.items():
+        if len(vs)!=2 or not all(admitted(d) and d['category']=='普通五孔' for d in vs):
+            continue
+        unique = {}
+        for d in vs:
+            positions=[(a,p) for s,a,p in d.get('projections',[]) if s==h['scope']['sheet'] and p]
+            if len(positions)!=2 or not d.get('uid'):
+                break
+            refs=dict(positions)
+            if len(refs)!=2 or k not in refs or not d.get('point') or any(all_devices[a]!=vs for a in refs):
+                break
+            for a,p in refs.items():
+                if dist(d['point'][:2],p[:2])<=.001 and all_devices[a]==vs:
+                    unique[a] = d
+        if len(unique)==2 and k in unique and len({d['uid'] for d in unique.values()})==2:
+            found[k] = unique[k]
+            pairs[k] = next(a for a in unique if a!=k)
+    return found,pairs
+
+
+def deferred(r):
+    return (next((t for t in reversed(r['tags']) if t in ('暂缓','重新打开')),None)=='暂缓'
+            or any(deferred(member) for member in r.get('original_members',[])))
+
+
+def end_method(h,r,p,by_id):
+    binding=by_id[p['event']].get('terminal_binding')
+    if binding:
+        return binding[-1]
+    source=next((s.get('source_edge',p['edge']) for s in r['segments'] if s['edge']==p['edge']),p['edge'])
+    original={t['method'] for t in (h.get('prior') or {}).get('routes',[])
+              if t['sheet']==r['sheet'] and source in t['edges']}
+    fallback=next(iter(original)) if len(original)==1 else r['method']
+    methods={(by_id[m['event']].get('basis') or {}).get('edit',{}).get('method') or fallback
+             for m in h['materials'] if m['route']==r['id'] and m['kind']=='水平' and m['edge']==p['edge']}
+    return next(iter(methods)) if len(methods)==1 else None
+
+
 def batch_choices(h,result,devices):
     scope_fields=['设备','线路','回路','房间','住户']
     entries=[]
+    resolved,_=projected_equipment(h)
+    by_id={e['id']:e for e in h['events']}
     for r in h['routes']:
         for p in result[r['id']]['vertical']['parts']:
             if not p['editable']:continue
             candidates=devices.get(p['device'],[])
-            d=candidates[0] if len(candidates)==1 else {}
+            d=resolved.get(p['device'],{})
             p['name']=d.get('name')
             p['room']=d.get('room')
             p['batch']={scope:[p['event']] for scope in scope_fields}
-            if p['manual'] or d.get('trial_height') is not None:
+            # An approved port or a split is not a local height override.
+            basis=by_id[p['event']].get('basis') or {}
+            edit=(basis.get('edit') or {}).get('op')
+            unchanged=edit in ('terminal','power_group') or (
+                not edit and (basis.get('operation') or {}).get('op') in ('split','circuit'))
+            if deferred(r) or (p['manual'] and not unchanged) or d.get('trial_height') is not None:
                 continue
             if d and (not d.get('legend_id') or not d.get('model') or '不一致' in d.get('decision','')):
                 continue
+            method=end_method(h,r,p,by_id)
+            if not method or method=='分段见明细' or (len(candidates)>1 and not d):
+                continue
             signature=key_of([d.get('category'),d.get('model'),d.get('legend_id'),d.get('mount'),
-                              r['method'],*[fmt(D(p[k]).normalize()) for k in ('height_m','slab_m','finish_m')]])
-            entries.append((p,r,signature if d else None))
+                              method,*[fmt(D(p[k]).normalize()) for k in ('height_m','slab_m','finish_m')]])
+            entries.append((p,r,signature if len(candidates)==1 else None))
     for p,r,sig in entries:
         for v,t,other in entries:
             if p is v or sig!=other or D(p['height_m'])!=D(v['height_m']):continue
@@ -182,6 +237,99 @@ def occupied_device(device,d,sheet,events,own_event=None):
     return False
 
 
+def pending_rises(h):
+    events={e['id'] for e in h['events'] if e['kind']=='manual' and e.get('station_m') is None}
+    return {m['event']:m for m in h['materials']
+            if m['event'] in events and m['kind'] in ('竖向','高差') and not m['device']}
+
+
+def origin(r,edge):
+    return next(s.get('split_origin',r['id']) for s in r['segments'] if s['edge']==edge)
+
+
+def rise_choices(h,r):
+    if r.get('members'):
+        return []
+    routes={v['id']:v for v in h['routes']}
+    origins={origin(r,s['edge']) for s in r['segments']}
+    result=[]
+    for eid,m in pending_rises(h).items():
+        src=routes[m['route']]
+        if (not src.get('members') and src['sheet']==r['sheet'] and m['circuit']==r['circuit']
+                and origin(src,m['edge']) in origins):
+            result.append(dict(event=eid,kind=m['kind'],m=m['m'],edge=m['edge'],source=src['number'],
+                               local=src is r))
+    return result
+
+
+def resolve_rise(h,r,a):
+    """One journal transition. Validation failures discard the entire rebuilt candidate."""
+    from manual_quantity import metres
+    from editor_topology import revise
+    old=next((v for v in rise_choices(h,r) if v['event']==a['event']),None)
+    require(a.get('confirmed') is True and old and a['edge'] in r['edges'],'请重新选择本线的原始附加量')
+    event=next(e for e in h['events'] if e['id']==a['event'])
+    rows=[m for m in h['materials'] if m['event']==a['event']]
+    h['materials']=[m for m in h['materials'] if m['event']!=a['event']]
+    h['events'].remove(event)
+    if a['mode']=='replace':
+        require(old['kind']=='竖向','板间升降不能替换为设备端')
+        terminal(h,r,a)
+        h['events'][-1]['basis']['prior_event']=event['id']
+    else:
+        station=metres(a['station'])
+        length=D(next(s['m'] for s in r['segments'] if s['edge']==a['edge']))
+        require(a['mode']=='independent' and old['kind']=='高差' and old['local']
+                and a['edge']==old['edge'] and 0<station<length,
+                '独立升降须指定本段内部的实际位置，不能代替设备端')
+        require(not any(e['edge']==a['edge'] and e.get('station_m') is not None
+                        and D(e['station_m'])==station for e in h['events']),'此处已有独立升降')
+        revise(h,a,event,rows)
+        h['events'][-1]['station_m']=fmt(station)
+
+
+def unlocated_origins(h):
+    # An unlocated rise is booked once, but its position on the parent is unknown.
+    uncertain={(m['route'],m['edge']) for m in pending_rises(h).values()}
+    return {seg['split_origin'] for route in h['routes'] for seg in route['segments']
+             if seg.get('split_origin') and (route['id'],seg['edge']) in uncertain}
+
+
+def pending_contacts(h):
+    """Occupancy follows the original interval even after a split or a visual merge."""
+    pending=pending_rises(h)
+    if not pending:
+        return set()
+    by_route={r['id']:r for r in h['routes']}
+    booking={}
+    ends=set()
+    for row in pending.values():
+        r=by_route[row['route']]
+        s=next(s for s in r['segments'] if s['edge']==row['edge'])
+        # An unresolved auxiliary entry cannot simultaneously live on two descendants.
+        key=(r['sheet'],s.get('split_origin',r['id']))
+        require(booking.setdefault(key,r['id'])==r['id'],
+                '同一原线的其他拆分段已有未定位竖向或升降，请先分配原量')
+    for r in by_route.values():
+        for s in r['segments']:
+            if (r['sheet'],s.get('split_origin',r['id'])) in booking:
+                ends.update((r['sheet'],d) for side in s['contacts'] for d in side)
+    return ends
+
+
+def terminal_witness(h,seg,end,device):
+    from editor_topology import view_of
+    from power_network import _port
+    lines=view_of(h)['lines']
+    # Legacy contacts-only representations have no member collection. A native
+    # capture with member evidence must provide a unique witness on this end.
+    if not any('contact_evidence' in l for l in lines):
+        return not any(l.get('owner') for l in lines)
+    lookup={l['edge']:l for l in lines}
+    edge=seg.get('source_edge',seg['edge'])
+    return len(lookup)==len(lines) and bool(_port(lookup,device,edge,end))
+
+
 def proposals(h,r,devices,rows,events):
     import re
     if r['sheet']!=h['scope']['sheet'] or r.get('drawn') or r['state']=='人工排除':
@@ -190,6 +338,8 @@ def proposals(h,r,devices,rows,events):
     finish=levels.get('finish_m')
     slab=levels.get('slab_m')
     path_valid=finish is not None and slab is not None and D(finish)>=D(slab)
+    blocked=unlocated_origins(h)
+    uncertain=pending_contacts(h)
     for s in r['segments']:
         edge=s['edge']
         amounts=[m for m in rows if m['kind']=='水平' and m['edge']==edge]
@@ -211,6 +361,7 @@ def proposals(h,r,devices,rows,events):
                 if h['mirror']:reason='镜像户须单独核定适用性'
                 elif r['missing']:reason='尚未取得原图范围'
                 elif len(contacts)!=1 or not d:reason='设备别名或端点存在竞争'
+                elif not terminal_witness(h,s,end,device):reason='图符接触缺失或多个端共用轮廓，须另核端口'
                 elif occupied_device(device,d,r['sheet'],events.values()):reason='已有独立端部或同墙短接，防止重复升降'
                 elif not admitted(d):
                     reason='设备安装说明有冲突或未核实适用性'
@@ -218,7 +369,9 @@ def proposals(h,r,devices,rows,events):
                 elif not path_valid or method not in ('FC','FC/WC'):reason='未核定沿地路径或普通楼板基准'
                 elif not event or {m['unit'] for m in amounts}!={'管米','单线米'}:
                     reason='请先核定本段水平导管及导线'
-                elif any(m['kind']=='高差' or m['kind']=='竖向' and not m['device'] for m in rows):
+                elif s.get('split_origin') in blocked:
+                    reason='拆分前已有未定位竖向或升降，请先核对原线，避免重复计量'
+                elif (r['sheet'],device) in uncertain or any(m['event'] in pending_rises(h) for m in rows):
                     reason='已有升降或独立竖向，需排除同一位置'
                 elif D(finish)+D(height)<=D(slab):reason='设备端与路径的高程关系待核'
                 yield dict(edge=edge,end=end,device=device,name=d.get('name') or '待核设备',
@@ -288,7 +441,9 @@ def check_ends(h):
                 and reserves.setdefault(m['circuit'],source)==source,'本回路已有预留，请核对同一箱端与各芯占用')
         cores.add(key)
     occupied=set()
+    blocked=unlocated_origins(h)
     devices=equipment(h)
+    pending=pending_contacts(h)
     for e in h['events']:
         if e['kind']!='vertical':continue
         row=by_event.get(e['id'])
@@ -300,8 +455,16 @@ def check_ends(h):
         key=row['sheet'],e['edge'],side
         require(len(segments)==1 and segments[0]['contacts'][side]==[e['device']] and key not in occupied,
                 '设备端与原图接触不符或已有重复升降')
+        require(segments[0].get('split_origin') not in blocked,
+                '同一原线已有设备竖向和未定位升降，请先核实位置，避免拆分后重复计量')
         if e.get('terminal_binding'):
+            require((row['sheet'],e['device']) not in pending,'该设备相邻线路尚有未定位升降，请先分配原量')
+        if e.get('power_port'):
+            from power_network import check_port
+            check_port(h,e)
+        elif e.get('terminal_binding'):
             matches=devices.get(e['device'],[])
+            require(terminal_witness(h,segments[0],side,e['device']),'端口见证与原图不符')
             require(len(matches)==1 and admitted(matches[0]) and not occupied_device(
                     e['device'],matches[0],row['sheet'],h['events'],e['id']),
                     '恢复后同一设备已有竖向或短接，请先撤销重复确认的设备端')

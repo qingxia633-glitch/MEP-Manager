@@ -1,7 +1,7 @@
 // Shared with the review selection. A form captures the original owner, route and revision.
 let pinned=null, multi=new Set(), linkFrom=null, dragSelect=false, splitHere=null, reshaping=null
 let pinnedPanel=true, goNext=false, pendingPoint=null
-const optionsKey='cad4.13.panel'
+const optionsKey='cad4.14.panel'
 let dock='right', prefs={}
 try{prefs=JSON.parse(localStorage.getItem(optionsKey)||'{}');dock=prefs.dock||dock}catch{}
 style.textContent+=`
@@ -89,6 +89,7 @@ function movePanel(place,x,y){
 }
 window.addEventListener('resize',()=>movePanel(dock))
 function dismiss(){
+ if(change&&!savingEdit)draft14(null)
  if(!$('edit')?.open)return
  $('edit').close()
  pinned=null;choice=null;change=null;goNext=false
@@ -141,12 +142,12 @@ function riseView(h,r){
  return '<div class="vnote"><b>竖向 · '+E(v.status||'待确认')+'</b>　'+(v.m==null?'未知，不作零计':n(v.m)+' m')+
  parts.map((p,i)=>'<div class=pair>'+E([p.kind,p.end,p.device,p.height_m==null?'':'安装 '+p.height_m+' m'].filter(Boolean).join(' '))+
  '　'+(p.signed_m==null?'':Number(p.signed_m)>0?'↑ ':'↓ ')+n(p.m)+' m'+(p.editable?btn('改安装高','height('+i+')'):'')+'<br><small>'+E([p.start_m,p.stop_m].filter(x=>x!=null).join(' → ')+' '+(p.source||''))+'</small></div>').join('')+
- (g.proposals||[]).map((x,i)=>'<p>'+E(x.name+' · '+x.status+' '+(x.reason||''))+(x.allowed?btn('确认有效端 '+n(x.m)+' m','terminal('+i+')'):'')+'</p>').join('')+'<br>预留 '+(g.reserve_m==null?'无独立依据':n(g.reserve_m)+' m / 芯')+'</div>'
+ riseOptions(g)+(g.proposals||[]).map((x,i)=>'<p>'+E(x.name+' · '+x.status+' '+(x.reason||''))+(x.allowed?btn('确认有效端 '+n(x.m)+' m','terminal('+i+')'):'')+'</p>').join('')+'<br>预留 '+(g.reserve_m==null?'无独立依据':n(g.reserve_m)+' m / 芯')+'</div>'
 }
 function height(i){
  if(!guarded())return
  const r=selected(),h=owner(),p=materialGuide(h,r).vertical.parts[i]
- const choices=Object.keys(p.batch||{}).map(x=>[x,'本'+x])
+ const choices=Object.keys(p.batch||{}).map(x=>[x,'本'+x+' · '+p.batch[x].length+' 个可改端'])
  promptEdit('修改有效端高度',E(p.device)+' · 不批量覆盖例外、其他住户或独立裁定'+field('安装高度 m','height13',p.height_m)+field('完成面 m','finish13',p.finish_m)+
  '<label>调整范围<select id=range13>'+optsV([['','仅本端'],...choices],'')+'</select></label><div class=pulse id=hcalc></div>',()=>{
  if(!update()){alert($('hcalc').textContent);return}
@@ -160,7 +161,8 @@ function height(i){
  const targets=p.batch?.[val('range13')]||[p.event],q=Number(val('finish13'))+Number(val('height13'))-Number(p.slab_m)
  if(!Number.isFinite(q)||q<=0)return warn('请核对完成面、安装高度与板面的高程关系。')
  const rows=h.routes.flatMap(t=>materialGuide(h,t).vertical.parts.filter(x=>targets.includes(x.event)).map(x=>t.name+' · '+x.device+' '+n(x.m)+' → '+n(q)+' m'))
- $('hcalc').textContent='影响 '+rows.length+' 个端部 · '+rows.join(' ｜ ')+'。同类之外的对象、其他安装高度和跨户项不批改。';return true}
+ const apart=h.routes.flatMap(t=>materialGuide(h,t).vertical.parts).filter(x=>x.device===p.device&&!targets.includes(x.event))
+ $('hcalc').textContent=(apart.length?'同设备另有 '+apart.length+' 个端未选中或已有单独裁定。':'')+'影响 '+rows.length+' 个端部 · '+rows.join(' ｜ ')+'。同类之外的对象、其他安装高度和跨户项不批改。';return true}
  for(const k of ['height13','finish13','range13'])$(k).oninput=update
  update()
 }
@@ -224,9 +226,16 @@ function splitPick(edge,percent){
  if(!guarded())return
  let r=selected(),h=owner()
  promptEdit('拆分线路','<label>原线段<select id=cutEdge>'+optsV(r.edges.map(k=>[k,k]),edge||r.edges[0])+'</select></label>'+
- field('切点位置 %','cutAt',percent??50)+btn('在图上点选切点','cutMode()')+
+ '<label>定位方式<select id=cutUnit><option value=p>百分比 %</option><option value=m>长度定位 m</option></select></label>'+field('切点位置','cutAt',percent??50)+'<p class=vnote id=cutInfo></p>'+btn('在图上点选切点','cutMode()')+
  '<p>从原线段起点沿线量取。拆分不增设备、引下或材料。</p>',()=>
- stage(h,{op:'split',id:r.id,edge:val('cutEdge'),at:Number(val('cutAt'))/100,reason:val('why')}))
+ {
+ const at=cutInfo()
+ if(at===null){$('cutAt').focus();return tip('请填写有效切点')}
+ return stage(h,{op:'split',id:r.id,edge:val('cutEdge'),at,reason:val('why')})})
+ if($('cutUnit')){
+ for(const id of ['cutUnit','cutEdge','cutAt'])$(id).oninput=cutInfo
+ cutInfo()
+ }
 }
 function nearest(a,b,p){
  const u=b[0]-a[0],v=b[1]-a[1],t=Math.max(0,Math.min(1,((p[0]-a[0])*u+(p[1]-a[1])*v)/(u*u+v*v||1)))
@@ -314,7 +323,10 @@ function baseInk(){
  view.lines.forEach(l=>stroke(l.local,l.pen,l.layer))
  const paths=[...by].map(([k,ds])=>'<path '+k+' fill="none" d="'+ds.join('')+'"/>').join('')
  return '<g opacity="'+(space||mode===0?Math.max(.78,ink):ink)+'">'+paths+view.texts.map(([x,y,t,z,a],i)=>hide.has(view.text_pens[i]?.layer)?'':
- '<text transform="translate('+x+','+(-y)+')rotate('+(-a)+')" font-size="'+Math.abs(z)+'" fill="'+rgb(view.text_pens[i])+'">'+E(t)+'</text>').join('')+'</g>'
+ '<text transform="translate('+x+','+(-y)+')rotate('+(-a)+')" font-size="'+(Math.abs(z)*labelSize)+'" fill="'+rgb(view.text_pens[i])+'">'+E(t)+'</text>').join('')+'</g>'
+}
+function deferred14(r){
+ return r.tags.findLast(t=>t==='暂缓'||t==='重新打开')==='暂缓'||r.original_members?.some(v=>deferred14(v))||false
 }
 function problemRows(h){
  let rows=[]
@@ -322,7 +334,7 @@ function problemRows(h){
  const ms=h.materials.filter(m=>m.route===r.id),g=materialGuide(h,r)
  const item=(type,desc)=>rows.push({type,desc,r})
  if(r.state==='人工排除'){item('已排除','本次明确不计，保留来源');continue}
- if(r.tags.at(-1)==='暂缓'){item('暂不计算','已暂缓核对，原本有量的部分保留');continue}
+ if(deferred14(r)){item('暂不计算','已暂缓核对，原本有量的部分保留');continue}
  if(r.missing)item('漏算','实画线路未进入分户清册，先核实指定回路')
  else if(!ms.length)item('待确认',r.circuit?'缺少有效材料事件':'所属回路或计量范围待核')
  else if(g.vertical?.m==null)item('缺少资料','已核水平，有效端或高度待核')
@@ -338,9 +350,9 @@ function problemRows(h){
  }
  return rows
 }
-function moreChecks(pool){
+function moreChecks(pool,scope){
  return '<h3>逐线检查</h3>'+pool.map(h=>{
- const rows=problemRows(h)
+ const rows=problemRows(h).filter(v=>!scope||scope.has(v.r))
  return '<b>'+E(h.instance)+'</b>'+[...new Set(rows.map(x=>x.type))].map(t=>{
  const a=rows.filter(x=>x.type===t)
  return '<details><summary>'+E(t)+' · '+a.length+'</summary>'+a.map(x=>lineBtn(x.r)+E(x.desc)).join('')+'</details>'
@@ -381,7 +393,7 @@ document.addEventListener('keydown',e=>{
 
 function needsCheck(h,r){
  const g=materialGuide(h,r)
- return r.state!=='人工排除'&&r.tags.at(-1)!=='暂缓'&&
+ return r.state!=='人工排除'&&!deferred14(r)&&
   (['待核','漏收','部分计量'].includes(r.state)||g.mixed||g.vertical?.m==null||g.proposals?.length)
 }
 function progressLabel(h,c){
@@ -394,7 +406,7 @@ function equipmentOn(h,rows){
 }
 function circuitReview(h,c){
  const rows=h.routes.filter(r=>r.circuit===c.code)
- return equipmentOn(h,rows)+ (rows.length?rows.map(lineBtn).join(''):'<p>还没有唯一回指此空开的线路，未将图面近邻当作出线。</p>')+
+ return reviewCircuit(h,c)+equipmentOn(h,rows)+ (rows.length?rows.map(lineBtn).join(''):'<p>还没有唯一回指此空开的线路，未将图面近邻当作出线。</p>')+
  '<p class=sub>核量顺序仅供浏览。以下关系按本户人工记录列示。</p>'+
  (rows.flatMap(r=>(r.links||[]).map(x=>E(r.name+' · '+x.relation)+' → '+lineBtn(h.routes.find(t=>t.id===x.target)))).join('')||'尚未确认支路关系')
 }

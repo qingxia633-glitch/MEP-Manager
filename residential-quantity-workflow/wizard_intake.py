@@ -8,7 +8,7 @@ import secrets
 import time
 
 from wizard_units import drawing
-from cad_dxf import first, vertices
+from cad_dxf import first, vertices, normal, num
 from contacts import CONTACT_EPSILON, residual
 from delivery_integrity import publish,check
 from dwelling_input import load
@@ -29,6 +29,7 @@ def detect(root):
     markers=set()
     issues=[]
     drawing_files=[]
+    diagnostics=[]
     paths,files=_inputs(root)
     for path,f in zip(paths,files):
         try:
@@ -53,7 +54,28 @@ def detect(root):
                     for k in ('building','floor'):
                         values[k].add(doc.get(k))
             else:
+                # A file can be indexed without being an executable electrical drawing.
+                with path.open('rb') as handle:
+                    header=handle.read(65536).replace(b'\r\n',b'\n').split(b'ENDSEC')[0]
+                versions=re.findall(rb'\n\$ACADVER\n *1\n *(AC\d+)\n',header)
+                units=re.findall(rb'\n\$INSUNITS\n *70\n *(\d+)\n',header)
+                info=dict(file=path.name,version=versions[0].decode() if len(versions)==1 else None,
+                          units=units[0].decode() if len(units)==1 else None,sha256=f['sha256'],state='待核')
+                diagnostics.append(info)
+                if info['version']=='AC1021':
+                    info['state']='仅编制图册索引，请核对单位和层表'
+                    continue
                 db=drawing(path,f['sha256'])
+                info['state']='可调查，计量范围另核'
+                styles={first(r,2) for r in db.raw.values() if first(r,0)=='STYLE'}
+                fonts={first(r,7) for r in db.raw.values() if first(r,0) in ('TEXT','MTEXT','ATTRIB') and first(r,7)}
+                refs=[first(r,2) for r in db.raw.values() if first(r,0)=='BLOCK' and int(first(r,70,'0'))&12]
+                absent={first(r,2) for r in db.raw.values() if first(r,0)=='INSERT' and first(r,2).upper() not in db.defs}
+                info.update(external=sorted(refs),missing_blocks=sorted(absent),missing_styles=sorted(fonts-styles),
+                            proxies=db.counts['ACAD_PROXY_ENTITY'],decoded=len(db.decoded))
+                for label,items in [('外参尚未解析',refs),('缺少块定义',absent),('缺少字体样式定义',fonts-styles)]:
+                    if items:
+                        issues.append(path.name+' · '+label+' '+str(len(items))+' 项 · '+'、'.join(sorted(items)[:6]))
                 markers.update(first(r,1) for r in db.raw.values()
                                if first(r,0)=='ATTRIB' and first(r,2)=='DPT.TYP.' and first(r,70)=='0')
                 for h in db.entities:
@@ -75,16 +97,17 @@ def detect(root):
         values['layout']=markers
     options={k:sorted(v for v in items if description(v)) for k,items in values.items()}
     return dict({k:v[0] if len(v)==1 else '' for k,v in options.items()},options=options,issues=issues,
-                drawing_files=drawing_files)
+                drawing_files=drawing_files,diagnostics=diagnostics)
 
 
 POLICY='diagram-v2'
+WALK='diagram-v3'
 
 
 def _prepare(source,spec,project,policy=None):
-    require(policy in (None,POLICY),'不支持的调查策略')
+    require(policy in (None,POLICY,WALK),'不支持的调查策略')
     try:
-        data=wizard._compile(source,spec['selection'],intake=True,diagram=policy==POLICY)
+        data=wizard._compile(source,spec['selection'],intake=True,diagram=policy in (POLICY,WALK),walk=policy==WALK)
     except ERRORS as e:
         raw=_inputs(source)[1]
         reason='图元编号重复' if 'duplicate DXF handle' in str(e) else '采集结构、编码或原生标识不完整'
@@ -177,12 +200,16 @@ def _terms(row):
 
 
 def _path(db,line):
-    from wizard_evidence import native_fields
+    from wizard_evidence import native_fields,foreign_layer
     r=db.raw[line['native_reference'][-1]]
     native_fields(r,line['native_reference'][-1])
     require(r.get('330')==[db.model] and len(r.get('8',[]))==1 and
             all(len(r.get(k,[]))<=1 for k in ('38','70','90','210','220','230')),
             '线路原生归属或几何字段竞争')
+    require(not foreign_layer(first(r,8)) and '照明' not in first(r,8) and normal(r)==[0,0,1] and not any(num(r,k) for k in (38,60,67))
+            and (first(r,0)=='LINE' and not any(num(r,k) for k in (30,31))
+                 or first(r,0)=='LWPOLYLINE' and not any(k in r for k in ('30','31','11','21'))
+                 and num(r,90)==len(r['10'])),'动力原线专业、图层或平面字段待核')
     raw=list(zip(r['10'],r['20'],strict=True))
     if first(r,0)=='LINE':
         raw.extend(zip(r['11'],r['21'],strict=True))
@@ -221,6 +248,13 @@ def _line_terms(db,line,obs,accepted,paths):
     label=line['circuit']
     rows=[r for r in obs['rows'] if r['label']==label]
     if len(rows)!=1 or sum(l['circuit']==label for l in obs['lines'])!=1:
+        return
+    from wizard_evidence import plane_text,foreign_layer
+    citations=[obs['panel'][key] for key in ('定位','动力','楼层','系统','reverse')]
+    arrows=[obs['panel']['arrow'],line['leaders'][0]['native_reference']]
+    if (obs['sheets']['系统'].get('discipline')!='电气' or foreign_layer(obs['sheets']['系统']['title'])
+            or any(foreign_layer(first(db.raw[ref[-1]],8)) for ref in arrows)
+            or not all(plane_text(db,v['native_reference'][-1]) for v in [*citations,*rows[0]['cells']])):
         return
     terms=_terms(rows[0])
     if not terms:
@@ -296,7 +330,47 @@ def _scope_conflict(db):
     return None
 
 
-def _restrictions(obs,db):
+def _isolation(obs,db):
+    """Local exceptions for diagram-v3. Never grant a circuit or an endpoint."""
+    from collections import Counter
+    from project_atlas import _contains
+    from wizard_native import hit
+    if obs.get('wall_review') or not obs.get('lines'):
+        return set(),set(),False
+    local=set()
+    projections=[v['native_reference'][-1] for d in obs['devices'] for v in [d,*d['aliases'].values()]]
+    for h,r in db.raw.items():
+        if (first(r,0)=='ATTRIB' and first(r,2) in ('备注','REMARK')
+                and projections.count(db.owner(h))==1 and h in db.ch[db.owner(h)]
+                and re.fullmatch(r'明装|暗装|[1-9]\d*V\s+[1-9]\d*A|本设备不属于本工程[。.]?',first(r,1))):
+            local.add(h)  # still mandatory in wizard_evidence.compatible
+    frame=obs['sheets']['动力']['frame']['boundary']
+    counts=Counter(v for _,v,_,tips in db.decoded.values() if tips)
+    repeated=any(counts[row['label']]>1 for row in obs['rows'])
+    exempt=set()
+    for h,(_,text,base,tips) in db.decoded.items():
+        if (len(tips)!=1 or counts[text]!=1 or not re.fullmatch('[A-Z]{1,4}[1-9][0-9]*',text)
+                or db.owner(h)!=db.model or h not in db.entities
+                or not all(_contains(frame,p) for p in [base,*tips])):
+            continue
+        tip=tips[0]
+        lines=[l for l in obs['lines'] if hit(tip,[l])==0]
+        if (not lines or any(l['circuit'] is not None for l in lines)
+                or any(math.dist(p[:2],tip)<=CONTACT_EPSILON for p in lines[0]['world'])):
+            continue
+        if len(lines)>1:
+            try:
+                paths=[_path(db,l) for l in lines]
+            except ERRORS:
+                continue  # no overlap exception; ordinary leader and material blocks remain
+            if len(paths)!=2 or paths[0] not in (paths[1],paths[1][::-1]) or lines[0]['layer']!=lines[1]['layer']:
+                continue
+            exempt.add('引线无唯一落点 '+text)
+        local.add(h)
+    return local,exempt,repeated
+
+
+def _restrictions(obs,db,local=()):
     """Only full, independently recognised cells can be exempt from note review."""
     if obs.get('wall_review'):
         yield '无明确系统图正反索引，仅核图示件'
@@ -325,6 +399,8 @@ def _restrictions(obs,db):
     catalog=r'(?:'+'|'.join(labels)+r')\s+'+levels
     for h,r in db.raw.items():
         kind=first(r,0)
+        if h in local:
+            continue
         if kind=='ATTRIB':
             if db.owner(h) in device_owners and first(r,2) in ('A','$TEXT$'):
                 value=re.sub(r"\s+","",first(r,1))
@@ -400,6 +476,26 @@ def _other_geometry(obs,db):
     return False
 
 
+def _electric_scope(obs):
+    """Explicit discipline or mutually corroborating electrical titles for closed-wall pieces."""
+    from wizard_evidence import foreign_layer
+    sheets=obs['sheets']
+    wall=obs.get('wall_review')
+    if any(foreign_layer(s.get('title','')) for k,s in sheets.items() if wall or k!='系统'):
+        return False
+    if all(s.get('discipline')=='电气' for k,s in sheets.items() if wall or k!='系统'):
+        return True
+    return bool(wall and not obs['lines'] and not obs['rows']
+                and set(sheets)=={'定位','动力','楼层','系统','图例'}
+                and all(s.get('discipline') is None and s['source'] and s['sheet'] for s in sheets.values())
+                and len({s['source'] for s in sheets.values()})==1
+                and len({s['sheet'] for s in sheets.values()})==len(sheets)
+                and re.search('(?:电气|强电).*图例',sheets['图例']['title'])
+                and '配电系统' in sheets['系统']['title']
+                and '定位' in sheets['定位']['title']
+                and all('动力' in sheets[k]['title'] for k in ('动力','楼层')))
+
+
 def _components(source,result,scope,omit,direct):
     p=result['project']
     obs=dict(p['evidence'],devices=result['devices'],lines=result['lines'],rows=result['rows'])
@@ -415,21 +511,47 @@ def _components(source,result,scope,omit,direct):
                            sheet=obj['sheet'],native_reference=ref,spec=spec,
                            circuit=obj.get('circuit'),multiplier=n,evidence=proof))
 
+    if not _electric_scope(obs):
+        return [],pending+['电气图签专业不一致，图示范围暂缓']
     conflict=_scope_conflict(db)
     if conflict is not None:
         return [],pending+['属性声明可能影响多件或多支路，请核实施工范围 '+conflict]
     if obs.get('manual_pieces'):
         from wizard_evidence import compatible
-        require(not direct and result['policy']==POLICY and not obs['lines'] and not obs['rows']
+        require(not direct and result['policy'] in (POLICY,WALK)
                 and obs['levels'] is None and result['review']['answers'].get('instance')==key_of(obs['instance'])
                 and scope['instance']==obs['instance']['native_reference'],'未完成住户独立核对')
+        feed=obs.get('feed')
+        review=result['review']['answers']
+        require(not (obs['lines'] or obs['rows']) or (result['policy']==WALK and feed and
+                obs['lines']==[feed['line']] and obs['rows']==[feed['row']]),'户箱审核与线路不符')
         for dev in obs['devices']:
             row,=dev['legend_candidates']
+            family=dev.get('family')
+            require(not family or (result['policy']==WALK and review.get('family')=='legend'),
+                    '未核实图例可见代号')
             require(dev['shape'] and row['status']=='candidate' and len(dev['aliases'])==1
-                    and compatible(db,dev,row,scope['floor']),'图例、属性或住户身份不一致')
+                    and compatible(db,dev,row,scope['floor'],family=family),'图例、属性或住户身份不一致')
             spec=' '.join([row['text'],*[r['text'] for r in row['ratings']]])
             add(dev,'device',spec,dict(instance=obs['instance'],legend=row,aliases=dev['aliases'],
-                shape=dev['shape'],display_adjustment=dev['display_adjustment']))
+                shape=dev['shape'],display_adjustment=dev['display_adjustment'],**({'family':family} if family else {})))
+        if feed and review.get('schedule')=='schedule':
+            from wizard_feed import terms,length
+            row=feed['row']
+            l=feed['line']
+            t=terms([c['text'] for c in row['cells']],l['circuit'])
+            rec=db.raw[l['native_reference'][-1]]
+            raw=[list(pt) for pt in zip(rec['10'],rec['20'],strict=True)]
+            require(t and t==feed['terms'] and scope['panel']==row['panel'] and row['label']==l['circuit']
+                    and feed['socket'] in [v['native_reference'] for v in obs['devices']]
+                    and feed['raw_mm']==raw and feed['factor']=='0.001' and length(raw)>0
+                    and feed['background']=={k:v for k,v in rec.items() if int(k)>=1000},
+                    '原线、系统行或图示设备不一致')
+            add(l,'pipe',t['pipe'],feed)
+            add(l,'wire',t['wire'],feed,t['cores'])
+            pending.append('本次仅按复核的系统图试算。原线扩展属性保留，实际供电、敷设、端口和现场管轴未确认。')
+        elif feed:
+            pending.append('户箱引出段的原线扩展属性和系统图待核，暂未计量。')
         require(len(set(omit))==len(omit) and set(omit)<={e['id'] for e in events},'暂缓项与本版不符')
         return events,pending
     notes=[n['text'] for group in obs['notes'].values() for n in group]
@@ -438,7 +560,10 @@ def _components(source,result,scope,omit,direct):
         pending.append('发现范围限制、变更或未读对象，须复核适用性')
         return [],pending
     try:
-        limits=list(_restrictions(obs,db))
+        local,exempt,repeated=_isolation(obs,db) if result.get('policy')==WALK else (set(),set(),False)
+        limits=list(_restrictions(obs,db,local))
+        if repeated:
+            limits.append('同一回路代号在多条引线上重复，线路需复核')
     except ERRORS as error:
         return [],pending+['户界或原文范围待核 '+str(error)]
     pending.extend(limits)
@@ -454,11 +579,11 @@ def _components(source,result,scope,omit,direct):
         spec=' '.join([row['text'],*[r['text'] for r in row['ratings']]])
         add(dev,'device',spec,dict(legend=row,aliases=dev['aliases'],axes=dev['axes'],**({'perimeter':dev['perimeter']} if 'perimeter' in dev else {})))
 
-    if result.get('policy')==POLICY and obs['lines'] and _other_geometry(obs,db):
+    if result.get('policy') in (POLICY,WALK) and obs['lines'] and _other_geometry(obs,db):
         limits.append('未支持原线或异层几何，需核对共管和重合')
         pending.append(limits[-1])
-    hold=(direct and result.get('policy')!=POLICY) or limits or any(re.search('共用|共管|共享|待确认|断口|留白|另详|预留|临界或户外|未支持|无唯一落点|改为|改用|不穿|不得|严禁',t)
-                       for t in notes+pending)
+    hold=(direct and result.get('policy') not in (POLICY,WALK)) or limits or any(re.search('共用|共管|共享|待确认|断口|留白|另详|预留|临界或户外|未支持|无唯一落点|改为|改用|不穿|不得|严禁',t)
+                       for t in notes+pending if t not in exempt)
     paths={}
     if not hold:
         try:
@@ -506,6 +631,9 @@ def _ledger(events,omit):
             else:
                 pts=[tuple(map(Decimal,p)) for p in e['evidence']['raw_mm']]
                 mm=sum(abs(x-u)+abs(y-v) for (x,y),(u,v) in pairwise(pts))
+                if 'background' in e['evidence']:
+                    from wizard_feed import length
+                    mm=length(e['evidence']['raw_mm'])
                 v=mm*Decimal('0.001')*e['multiplier']
                 formula=f"{mm} mm × 0.001 × {e['multiplier']}"
             unit=dict(device='件',pipe='管米',wire='单线米')[e['kind']]

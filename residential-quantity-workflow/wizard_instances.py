@@ -53,6 +53,13 @@ def select(obs,answers):
     require(answers.get('scope')==answers.get('objects')=='confirm','需要先核对图纸适用性和图示范围')
     chosen=one((c for c in obs.pop('instance_choices') if c['id']==answers.get('instance')),'已核对的住户实例')
     obs.update(devices=chosen['devices'],instance=chosen['marker'])
+    if chosen.get('walk'):
+        obs['walk']=chosen['walk']
+        if answers.get('family')!='legend':
+            obs['devices']=[d for d in obs['devices'] if not d.get('family')]
+        if chosen.get('feed'):
+            f=chosen['feed']
+            obs.update(feed=f,lines=[f['line']],rows=[f['row']],panel={'panel':f['row']['panel']})
 
 
 def _geometry(db,insert):
@@ -128,7 +135,32 @@ def _sample(db,sym,legend):
     return row,code
 
 
-def _pairs(db,views,sheets,atlas,selection,issues):
+def family_tag(db,dev,row,legend):
+    """Hidden family name is shared by different visible legend entries."""
+    name=dev['child']
+    code=dev['visible']
+    if (not name or not code or not re.fullmatch(r'[A-Z]{1,4}',code)
+            or not re.fullmatch('空调插座',name) or dev['category']!='插座'
+            or not re.search('冰箱|抽油烟机|床头柜',row['text'])):
+        return
+    def matches(attrs,expected):
+        return sorted((v['k'],v['v'],v['flags']) for v in attrs)==sorted([('A',name,'1'),('$TEXT$',expected,'0')])
+    owners=[row['samples'][0]['h']]
+    for d in [dev,*dev['aliases'].values()]:
+        if not matches(d['child_attributes'],code):
+            return
+        owners.append(d['child_path'][-1])
+    if not matches(row['samples'][0]['attributes'],code):
+        return
+    peers=[dict(text=z['text'],reference=z['native_reference'],symbol=z['samples'][0]['h'],
+                display=z['samples'][0]['tags']['$TEXT$']) for z in legend if z['status']=='candidate'
+            and len(z['samples'])==1 and '插座' in z['text'] and z['samples'][0]['tags'].get('$TEXT$')
+            and matches(z['samples'][0]['attributes'],z['samples'][0]['tags']['$TEXT$'])]
+    if len({p['display'] for p in peers})>=3 and len({p['text'] for p in peers})>=3:
+        return dict(hidden=name,visible=code,owners=owners,peers=peers)
+
+
+def _pairs(db,views,sheets,atlas,selection,issues,*,walk=False):
     records={k:list(_symbols(db,sheets[k],views[k])) for k in ('定位','动力','照明')}
     legend=[r for r in atlas['legend'] if r['sheet']==sheets['图例']['sheet'] and r['source']==sheets['图例']['source']]
     # Underlay registration need not exactly align separately placed symbol sets.
@@ -154,6 +186,26 @@ def _pairs(db,views,sheets,atlas,selection,issues):
             if max(residuals)<=EPS:
                 offsets[side,group]=dict(delta=delta,residuals=residuals,
                     pairs=[[a['native_reference'],b['native_reference']] for a,b in zip(left,right)])
+    if walk:
+        # Display-only translation witnessed by multiple independent definitions
+        # on a layer. Check the complete new signature set in both directions.
+        for side in ('动力','照明'):
+            for group in sorted({key(v) for v in records[side]}):
+                if (side,group) in offsets:
+                    continue
+                refs=[offsets[k] for k in sorted(offsets) if k[0]==side and
+                      k[1][-1]==group[-1] and 'witnesses' not in offsets[k]]
+                if len(refs)<2 or any(math.dist(t['delta'],refs[0]['delta'])>EPS for t in refs):
+                    continue
+                delta=refs[0]['delta']
+                ll,rr=([v for v in records[k] if key(v)==group] for k in ('定位',side))
+                if len(ll)!=len(rr) or len(ll)<2:
+                    continue
+                hits=[[v for v in rr if math.dist([a+b for a,b in zip(u['local'],delta)],v['local'])<=EPS]
+                      for u in ll]
+                if all(len(xs)==1 for xs in hits) and len({xs[0]['native_reference'][-1] for xs in hits})==len(ll):
+                    offsets[side,group]=dict(delta=delta,witnesses=refs,
+                        pairs=[[u['native_reference'],xs[0]['native_reference']] for u,xs in zip(ll,hits)])
     def near(d,kind):
         correction=offsets.get((kind,key(d)),{}).get('delta',[0,0])
         target=[x+y for x,y in zip(d['local'],correction)]
@@ -180,7 +232,11 @@ def _pairs(db,views,sheets,atlas,selection,issues):
                         and abs(tr['scale'][0])==abs(tr['scale'][1])>0,'图符平面不明')
                 for attr in [*item['attributes'],*item['child_attributes']]:
                     native_fields(db.raw[attr['h']],attr['h'])
-            if compatible(db,dev,row,selection['floor']):
+            if walk:
+                family=family_tag(db,dev,row,legend)
+                if family:
+                    dev['family']=family
+            if compatible(db,dev,row,selection['floor'],family=dev.get('family')):
                 yield dev
         except (ValueError,KeyError,ArithmeticError,TypeError,IndexError):
             issues.append(sym['sheet']+' '+sym['model']+' 归属、图例或图元未核实')
@@ -203,7 +259,51 @@ def _local_notes(db,sheets):
                         '户内局部标注需核对 '+text)
 
 
-def observe_instances(root,d):
+def _walk(db,views,sheets,atlas,pages,axes,candidates,layout,issues):
+    from wizard_walk import partition
+    from wizard_feed import propose
+    ordered=sorted(views['定位']['markers'],key=lambda m:m['location'][:2])
+    pts=[m['location'][:2] for m in ordered]
+    require(len(set(map(tuple,pts)))==len(pts),'户型标记重合')
+    # A socket insertion often lies exactly on a wall face. Use the drawn
+    # symbol interior for review grouping, retaining the raw insertion for every
+    # identity, leader, measurement and contact check.
+    inverse=_inverse(_matrix(views['定位']['frame']))
+    for v in candidates:
+        v['review_point']=v['local']
+        if v['category']=='插座':
+            strokes=[_apply(inverse,p) for _,kind,seg in db.geometry(v['native_reference'][-1])
+                     if kind=='line' for p in seg]
+            if strokes:
+                v['review_point']=[(min(col)+max(col))/2 for col in zip(*strokes)]
+    owners=partition(pts,axes,[v['review_point'] for v in candidates])
+    choices=[]
+    for i,m in enumerate(ordered):
+        if m['value']!=layout:
+            continue
+        subset=[v for v,o in zip(candidates,owners) if o==i]
+        if not subset:
+            continue
+        choice=dict(id=key_of(m),marker=m,devices=subset,
+                    name=f'{layout} 户型 · 从左数第 {i+1} 个住户标记',
+                    walk=dict(grid_mm=[40,50],tie_fraction='0.10',scope='仅推荐，须逐件核图'))
+        try:
+            f=propose(db,views,sheets,atlas,pages,axes,candidates,pts,i)
+            j=one((j for j,v in enumerate(candidates) if v['native_reference']==f['socket']),'插座')
+            require(owners[j] in (None,i),'设备归属与箱号不一致')
+            if owners[j] is None:
+                # Also require the endpoint on the same side of the partition
+                # when the shortest walk differs by less than the review margin.
+                require(partition(pts,axes,[candidates[j]['local']],margin=0)==[i],'箱端插座有竞争')
+                subset.append(candidates[j])
+            choice['feed']=f
+        except (ValueError,KeyError,ArithmeticError,TypeError,IndexError) as ex:
+            issues.append(choice['name']+' · 户箱支路待核 '+str(ex))
+        choices.append(choice)
+    return choices
+
+
+def observe_instances(root,d,*,walk=False):
     a=d['atlas']
     selection=d['selection']
     p=d['project']
@@ -252,8 +352,13 @@ def observe_instances(root,d):
     pending=['仅核对图中选中的独立图示件，隔墙或超出局部参考范围的图符暂缓。未确认户界、墙图版本、镜像、供电、标高和实际端口。',
              '整册未解析对象及图幅冲突保留待核。未参与独立图示计件的图纸问题不影响已核对项。']
     pending.extend(f'{k} · {v} 项' for k,v in e.get('issues',{}).items())
-    candidates=list(_pairs(db,views,sheets,a,selection,pending))
-    choices=groups(markers,candidates,selection['layout'],list(d['axes'].values()))
+    candidates=list(_pairs(db,views,sheets,a,selection,pending,walk=walk))
+    if walk:
+        require(all(abs(v['frame']['scale'][0])==1 for v in views.values()),'底图比例待核')
+        pending[0]='图中共同墙线和绕墙距离仅供分组。屏幕编号须逐件核对。标高、实际端口、镜像和整户范围仍未核实。'
+        choices=_walk(db,views,sheets,a,pages,list(d['axes'].values()),candidates,selection['layout'],pending)
+    else:
+        choices=groups(markers,candidates,selection['layout'],list(d['axes'].values()))
     require(choices,'无可独立核对图符')
     # This is a display extent, not a legal or inferred unit polygon.
     points=[m['location'][:2] for m in markers]+[v['local'] for v in candidates]
@@ -273,7 +378,7 @@ def preview(obs,selection):
         counts=Counter(v['legend_candidates'][0]['text'] for v in c['devices'])
         summaries.append(dict(id=c['id'],label=c['name']+' · '+'、'.join(f'{k} {v} 件' for k,v in counts.items())))
     titles='、'.join(s['sheet']+' '+s['title'] for s in obs['sheets'].values())
-    return [confirm('scope','楼层与资料适用范围',
+    qs=[confirm('scope','楼层与资料适用范围',
                 titles+'。图签为毫米，不能单由文件头确认绘图单位。标准层未明示具体楼层，须对照原图核实。',
                 f"确认适用于 {selection['building']} {selection['floor']} 层，按毫米图示核对"),
             dict(id='instance',title='核对住户位置',detail='仅列有独立图符依据的局部。原图中从左至右编号，不复制到镜像。',
@@ -281,3 +386,29 @@ def preview(obs,selection):
             confirm('objects','逐件核对下图标出的位置与图例',
                     '圆点按户型标记邻域筛选，不能判断户界。请核对每个圆点确属所选住户，且图例、安装说明和本层用途均适用。若有疑问请保持待核。',
                     '仅按图示计入所选组，管线、竖向、预留和其他设备暂缓')]
+    choices=obs['instance_choices']
+    if any(c.get('walk') for c in choices):
+        qs[2].update(detail='双墙图共同线按两种网格绕墙分组。请逐件核对同户、本层、图例、专业及安装说明。该分组本身不能证明归属。',
+                     options=[dict(id='confirm',label='已核实本组每个编号均属本户，仅核对图示件')])
+        families=sorted({v['family']['visible']+' → '+v['legend_candidates'][0]['text']
+                         for c in choices for v in c['devices'] if v.get('family')})
+        if families:
+            qs.append(dict(id='family',title='可见图例与隐藏名称',
+                detail='多种图例样例共用隐藏名称“空调插座”。请逐个核对可见代号和样例图形。'+'、'.join(families),
+                options=[dict(id='skip',label='暂缓这些插座'),dict(id='legend',label='核实共用块名，仅按本图可见代号和对应图例计件')]))
+        rows=[]
+        for c in choices:
+            if not c.get('feed'):
+                continue
+            from wizard_feed import length
+            f=c['feed']
+            row=f['row']
+            t=f['terms']
+            rows.append(c['name']+' · '+row['sheet']+' · '+row['panel']+' · '+' '.join(v['text'] for v in row['cells'])+
+                '。箱至弱电箱内插座原线 '+format(length(f['raw_mm']),'.4f')+' 毫米。原线扩展属性 '+
+                ' / '.join(f['background'].get('1000',[]))+'。')
+        if rows:
+            qs.append(dict(id='schedule',title='户箱支路 · 选择本次试算依据',
+                detail=''.join(rows)+'扩展属性与系统图分别保留。请核对箱号、回路引线、标注及作用范围，仅在确认按系统图单独一管、无共管和重复时试算。',
+                options=[dict(id='skip',label='暂缓管线，仅核设备'),dict(id='schedule',label='本次采用系统图明示规格、根数，单管只计原线水平净段')]))
+    return qs

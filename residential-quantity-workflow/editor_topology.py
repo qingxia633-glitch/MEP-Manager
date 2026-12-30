@@ -122,10 +122,28 @@ def recommend(h,result):
     except ValueError:
         return
     for (a,b),item in candidates(h,view).items():
+        if not item['conflict'] and closes_loop(h,a,b) and not any(
+                l['target']==b for r in h['routes'] if r['id']==a for l in r.get('links',[])):
+            item['conflict']='已有相通路径，继续连接会形成闭环'
         result[a]['next'].append(dict(item,id=b))
         result[b]['next'].append(dict(item,id=a,ends=list(reversed(item['ends']))))
     for row in result.values():
         row['next'].sort(key=lambda x:(bool(x['conflict']),D(x['distance_m']),x['id']))
+
+
+def closes_loop(h, start, target):
+    graph = {v['id']:v.get('links',[]) for v in h['routes']}
+    seen = set()
+    names = {v['id']:v['number'] for v in h['routes']}
+    pending = [(start, [names[start]])]
+    while pending:
+        node,path = pending.pop()
+        if node == target:
+            return ' → '.join(path+[names[start]])
+        if node not in seen:
+            seen.add(node)
+            pending.extend((link['target'],path+[names[link['target']]]) for link in graph[node])
+    return False
 
 
 def connect(h,r,a):
@@ -138,6 +156,8 @@ def connect(h,r,a):
             u['links']=[link for link in u['links'] if link['target']!=v['id']]
         return
     require(not linked and a['relation'] in ('接续','分支'),'连接重复或未明确接续方式')
+    cycle=closes_loop(h,r['id'],target['id'])
+    require(not cycle,f'接续会形成闭环 {cycle}，请先解除错误接续。特殊环路须另审。')
     options=candidates(h,view_of(h))
     ids=tuple(sorted((r['id'],target['id'])))
     item=options.get(ids)
@@ -204,6 +224,7 @@ def unmerge(h,r):
     from manual_quantity import refresh
     require(r.get('original_members') and not r.get('links'),'请先选择已合并且无外部接续的线路')
     original=deepcopy(r['original_members'])
+    methods=defaultdict(set)
     for m in h['materials']:
         if m['route']!=r['id']:continue
         e=next(e for e in h['events'] if e['id']==m['event'])
@@ -213,11 +234,15 @@ def unmerge(h,r):
         target=targets[0]
         m['route']=target['id']
         target['circuit']=m['circuit']
-        if m.get('manual'):
-            target['method']=(e.get('basis') or {}).get('edit',{}).get('method',r['method'])
+        if m['kind']=='水平':
+            method=(e.get('basis') or {}).get('edit',{}).get('method') or target['method']
+            methods[target['id']].add(method)
     i=h['routes'].index(r)
     h['routes'][i:i+1]=original
     for v in original:
+        values=methods[v['id']]
+        if values:
+            v['method']=next(iter(values)) if len(values)==1 else '分段见明细'
         if r['state']=='人工排除':v['state']='人工排除'
         refresh(h,v)
 
@@ -277,6 +302,7 @@ def reshape(h,r,a):
     require(r.get('drawn') and not r.get('parent_route') and not r.get('members') and not r.get('links'),
             '仅可改动未拆并且无接续的人工补画')
     groups=take(h,r)
+    require(not any(e.get('station_m') is not None for e,_ in groups),'有定位升降，请先撤销定位再移动折点')
     events={e['id']:e for e,rows in groups}
     require(len(bundles([v for e,rows in groups for v in rows],events))==1,'分段材料不一致，请先核实各段')
     spec=next(e['basis']['edit'] for e,rows in groups if e['kind']=='horizontal')
@@ -346,6 +372,9 @@ def split(h,r,a):
             children.append(child)
         left.append(children[0])
         right.insert(0,children[1])
+    # Keep the original occupancy scope across repeated splits and regrouping.
+    for leg in left+right:
+        leg.setdefault('split_origin',r['id'])
     routes=[]
     sides={s['edge']:i for i,legs in enumerate([left,right]) for s in legs}
     gaps={}
@@ -389,6 +418,11 @@ def split(h,r,a):
             end=(e.get('design') or {}).get('end')
             # An unlocated total remains attached once for accounting only. Never invent a port.
             side=1 if end==1 else 0
+            if e.get('station_m') is not None:
+                station=D(e['station_m'])
+                cut=D(children[0]['m'])
+                side=int(station>cut)
+                e=dict(e,station_m=fmt(station-cut if side else station))
             revise(h,a,e,rows,edge=children[side]['edge'],route=routes[side]['id'])
             continue
         h['events'].append(e)

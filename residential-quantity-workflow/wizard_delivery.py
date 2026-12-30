@@ -51,6 +51,12 @@ def _sheets(r):
            ['用法','展开材料明细，点击核图编号跳转同目录核图计算书。无法跳转时按编号查找。']]
     if r.get('space') and r['space']['views']['定位'].get('extent_only'):
         cover.append(['局部核对','仅按人工核对的独立图示件计数，显示框为图符范围，户界待核。'])
+        f=r['project']['evidence'].get('feed')
+        if f:
+            cover.extend([['户箱引线',f['row']['panel']+' · '+f['row']['sheet']+' · '+' '.join(v['text'] for v in f['row']['cells'])],
+                          ['扩展属性',' / '.join(f['background'].get('1000',[]))],
+                          ['试算选择','本次依系统图按独立一管、明示根数试算，实际供电未核'
+                           if r['review']['answers'].get('schedule')=='schedule' else '暂缓计量']])
     sources=[['原件','类型','字节数','原件 SHA-256']]
     sources.extend([[f['name'],f['kind'],f['bytes'],f['sha256']] for f in r['files']])
     issues=[['状态','说明']]

@@ -367,9 +367,36 @@ def review_preview(h,updated,count):
 REPLAYED=set()
 
 
-def review_home(d,progress,cancel):
+def is_retry(d,active,version):
+    # Only acknowledge the very last committed transition in this verified household.
+    return (d['action']=='apply_change' and active.get('version')==version and
+            d.get('proof')==active.get('preview') and
+            active.get('operation')==key_of([d['revision'],d['proof'],d['edit']]))
+
+
+def verify_migration(base,stage,progress,cancel):
+    """Replay backup data in staging. No program, approval or cache is imported."""
+    for project in (stage/'工作资料').iterdir():
+        root=folder(stage/'工作资料',project.name)
+        spec=checked(root)
+        require(spec==checked(folder(base/'工作资料',project.name)),'已审底图版本不同，保留旧版只读核查')
+        for v in history(root):
+            restored(root,v['id'])
+        for mirror in (False,True):
+            log=root/('镜像记录' if mirror else '核量记录')
+            require(not log.exists() or history(root),'旧版无对应计算历史')
+            if history(root):
+                try:
+                    review_home(dict(action='workspace',key=root.name,mirror=mirror),
+                                progress,cancel,data_root=stage/'工作资料')
+                except (ValueError,KeyError,TypeError,IndexError) as exc:
+                    raise ValueError(f"{spec['name']} {'镜像' if mirror else '原户'} 历史未通过复算：{exc}。"
+                                     "未迁入，原件保留。请在原版查版本，另取修改前的备份。") from exc
+
+
+def review_home(d,progress,cancel,opened=None,data_root=None):
     from review_routes import make
-    root = folder(DATA,d['key'])
+    root = folder(data_root or DATA,d['key'])
     mirror = d['mirror']
     require(type(mirror)is bool,'请指定原户或镜像')
     progress('核对最近版本与独立原图底账')
@@ -377,10 +404,14 @@ def review_home(d,progress,cancel):
         calculate(root,checked(root),[],progress,cancel)
     versions = {r['id']:i for i,r in enumerate(history(root))}
     version = next(iter(versions))
-    book,rec,spec = restored(root,version)
+    if opened is None:
+        book,rec,spec=restored(root,version)
+        report=view(book)
+        drawing=get_drawing(root,spec,book,progress)
+    else:
+        book,rec,spec,report,drawing=opened
+        require(book.parent.name==version,'项目已有新版，请重新打开')
     require(spec['ready'] is True,'仅已审核项目可进入')
-    report = view(book)
-    drawing = get_drawing(root,spec,book,progress)
     decision = None
     if 'extension.json' in spec['evidence']:
         decision = load(root/'evidence/extension.json')
@@ -435,9 +466,10 @@ def review_home(d,progress,cancel):
     token = key_of([mirror,key_of(spec),version,active['digest']])
     if prior_version!=version or previous_checked:
         h = make(report,drawing,mirror,decision,active['actions'])
-    if d['action']!='workspace':
+    retry=is_retry(d,active,version)
+    if d['action']!='workspace' and not retry:
         require(d['revision']==token,'已有新版，请重新打开后核对')
-    if d['action'] in ('preview_change','apply_change'):
+    if d['action'] in ('preview_change','apply_change') and not retry:
         edit,actions,future = review_step(records,d['edit'],decision,mirror)
         updated = make(report,drawing,mirror,decision,actions)
         preview = review_preview(h,updated,rec['counted'])
@@ -446,7 +478,8 @@ def review_home(d,progress,cancel):
             return dict(preview,proof=proof)
         require(d['proof']==proof,'请先预览本次调整')
         entry = dict(actions=actions,future=future,parent=active['digest'],scope=key_of(spec),mirror=mirror,
-                     version=version,time=time.time(),preview=proof,edit=edit,delta=preview['delta'])
+                     version=version,time=time.time(),preview=proof,edit=edit,delta=preview['delta'],
+                     operation=key_of([token,proof,d['edit']]))
         active = dict(entry,digest=key_of(entry))
         with publish(rev/f'{len(records)+1:08d}') as stage:
             write(stage/'change.json',active)
@@ -456,7 +489,10 @@ def review_home(d,progress,cancel):
         h = updated
         token = key_of([mirror,key_of(spec),version,active['digest']])
     from manual_quantity import describe
+    from power_network import network
     h['guidance']=describe(h)
+    h['power']=network(h)
+    h['acknowledged']=bool(retry)
     h.update(key=root.name,version=version,revision_id=token,count=rec['counted'],
              canRedo=bool(active['future']),log=[dict(time=r['time'],edit=r['edit'],delta=r.get('delta',{})) for r in records])
     return h
@@ -498,13 +534,13 @@ def desk(d,progress,cancel):
         progress('生成分级计算书和离线核图包')
         try:
             from review_delivery import export as reviewed_export
-            reviewed_export(stage,homes)
+            reviewed_export(stage,homes,decimals=d.get('decimals',6))
         except ImportError as e:
             raise ValueError('缺少 Excel 依赖，请核对随附环境') from e
         progress('重新核对本次导出的原件和保存版本')
         for i in d['homes']:
             review_home(dict(i,action='review_export'),lambda _:None,cancel)
-        write(stage/'版本.json',dict(homes=d['homes'],formal=None))
+        write(stage/'版本.json',dict(homes=d['homes'],formal=None,decimals=d.get('decimals',6)))
         require(not cancel.is_set(),'导出已取消')
     return dict(destination=target.name,path=str(target))
 
@@ -605,17 +641,30 @@ def project(d):
 
 def dispatch(d,progress,cancel):
     action=d['action']
-    if action in ('backup_list','backup','practice','restore_backup'):
+    if action in ('backup_list','backup','practice','restore_backup','migrate_v13'):
         from trial_backup import dispatch as manage
         return manage(BUNDLE,d,progress,cancel)
+    if action=='building_preview':
+        from building_preview import preview
+        require(type(d['homes']) is list and 1<=len(d['homes'])<=4,'请选择本层原户')
+        members=[review_home(dict(ref,action='review_export'),progress,cancel) for ref in d['homes']]
+        return preview(members,d.get('copies'),d.get('links'))
     if action=='open_floor':
         keys=d['keys']
-        prepare(keys,progress,cancel)
+        require(type(keys) is list and 0<len(keys)<=4 and len(set(keys))==len(keys),'请选择有效楼层项目')
         homes=[]
         image=None
         for key in keys:
+            # Immutable validated inputs can be shared by two views during this request only.
+            root=folder(DATA,key)
+            current=history(root)
+            if not current:
+                calculate(root,checked(root),[],progress,cancel)
+                current=history(root)
+            book,record,spec=restored(root,current[0]['id'])
+            opened=book,record,spec,view(book),get_drawing(root,spec,book,progress)
             for mirror in (False,True):
-                h=review_home(dict(action='workspace',key=key,mirror=mirror),progress,cancel)
+                h=review_home(dict(action='workspace',key=key,mirror=mirror),progress,cancel,opened)
                 drawing=h.pop('drawing')
                 if image is not None:
                     require(image is drawing,'图版或范围不一致，请分开核量')
@@ -625,7 +674,7 @@ def dispatch(d,progress,cancel):
         return dict(homes=homes,drawing=image)
     if action=='prepare':return prepare(d['keys'],progress,cancel)
     if action=='list':
-        return dict(rows=catalog(),excel=excel_ready(),path=str(BUNDLE),seed=bool(SEED),version='1.3')
+        return dict(rows=catalog(),excel=excel_ready(),path=str(BUNDLE),seed=bool(SEED),version='1.4')
     if action=='create':return create(d)
     if action in ('workspace','preview_change','apply_change','review_export','locate_export','rescan'):
         return desk(d,progress,cancel)
@@ -736,7 +785,7 @@ def message(e):
 
 def page_bytes():
     doc=PAGE.read_bytes()
-    for key,file in [('INTAKE','intake.html'),('REVIEW','review.js'),('BENCH','workbench.js'),('STUDIO','studio.js')]:
+    for key,file in [('INTAKE','intake.html'),('REVIEW','review.js'),('BENCH','workbench.js'),('STUDIO','studio.js'),('NIGHT','night.js'),('CSS14','night.css')]:
         doc=doc.replace(('<!--'+key+'-->').encode(),(HERE/file).read_bytes())
     return doc
 

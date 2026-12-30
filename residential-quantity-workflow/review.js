@@ -65,7 +65,7 @@ async function copyNow(){
 }
 async function start(k,single=false){
  cameras.clear();space=false;box=false;prev=null;pageV=0;queryV='';orderV=-1
- multi.clear();pinned=choice=change=linkFrom=splitHere=reshaping=null;dragSelect=false
+ multi.clear();placing14=pinned=choice=change=linkFrom=splitHere=reshaping=null;dragSelect=false
  let cards=(await api('list')).rows
  if(cards.some(x=>x.problem&&x.source))alert('有住户无法读取。本次仅显示可核对的住户，不代表整层。可从首页另建样例副本。')
  let pool=cards.filter(x=>x.ready&&(!single||k===x.key))
@@ -83,8 +83,9 @@ async function start(k,single=false){
  homes.sort((a,b)=>Number(a.mirror)-Number(b.mirror)||String(b.scope.layout).localeCompare(String(a.scope.layout),undefined,{numeric:true}));who=k?homes.find(h=>h.key===k&&!h.mirror)?.uid||'':''
  view=raw.views.find(v=>v.sheet===homes[0].scope.sheet)
  route=code=filter=select=deviceId='';pose=saved=draw=null;mode=1;only=false;tabV='概览';hide.clear()
- show(`<div id="desk"><header id="top"></header><div class=vbar id=vbar></div><aside id="side"></aside><div class="plot"><div class="tools" id="tools"></div><div style="min-height:0"><svg id="cad"></svg></div><div id="legend" class="legend"></div></div><aside id="info"></aside><div class=summarybar id=totals13></div><div id=ledger></div><footer id="foot"></footer><dialog id="edit"></dialog></div>`)
+ show(`<div id="desk"><header id="top"></header><div class=vbar id=vbar></div><aside id="side"></aside><div class="plot"><div class="tools" id="tools"></div><div style="min-height:0"><svg id="cad"></svg><div id=hover14></div></div><div id="legend" class="legend"></div></div><aside id="info"></aside><div class=summarybar id=totals13></div><div id=ledger></div><footer id="foot"></footer><dialog id="edit"></dialog></div>`)
  document.body.classList.add('wide');$('desk').classList.toggle('right',!k);bind();paint(true);if(pool.length===1)tip('仅此住户可用，整层合计未生成')
+ await resumePreview()
 }
 function homepick(i){
  if(!guarded())return
@@ -111,7 +112,7 @@ function setcode(i,k){
  const h=homes[i],c=h.circuits[k];only=true;if(!who)saved=pose
  if(draw?.length&&!confirm('放弃未保存的补画并切换回路？'))return
  who=h.uid;code=c.code;route=deviceId=filter='';tabV='回路';only=true;draw=null;queryV=''
- view=raw.views.find(v=>v.sheet===h.scope.sheet);paint(true)
+ view=raw.views.find(v=>v.sheet===h.scope.sheet);paint(true);$('side').scrollTop=0
 }
 function pick(i,j,focus=false){
  const h=homes[i],r=h.routes[j]
@@ -130,25 +131,25 @@ function pick(i,j,focus=false){
 const owner=()=>homes.find(h=>h.routes.some(r=>r.id===route))||cur()
 const selected=()=>owner()?.routes.find(r=>r.id===route)
 function top(){
- $('totals13').innerHTML=summaryBar()
+ $('totals13').innerHTML=currentAmount()+summaryBar()
  const s=homes[0].scope
- $('top').innerHTML=`<button class="chip" onclick="if(desk.leave()) home()">‹ 项目</button><b>住宅强电核量台　V1.3</b> ${E(s.building)} · ${E(s.floor)}层
- <span class=push>✓ 本机记录</span>${btn('新手指引','floorHelp()','chip')+btn('历史',`tab('版本')`,'chip')+btn('分户对量','page(5)','chip')+btn('一键查漏','audit()','chip')+btn('导出计算书','download()','pri')}`
+ $('top').innerHTML=`<button class="chip" onclick="if(desk.leave()) home()">‹ 项目</button><b>云颂　住宅强电核量台</b> ${E(s.building)} · ${E(s.floor)}层
+ <span class=push>✓ 本机记录　V1.4</span>${btn('字号','textScale()','chip')+btn('新手指引','floorHelp()','chip')+btn('历史',`tab('版本')`,'chip')+btn('分户对量','page(5)','chip')+btn('一键查漏','audit()','chip')+btn('导出计算书','download()','pri')}`
  $('vbar').innerHTML=btn('整层','homepick(-1)',!who?'on':'')+[...homes.keys()].sort((i,j)=>homes[i].mirror-homes[j].mirror).map(i=>btn((homes[i].mirror?'M ':'')+homes[i].scope.layout,'homepick('+i+')',who===homes[i].uid?'on':'')).join('')+
  `<select id="plans" onchange="desk.sheet(+this.value)">${optsV(raw.views.map((v,i)=>[i,v.sheet+' '+v.title]),raw.views.indexOf(view))}</select>`+
  ['CAD原图','叠加核量','仅看算量'].map((x,i)=>btn(x,'mode('+i+')',mode===i?'on':'')).join('')+'<span class=push></span>'+
  (owner()?btn('↶ 撤销','revert('+homes.indexOf(owner())+',false)')+btn('↷ 重做','revert('+homes.indexOf(owner())+',true)'):'')+btn('补画线路','sketch()',draw?'on':'pri')
  $('tools').innerHTML=btn('◧',"fold('left')")+btn('上一视图','prev()')+btn('深 / 浅','invert()')+`<input aria-label="底图浓度" type=range min=0 max=1 step=.05 value="${ink}" oninput="desk.ink(this.value)">`+btn('图层','layers()')+'<span class=push></span>'+btn('适应 F','fit()')+btn('框选','box()',box?'on':'')+btn('◨',"fold('right')")+btn('专注看图','focus()')
  $('legend').innerHTML=draw?btn('吸附','snapV()',snapV?'on':'')+btn('正交','orthoV()',orthoV?'on':'')+btn('保存草稿','draftV()')+btn('退一点','pop()')+btn('取消绘制','cancelDraw()')+btn('完成 · 预览','finish()','pri')+' 单击放点 · 捕捉端点，折线 '+draw.length+' 点':
- '<b style="color:#ff8580">! 漏收</b><span style="color:#ffb458">┄ 待核</span><span style="color:#f5dd52">━ 部分计量</span><span style="color:#5de4ad">━ 已计水平</span>灰 排除/参照　蓝圈 选中　空格 原图'
+ '<b style="color:#ff8580">! 漏收</b><span style="color:#ffb458">┄ 待核</span><span style="color:#f5dd52">━ 部分计量</span><span style="color:#5de4ad">━ 已计水平</span>灰 排除/参照　青色 选中　空格 原图'
  if(reshaping)$('legend').innerHTML+=`<select id=ptIndex>${optsV(draw.map((_,i)=>[i,'折点 '+(i+1)]),0)}</select>`+['移动','后插','删除'].map((t,i)=>btn(t,"adjustPoint('"+['move','add','delete'][i]+"')")).join('')
- if(multi.size||linkFrom||dragSelect)$('legend').innerHTML=(linkFrom?'点选下一条线路':dragSelect?'拖框选择':'已选 '+multi.size+' 条 '+btn('合并','mergePick()'))+btn('取消选择','cancelPick()')
+ if(multi.size||linkFrom||dragSelect)$('legend').innerHTML=(linkFrom?'点选下一条线路':dragSelect?'拖框选择':'已选 '+multi.size+' 条 '+btn('合并','mergePick()')+btn('改选中水平材料',"amount('marked')"))+btn('取消选择','cancelPick()')
  $('foot').innerHTML=btn('展开计算书','page(0)')+['概览','线路','回路','材料','设备','问题','推演','版本'].map(x=>btn(x==='推演'?'比较草稿':x,"tab('"+x+"')",tabV===x?'on':'')).join('')+'<span class=push>原图矢量提取 · 未解析对象见问题 · 隔离分量</span>'
 }
 function side(){
- $('side').innerHTML=`<b>楼层 / 空开</b><p class=sub>只汇原画 · 数字为已计分量组 / 已归属组</p>`+list().map(h=>`<h3>${E(h.instance)}　${E(h.scope.panel)}</h3>`+h.circuits.map((c,k)=>btn(c.code+' '+c.purpose+'　'+progressLabel(h,c),'setcode('+homes.indexOf(h)+','+k+')','pick '+(h===owner()&&code===c.code?'on':''))).join('')).join('')+
+ $('side').innerHTML=`<b>楼层与回路</b><p class=sub>只汇原画 · 数字为已计分量组 / 已归属组</p>`+list().map(h=>`<h3>${E(h.instance)}　${E(h.scope.panel)}</h3>`+h.circuits.map((c,k)=>circuitButton(h,c,k)).join('')).join('')+
  btn(only?'显示全部回路':'只看本回路','isolate()','pick')+btn('整路改水平材料',"amount('batch')",'pick')+btn('查看系统图','system()','pick')+btn('返回动力平面','power()','pick')+
- '<h3>沿回路核量</h3>'+btn('上一条','step(-1)')+btn('下一条','step(1)')+btn('下一分支','branch(false)')+btn('分支点','branch(true)')+btn('返回配电箱','locateBox()','pick')+btn('只看待核','pending()','pick')+'<p class=sub>已证线路逐一停靠。方向缺证按索引浏览，不推断电气连接。</p>'+btn('全部原图范围','all()','pick')
+ '<h3>沿回路核量</h3>'+btn('上一条','step(-1)')+btn('下一条','step(1)')+btn('下一分支','branch(false)')+btn('分支点','branch(true)')+btn('返回配电箱','locateBox()','pick')+btn('只看待核','pending()','pick')+'<p class=sub>已证线路逐一停靠。方向缺证按索引浏览，不推断电气连接。</p>'+btn('全部原图范围','all()','pick')+btn('楼栋对比','board14()','pick')+(cur()?btn('镜像差异','mirrorCompare()','pick'):'')+(cur()?meter(cur()):'')
 }
 function fit(pts,border=680){
  if(!pts.length)return
@@ -168,12 +169,13 @@ function all(){
 function apply(){if(pose)$('cad').setAttribute('viewBox',pose.join(' '))}
 function paint(reset=false){
  if(reset||!pose)adapt()
+ if($('hover14'))$('hover14').textContent=''
  top();side();info();render();ledgerV()
 }
 function render(){
  const svg=$('cad'),origView=space||mode===0
- svg.style.background=light?'#eff5f5':'#0b2030'
- let out=mode!==2||space?baseInk():''
+ svg.style.background=light?'#eff5f5':'#0d1722'
+ let out=mode!==2||space?layerBase():''
  let halo='',lines='',labels='',hits=''
  for(const h of who?[cur()]:homes){
  if(h.mirror&&!view.mirror)continue
@@ -187,17 +189,17 @@ function render(){
  for(const [j,r] of h.routes.entries()){
  if(r.sheet!==view.sheet)continue
  const active=r.id===route||multi.has(r.id)||r===pinned?.[1],match=code&&h===owner()&&code===r.circuit
- if(!active&&!origView&&(only&&!match||filter==='漏收'&&tabV!=='问题'&&!r.missing||filter==='待核'&&!needsCheck(h,r)))continue
+ if(!active&&!origView&&(!showPending&&r.state==='待核'||only&&!match||filter==='漏收'&&tabV!=='问题'&&!r.missing||filter==='待核'&&!needsCheck(h,r)))continue
  let color=({'人工计入':'#41dfdb','漏收':'#ff544e','待核':'#ff953a','人工排除':'#8c98a7','部分计量':'#f8d347','已计水平':light?'#007854':'#28dfa1'})[r.state]
  for(const seg of r.segments){
  const l=view.lines.find(l=>l.id===seg.id)
  if(!l&&!r.drawn||l&&(l.pen?.off||hide.has(l.layer))||origView&&r.drawn)continue
  if(l)ids.add(l.id)
- const pts=pstr(seg.local,h),w=active?4:match?3:2
+ const pts=pstr(seg.local,h),w=(active?4:match?3:2)*lineFactor
  const stroke=(c,k,more='')=>`<polyline vector-effect="non-scaling-stroke" fill="none" points="${pts}" stroke="${c}" stroke-width="${k}" stroke-linecap="butt" ${more}/>`
  if(!origView){
- if(active||match)halo+=stroke(active?'#3189ff':'#215ba4',active?10:7)
- lines+=stroke(color,w,r.state==='待核'?'stroke-dasharray="6 3"':'')
+ if(active||match)halo+=stroke(active?'#50e3d044':'#3bb6bc35',active?11:7)
+ lines+=stroke(active?'#50e3d0':color,w,r.state==='待核'?'stroke-dasharray="6 3"':'')
  }
  hits+=stroke('transparent',10,`data-pick="pick:${i}:${j}"`)
  }
@@ -212,7 +214,12 @@ function render(){
  for(const [s,id,p] of parts(d)){
  if(s!==view.sheet||!p||view.devices.some(t=>t.id===id&&hide.has(t.layer)))continue
  const [x,y]=point(p,h)
- labels+=`<circle data-pick="device:${i}:${j}" cx="${x}" cy="${y}" r="${d.uid===deviceId?135:65}" fill="${d.conditional?'#25d59d':d.excluded?'#81919d':'#ef9b3c'}" stroke="${d.uid===deviceId?'#248aff':'#061a23'}" stroke-width="20"/>`
+ const q=d.budget_placement
+ if(q?.sheet===s){
+ const [u,v]=point(q.to_local_mm,h)
+ labels+=`<path d="M${x} ${y}L${u} ${v}" stroke="#d495ff" stroke-dasharray="40 20" stroke-width="12"/><path d="M${u} ${v-70}l70 70 -70 70 -70 -70Z" fill="#de95ff" data-pick="device:${i}:${j}"/>`
+ }
+ labels+=`<circle data-pick="device:${i}:${j}" cx="${x}" cy="${y}" r="${(d.uid===deviceId?135:65)*deviceFactor}" fill="${d.conditional?'#25d59d':d.excluded?'#81919d':'#ef9b3c'}" stroke="${d.uid===deviceId?'#248aff':'#061a23'}" stroke-width="20"/>`
  }}
  }
  }
@@ -224,7 +231,16 @@ function render(){
   hits+='<polyline data-pick="reference:'+k+'" fill="none" stroke="transparent" points="'+pts+'" vector-effect="non-scaling-stroke" stroke-width="9"/>'
   if(!origView&&!only)lines+='<polyline fill="none" stroke="#9caabb" points="'+pts+'" vector-effect="non-scaling-stroke" stroke-width="2"/>'
  }}
- svg.innerHTML=out+halo+lines+labels+hits;apply()
+ const prior=svg.firstChild
+ if(prior?.baseLayer&&out&&prior.source===out){
+  while(svg.lastChild!==prior)svg.lastChild.remove()
+ }else{
+  svg.innerHTML='<g>'+out+'</g>'
+  svg.firstChild.baseLayer=true;svg.firstChild.source=out
+ }
+ svg.firstChild.style.filter=origView||lum===1?'':'brightness('+lum+')'
+ svg.insertAdjacentHTML('beforeend',halo+lines+labels+hits+(origView?'':planRows(owner())))
+ apply()
 }
 function bind(){
  const svg=$('cad')
@@ -235,7 +251,8 @@ function bind(){
  prev=pose;pose=[x-(x-pose[0])*k,y-(y-pose[1])*k,pose[2]*k,pose[3]*k];apply()}
  svg.oncontextmenu=e=>e.preventDefault()
  svg.onpointerdown=e=>{svg.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,pose,e.target.closest('[data-pick]')?.dataset.pick,at(e)]}
- svg.onpointermove=e=>{if(!drag||box||dragSelect)return;const [x,y,p]=drag,a=svg.getScreenCTM().a;pose=[p[0]-(e.clientX-x)/a,p[1]-(e.clientY-y)/a,...p.slice(2)];apply()}
+ svg.onpointerleave=()=>{$("hover14").textContent=""}
+ svg.onpointermove=e=>{if(!drag)inspectHover(e);if(!drag||box||dragSelect)return;const [x,y,p]=drag,a=svg.getScreenCTM().a;pose=[p[0]-(e.clientX-x)/a,p[1]-(e.clientY-y)/a,...p.slice(2)];apply()}
  svg.onpointerup=e=>{
  if(!drag)return
  const [x,y,p,k,a]=drag;drag=null
@@ -253,6 +270,13 @@ function bind(){
  }
  if(box){fit([a,at(e)],5);box=false;top();apply()}else prev=p
  return}
+ if(placing14){
+ const {h,d,p,sheet}=placing14;placing14=null
+ if(!homes.includes(h)||view.sheet!==sheet||d.uid!==deviceId||e.button!==0)return tip('试摆已取消')
+ const q=orig(...at(e),h)
+ return promptEdit('试摆设备 · 原图不动',E(d.name)+'<p>紫色菱形仅供比较，不会延长接线或改变计件。户内坐标 mm</p>'+E(p.map(Math.round).join(', ')+' → '+q.map(Math.round).join(', ')),
+ ()=>stage(h,{op:'device',id:d.uid,name:d.name,reason:val('why'),placement:{sheet,from_local_mm:p,to_local_mm:q}}))
+ }
  if(splitHere)return cutAt(at(e))
  if(draw){let [X,Y]=snapPoint(e,at(e))
  if(pendingPoint){
@@ -281,7 +305,7 @@ for(const kind of ['keydown','keyup'])document.addEventListener(kind,e=>{
  if(kind==='keydown'&&draw&&!$('edit').open&&e.code==='Enter'){e.preventDefault();desk.finish()}
  if(e.code==='Space'){e.preventDefault();if(!e.repeat){space=kind==='keydown';render()}}
  if(kind==='keydown'&&e.code==='KeyF')desk.fit()
- if(kind==='keydown'&&e.code==='Escape'&&!$('edit').open){linkFrom=splitHere=null;multi.clear();dragSelect=false;if(draw)desk.cancelDraw();else{route=code=filter='';only=false;box=false;paint()}}
+ if(kind==='keydown'&&e.code==='Escape'&&!$('edit').open){placing14=linkFrom=splitHere=null;multi.clear();dragSelect=false;if(draw)desk.cancelDraw();else{route=code=filter='';only=false;box=false;paint()}}
 })
 window.addEventListener('blur',()=>{if(space&&$('desk')){space=false;render()}})
 function lineBtn(r){
@@ -290,9 +314,10 @@ function lineBtn(r){
  return btn(r.name+' · '+r.state,'pick('+homes.indexOf(h)+','+h.routes.indexOf(r)+',true)','pick '+(r.id===route?'on':''))
 }
 function queue(){
- return list().flatMap(h=>h.routes.filter(r=>filter==='漏收'?r.missing&&r.state!=='人工排除':filter==='待核'?needsCheck(h,r):code?h===owner()&&r.circuit===code:r.sheet===view.sheet))
+ return list().flatMap(h=>h.routes.filter(r=>filter==='漏收'?r.missing&&r.state!=='人工排除':filter==='待核'?needsCheck(h,r):filter==='本路待核'?h===owner()&&r.circuit===code&&needsCheck(h,r):filter==='未计'?needsCheck(h,r)&&!h.materials.some(m=>m.route===r.id):code?h===owner()&&r.circuit===code:r.sheet===view.sheet))
 }
 function step(offset){
+ $('side').scrollTop=0
  if(draw)return tip("请先结束绘制")
  let arr=queue();if(!arr.length)return alert('当前没有对应的核量线路')
  let i=arr.indexOf(selected()),r=arr[(i<0?(offset<0?arr.length-1:0):(i+arr.length+offset)%arr.length)]
@@ -300,15 +325,16 @@ function step(offset){
 }
 function detail(h,r){
  const a=h.materials.filter(x=>x.route===r.id)
- let lines=r.segments.map(x=>`<div class=pair>图线 ${E(x.edge)}　${n(x.m)} m</div>`).join('')
+ let lines=r.segments.map(x=>`<div class=pair>图线 ${E(x.edge)}　${n(x.m)} m　${E(edgeLabel(h,r,x.edge))}</div>`).join('')
  let gaps=r.gaps.map(x=>{
  let pair=r.segments.filter(y=>[x.a,x.b].includes(y.edge))
  return `<div class=pair>避让 ${E(x.a)} / ${E(x.b)}　+${n(x.m)} m<br>两段含留白 ${n(pair.reduce((v,y)=>v+Number(y.m),Number(x.m)))} m · 横穿 ${E(x.cross)} 独立</div>`}).join('')
  return `<span class=mark>${E(r.state)} · ${E(h.instance)}</span><h3>${E(r.name)}</h3>
- <div class=amount>${r.m==null?'待核':n(r.m)} m</div>连续图示水平 · 含确认避让<br>${E(r.sheet)}　${E(r.method)} · ${E(r.circuit||'归属待核')}
+ <div class=metric><small>连续图示水平 · 含确认避让</small><div class=amount>${r.m==null?'待核':n(r.m)} <i>m</i></div><small>${r.segments.length} 个实画段　·　${r.gaps.length} 处留白</small></div>
+ <h3>材料明细　<small>本线已计</small></h3><div class=amounts>${sum(a)}</div>${E(r.sheet)}　${E(r.method)} · ${E(r.circuit||'归属待核')}
  <div>${E(r.remark)}</div>${r.missing&&r.offer?`<div class=vnote>原分户漏收 · ${r.edges.length} 段。审核依据 ${E(r.offer.authority)}。建议核对 ${E(r.offer.circuit)}，水平 ${n(r.m)} m。端部及预留另核。</div>`:''}${r.missing&&r.offer?btn('指定回路 · 确认计入','approve()','pri'):''}
  ${equipmentOn(h,[r])}${riseView(h,r)}${lineActions(r)}${topoButtons(r)}${btn('备注改名','editRoute()')}${btn('定位原图','zoomLine()')+btn('复制编号','copyId()')}
- <h3>本线已计</h3>${sum(a)}
+ ${suggestions14(h,r)}
  ${gaps}${lines}
  <details open><summary>计算式 · 逐芯及端部</summary>${[...new Set(a.map(x=>x.event))].map(id=>{
  let part=a.filter(x=>x.event===id),e=h.events.find(x=>x.id===id),m=part[0],w=part.filter(x=>x.core)
@@ -324,21 +350,21 @@ function info(){
  const applicable=t=>t.materials.filter(x=>!only||t===owner()&&x.circuit===code)
  const materials=pool.flatMap(applicable)
  if(only)result+='<p class=mark>材料只显示 '+E(owner()?.instance)+' · '+E(code)+'，设备和导出仍为整户</p>'
- if(tabV==='概览')result+=`<p class=sub>仅原画隔离分量。镜像按图纸变换显示，不代表独立安装。未出量不等于零。</p><div class=amounts>`+sum(materials)+'</div><h3>开始核量</h3>'+pool.flatMap(h=>h.routes.filter(r=>r.offer||r.gaps.length&&r.circuit).map(r=>btn((r.offer?'洗衣机 · ':'避让 · ')+r.name,"findId('"+r.id+"')",'pick'))).join('')+pool.map(h=>`<div class=pair><b>${E(h.instance)} · ${h.count} 件</b><br>完整回路 0 / ${h.circuits.length} · 设备观察 ${h.equipment.length}<br>${sum(applicable(h))}${btn('核对设备暂缓及历史版本',"legacy("+homes.indexOf(h)+")",'pick')}</div>`).join('')+btn('查找未计分量','pending()','pick')
+ if(tabV==='概览')result+=`<p class=sub>仅原画隔离分量。镜像按图纸变换显示，不代表独立安装。未出量不等于零。</p><div class=amounts>`+sum(materials)+'</div><h3>开始核量</h3>'+pool.flatMap(h=>h.routes.filter(r=>r.offer||r.gaps.length&&r.circuit).map(r=>btn((r.offer?'洗衣机 · ':'避让 · ')+r.name,"findId('"+r.id+"')",'pick'))).join('')+pool.map(h=>`<div class=pair><b>${E(h.instance)} · ${h.count} 件</b><br>完整回路 ${h.power?.circuits.filter(x=>x.complete).length||0} / ${h.circuits.length} · 设备观察 ${h.equipment.length}<br>${sum(applicable(h))}${btn('核对设备暂缓及历史版本',"legacy("+homes.indexOf(h)+")",'pick')}</div>`).join('')+btn('查找未计分量','pending()','pick')
  if(tabV==='线路')result+=r?detail(h,r):`<input placeholder="名称 / 图元 / 稳定编号" oninput="desk.search(this.value)"><div id="results">${rs.map(lineBtn).join('')}</div>`
  if(tabV==='回路')result+=(h&&code?[h]:pool).map(t=>t.circuits.filter(c=>!code||c.code===code).map(c=>`<h3>${E(t.instance+' '+c.code+' '+c.purpose)}</h3>
  ${E([c.breaker,c.pipe,c.wire,c.method,c.sheet].join(' · '))}<br>${sum(t.materials.filter(x=>x.circuit===c.code))}<p class=sub>${E(c.status)} · 全部端口及服务范围待核</p>${circuitReview(t,c)}`).join('')).join('')
  if(tabV==='问题'){
  let lost=pool.flatMap(h=>h.routes.filter(r=>r.missing&&r.state!=='人工排除'))
- result+=btn('重新扫描','audit()')+btn('只看漏算','lost()')+btn('只看待核','pending()')+btn('上处','step(-1)')+btn('下处','step(1)')+
+ result+=btn('重新扫描','audit()')+btn('只看漏算','lost()')+btn('只看待核','pending()')+btn('尚无已计材料',"issueScope('未计')")+(code?btn('本回路待核',"issueScope('本路待核')"):'')+btn('上处','step(-1)')+btn('下处','step(1)')+
  `<p>动力支路 · 漏收 ${lost.length} 组 / ${lost.flatMap(r=>r.edges).length} 段（原分户缺 ${lost.flatMap(r=>r.unmapped).length} 段）　${n(lost.reduce((x,r)=>x+Number(r.m),0))} m</p>`+
- (filter==='待核'?rs:lost).map(lineBtn).join('')+
+ (filter&&filter!=='漏收'?rs:lost).map(lineBtn).join('')+
  `<details><summary>全图反查 · ${view.lines.length} 条原线</summary>`+view.lines.map(l=>{
  let t=homes.filter(h=>!h.mirror).flatMap(h=>h.routes).find(r=>r.segments.some(s=>s.id===l.id))
  return t?btn(l.edge+' · '+t.state,"findId('"+t.id+"')",'pick'):`<p>${E(l.edge)} · 户界 / 待分拣</p>`}).join('')+
  '</details><details><summary>采集限制 · '+raw.issues.length+'</summary>'+raw.issues.map(x=>E(x)+'<br>').join('')+'</details>'+pool.flatMap(t=>t.issues.map(x=>`<div class=pair>${E([t.instance,x.location,x.code,x.object,x.status,x.reason||x.detail||x.issue].filter(Boolean).join(' · '))}</div>`)).join('')
  }
- if(tabV==='问题')result+=moreChecks(pool)
+ if(tabV==='问题')result+=moreChecks(pool,filter?new Set(rs):null)
  if(tabV==='材料'){
  const rows=materials.filter(x=>(!select||x.spec===select)&&(!only||x.circuit===code))
  result+=`<select onchange="desk.spec(this.value)">${optsV(['',...new Set(materials.map(x=>x.spec))].map(v=>[v,v||'全部规格']),select)}</select>`+sum(rows)+rows.map(x=>x.route?btn([x.circuit,x.edge,x.kind,x.core,x.spec,n(x.m)].filter(Boolean).join(' '),"findId('"+x.route+"')",'pick'):`<p>${E(x.rule+' '+x.edge)} ${n(x.m)}</p>`).join('')
@@ -346,12 +372,12 @@ function info(){
  if(tabV==='设备'){
  result+=pool.map(t=>t.equipment.map((d,j)=>{
  let label=d.name+' · '+(d.conditional?'已计件':d.excluded?'排除':'待核')
- return (deviceId&&deviceId!==d.uid)?'':btn(label,'device('+homes.indexOf(t)+','+j+')','pick')+(!deviceId?'':E([d.raw,d.legend,...d.mount,d.decision,d.note,d.trial_height].join(' '))+btn('修改设备对照','changeDevice()')+btn('全部设备','tab("设备")'.replaceAll('"',"'"))+t.routes.filter(r=>r.contacts.some(id=>parts(d).some(([s,a])=>s===r.sheet&&a===id))).map(lineBtn).join(''))
+ return (deviceId&&deviceId!==d.uid)?'':btn(label,'device('+homes.indexOf(t)+','+j+')','pick')+(!deviceId?'':E([d.raw,d.legend,...d.mount,d.decision,d.note,d.trial_height].join(' '))+btn('修改设备对照','changeDevice()')+btn(d.budget_placement?'重新试摆 · 不改量':'试摆位置 · 不改量','place14()')+btn('全部设备','tab("设备")'.replaceAll('"',"'"))+t.routes.filter(r=>r.contacts.some(id=>parts(d).some(([s,a])=>s===r.sheet&&a===id))).map(lineBtn).join(''))
  }).join('')).join('')
  }
  if(tabV==='推演')result+='<p>草稿和规格比较不汇入已核分量</p>'+pool.map(t=>t.simulation.map((p,i)=>p.op==='draft'?`<div class=pair>${E(t.instance)} · 待填材料和回路 · ${p.points.length}点 ${btn('继续绘制','resumeV('+homes.indexOf(t)+','+i+')')}${btn('删除','del('+homes.indexOf(t)+','+i+')')}</div>`:`<div class=pair>${E(t.instance+' '+p.code+' '+p.method+' '+p.reason)}<br>${E(p.pipe)} ${n(p.m)} 管米<br>${E(p.wire)} × ${p.cores}　${n(p.wire_m)} 单线米<br>${btn('重新编辑','changeSim('+homes.indexOf(t)+','+i+')')}${btn('删除','del('+homes.indexOf(t)+','+i+')')}</div>`).join('')).join('')
  if(tabV==='版本')result+=pool.map(t=>btn('返回本户初版','jump('+homes.indexOf(t)+',0)')+`<h3>${E(t.instance)}</h3>`+btn('撤销','revert('+homes.indexOf(t)+",false)")+btn('恢复','revert('+homes.indexOf(t)+",true)")+
- t.log.slice().reverse().map(x=>`<div class=pair>${tm(x.time)}　${E(x.edit.reason||x.edit.op)}</div>`).join('')).join('')
+ t.log.slice().reverse().map(x=>`<div class=pair>${tm(x.time)}　${E(x.edit.reason||label14(x.edit))}</div>`).join('')).join('')
  $('info').innerHTML=result
  $('info').scrollTop=0
 }
@@ -374,23 +400,38 @@ async function stage(h,edit,compare=false){
  pinned=[h,h.routes.find(t=>t.id===edit.id)]
  choice=null
  panel(`<h2>${E(h.instance)} · 确认变更</h2>
- <p>${E(edit.reason||edit.op)} · ${E(edit.code||'')} ${E(edit.name||'')}</p>
+ ${edit.clear_height!=null?'清除对照高度 · 不修改端高':''} ${edit.op==='device'&&edit.placement?'试摆 · 不改量 '+E(edit.placement.to_local_mm.join(','))+' mm':''}
+ ${edit.op==='split'?'<p>拆分段 '+E(edit.edge)+' · 从原段起点量取 '+n(edit.at*100)+'%</p>':''}
+ <p>${E(edit.reason||label14(edit))} · ${E(edit.code||'')} ${E(edit.name||'')}</p>
  ${Object.keys(d.delta).map(k=>`<div class=pair>${E(k)}　${n(d.before[k]||0)} → ${n(d.after[k]||0)} <b>Δ ${n(d.delta[k])}</b></div>`).join('')}
  <p>图示件 ${d.count} → ${d.count}。其他支路不变，下游另核，未取得整回路资格。</p>
  <p>整层变化 · ${h.mirror?'镜像不并入整层，变化为零':Object.entries(d.delta).map(([k,x])=>E(k)+' '+n(x)).join(' / ')||'不改变'}</p><p>独立比较　${sim(d.previous)} → ${sim(d.simulation)}</p>`,compare?'仅比较，已保存数量不变':'待确认，未保存','',compare?'':btn('保存修改','commitEdit()','pri')+(pinned[1]?btn('保存并下一条','nextSave()'):''))
  if(compare)change=null
+ else draft14(change[1])
 }
+let savingEdit=false
 async function commitEdit(){
- if(!change)return
- let [h,d]=change;const advance=goNext;change=null
- const next=await api('apply_change',{...d,known:raw.dxf})
+ if(!change||savingEdit)return
+ const pending=change,[h,d]=pending,advance=goNext
+ let next
+ savingEdit=true
+ try{
+   next=await api('apply_change',{...d,known:raw.dxf})
+ }catch(err){
+   waiting('')
+   alert('保存未确认，预览已保留。若提示已有新版，请重新打开核对。否则请再次点「保存修改」，不会重复入账。'+err.message)
+   return
+ }finally{savingEdit=false;goNext=false}
+ draft14(null)
+ if(change!==pending)return
+ change=null
  dismiss();multi.clear();linkFrom=splitHere=pendingPoint=reshaping=null
  who=h.uid
  delete next.drawing;homes[homes.indexOf(h)]=next
  draw=null;filter='';only=false;tabV=d.edit.op==='apply'?'线路':['sketch','draft','delete','simulate'].includes(d.edit.op)?'推演':'版本'
  if(d.edit.id&&next.routes.some(r=>r.id===d.edit.id))route=d.edit.id
  if(!selected())route=next.routes.find(r=>r.parent_route===d.edit.id||r.members?.includes(d.edit.id))?.id||''
- if(route&&['apply','manual','restore_line','remove_quantity','height','batch_height','terminal','connect','disconnect','merge','unmerge','split','circuit','reshape'].includes(d.edit.op))tabV='线路'
+ if(route&&['apply','manual','restore_line','remove_quantity','height','batch_height','terminal','resolve_rise','power_group','connect','disconnect','merge','unmerge','split','circuit','reshape'].includes(d.edit.op))tabV='线路'
  code=selected()?.circuit||'';paint();tip(['sketch','draft','simulate'].includes(d.edit.op)?'已保存方案，未计入':'已保存到'+h.instance+' · 材料账和问题已更新');if(advance)step(1)
 }
 function approve(){
@@ -414,7 +455,7 @@ function device(i,j){
 }
 function changeDevice(){
  let h=homes.find(h=>h.equipment.some(x=>x.uid===deviceId)),d=h.equipment.find(x=>x.uid===deviceId)
- promptEdit('设备对照 · 不改原审核',field('显示名','devName',d.name)+field('安装高度 m','devHeight',d.trial_height??''),()=>stage(h,{op:'device',name:val('devName'),id:d.uid,height:val('devHeight')||null,reason:val('why')}))
+ promptEdit('设备对照 · 不改原审核',field('显示名','devName',d.name)+field('对照高度 m（留空清除对照，不修改线路端高）','devHeight',d.trial_height??''),()=>stage(h,{op:'device',name:val('devName'),id:d.uid,height:val('devHeight')||null,...(!val('devHeight')&&d.trial_height!=null?{clear_height:d.trial_height}:{}),reason:val('why')}))
 }
 function scenario(h,r,p={}){
  const points=p.points||(!r&&draw)
@@ -426,7 +467,7 @@ function scenario(h,r,p={}){
 }
 async function download(){
  if(!guarded()||draw)return tip('请先完成当前编辑')
- const a=await api('review_export',{homes:list().map(form)})
+ const a=await api('review_export',{homes:list().map(form),decimals:precision})
  edition=a
  modal(`<h2>计算书已生成</h2><p style="overflow-wrap:anywhere">${E(a.path)}</p>${btn('打开本次目录','exportDir()','pri')}`)
 }
@@ -453,7 +494,8 @@ function reference(k){
 }
 <!--BENCH-->
 <!--STUDIO-->
-return {terminal,unlink:i=>operate('disconnect',{target:selected().links[i].target}),leave:()=>idleSafe()||confirm("离开当前编辑？未保存的内容会丢失"),dismiss,locatePinned,height,assign,operate,take,mergePick,joinCandidate,splitPick,reshape,adjustPoint,branch,locateBox,
+<!--NIGHT-->
+return {precision:x=>precision=x,place14,board14,boardResult,mirrorCompare,visibility,powerPreview,textScale,scale,resolveRise,terminal,unlink:i=>operate('disconnect',{target:selected().links[i].target}),leave:()=>idleSafe()||confirm("离开当前编辑？未保存的内容会丢失"),dismiss,locatePinned,height,assign,operate,take,mergePick,joinCandidate,splitPick,reshape,adjustPoint,branch,locateBox,
  dock:movePanel,mini:setPanelMini,pin:b=>{pinnedPanel=!pinnedPanel;b.textContent='固定 '+(pinnedPanel?'✓':'○')},
  pinSystem:()=>gotoPlan(pinned[0].circuits.find(c=>c.code===$('breaker')?.value)?.sheet||pinned[0].circuits[0]?.sheet),
  resetDock:()=>{prefs={};$('edit').style.width='362px';$('edit').style.height=Math.min(650,innerHeight-120)+'px';movePanel('right')},
@@ -478,10 +520,10 @@ return {terminal,unlink:i=>operate('disconnect',{target:selected().links[i].targ
  fold:k=>$('desk').classList.toggle(k),box:()=>{box=!box;top()},ink:v=>{ink=v;render()},invert:()=>{light=!light;render()},
  layer:i=>{const k=allLayers()[i];hide.has(k)?hide.delete(k):hide.add(k);render()},
  isolate:()=>{only=!only&&!!code;filter='';if(tabV==='线路'&&!route)tabV='回路';paint()},legacy:i=>openP(homes[i].key),
- system:()=>gotoPlan(owner()?.circuits.find(c=>c.code===code)?.sheet),power:()=>gotoPlan(homes[0].scope.sheet),
+ system:jumpPlan,power:()=>gotoPlan(homes[0].scope.sheet),
  search:v=>{$('results').innerHTML=list().flatMap(h=>h.routes).filter(r=>[r.name,...r.edges,r.id].some(x=>x.includes(v))).map(lineBtn).join('')},
  findId:id=>{let h=homes.find(h=>h.routes.some(r=>r.id===id));pick(homes.indexOf(h),h.routes.findIndex(x=>x.id===id),true)},
- lost:()=>{filter='漏收';paint()},pending:()=>{only=false;filter='待核';tabV='问题';paint()},spec:x=>{select=x;info()},
+ issueScope:k=>{filter=k;only=k==='本路待核';paint()},lost:()=>{filter='漏收';paint()},pending:()=>{only=false;filter='待核';tabV='问题';paint()},spec:x=>{select=x;info()},
  revert:(i,f)=>guarded()&&!draw&&stage(homes[i],{op:f?'redo':'undo'}),simulation:()=>scenario(owner(),selected()),
  changeSim:(i,k)=>{let h=homes[i],p=h.simulation[k];scenario(h,h.routes.find(r=>r.id===p.id),p)},
  del:(i,k)=>guarded()&&!draw&&stage(homes[i],{op:'delete',reason:'删除比较草稿',id:homes[i].simulation[k].id}),

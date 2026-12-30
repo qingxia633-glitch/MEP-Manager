@@ -164,7 +164,7 @@ def dispatch(bundle, d, progress, cancel):
             if f.is_file():
                 rows.append(dict(key=p.name,time=f.stat().st_mtime,bytes=f.stat().st_size))
         return dict(rows=sorted(rows,key=lambda r:-r['time']), practice=(seed/MANIFEST).is_file())
-    require(action in ('practice','backup','restore_backup'), '请选择备份、练习或恢复')
+    require(action in ('practice','backup','restore_backup','migrate_v13'), '请选择备份、练习或恢复')
     progress('核对本机程序和原始样例')
     _check(cancel)
     original = _manifest(seed)
@@ -182,7 +182,15 @@ def dispatch(bundle, d, progress, cancel):
     require(d.get('confirm') is True, '请确认建立独立副本')
     practice = action == 'practice'
     source, manifest = seed, original
-    if not practice:
+    migrate = action=='migrate_v13'
+    if migrate:
+        # Only the two archive files deliberately copied into this installation.
+        source=_plain(base/'迁入V13')
+        manifest=_manifest(source)
+        require(manifest['program'].get('app/trial_app.py')==
+                '322b566264da027bab59653802e408d85e97e5b9aff0ca9158c9270cfbb9e33b',
+                '需要 V1.3 原版备份。旧程序和脚本不会在这里运行。')
+    elif not practice:
         key = d.get('key')
         require(isinstance(key, str) and re.fullmatch('[a-f0-9]{16}',key), '请选择本机备份')
         source = store/key
@@ -195,6 +203,9 @@ def dispatch(bundle, d, progress, cancel):
             _extract(source, manifest, stage, STORES[:1] if practice else STORES, cancel)
         except (BadZipFile, RuntimeError, NotImplementedError) as err:
             raise ValueError('副本损坏，未恢复，请换一份备份') from err
+        if migrate:
+            from trial_app import verify_migration
+            verify_migration(base,stage,progress,cancel)
         for name,p in _tree(base, PROGRAM, cancel):
             if p is None:
                 (stage/name).mkdir()

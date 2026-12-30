@@ -24,10 +24,29 @@ def _values(db, h):
             yield tag,value
 
 
+def foreign_layer(name):
+    from installation_evidence import foreign_system
+    return (not name or foreign_system(name) or re.search(
+        r'取消|不计|停用|作废|拆除|废弃|待拆|其他专业|弱电|消防|报警|综合布线|给排水|暖通|'
+        r'(?<![A-Z])(?:FIRE|FAS|ELV|HVAC|CANCELLED|DEMOLITION)(?![A-Z])',name.upper()))
+
+
+def plane_text(db,key):
+    """Only horizontal, unaligned model TEXT uses the observed insertion point directly."""
+    r=db.raw[key]
+    native_fields(r,key)
+    return (first(r,0)=='TEXT' and r.get('330')==[db.model] and normal(r)==[0,0,1]
+            and not foreign_layer(first(r,8))
+            and all(len(r.get(str(k),[]))<=1 and num(r,k)==0 for k in (60,67,71,72,73))
+            and all(len(r.get(str(k),[]))<=1 and abs(num(r,k))<=1e-7 for k in (30,31,38,50,51)))
+
+
 def _legend_plane(db, row, shaped):
     sample,=row['samples']
     h=sample['h']
     native_fields(db.raw[h],h)
+    if foreign_layer(first(db.raw[h],8)):
+        return False
     t=db.transform(h)
     x,y,z=map(abs,t['scale'])
     if (db.raw[h].get('330')!=[db.model] or t['normal']!=[0,0,1] or t['insertion'][2]!=0
@@ -41,9 +60,7 @@ def _legend_plane(db, row, shaped):
             if key not in db.decoded:
                 return False
             continue
-        native_fields(r,key)
-        if (r.get('330')!=[db.model] or normal(r)!=[0,0,1]
-                or any(num(r,k) for k in (30,31,38,60,67))):
+        if not plane_text(db,key):
             return False
     return True
 
@@ -64,12 +81,14 @@ def _ratings(texts):
     return True
 
 
-def compatible(db, device, row, floor, bound_feed=None):
+def compatible(db, device, row, floor, bound_feed=None, *, family=None):
     if not _legend_plane(db,row,device.get('shape')):
         return False
     texts=[row['text'],*[cell['text'] for cell in row['mounting_cells']+row['ratings']]]
     owners={row['samples'][0]['h']}
     for sym in (device,*device['aliases'].values()):
+        if foreign_layer(first(db.raw[sym['native_reference'][-1]],8)):
+            return False
         owners.add(sym['native_reference'][-1])
     for owner in list(owners):
         children=db.members(db.definition(owner),'INSERT')
@@ -81,6 +100,8 @@ def compatible(db, device, row, floor, bound_feed=None):
             owners.add(child)
     for h in owners:
         for tag,value in _values(db,h):
+            if family and h in family['owners'] and tag=='A' and value==family['hidden']:
+                continue  # Explicitly reviewed as a family tag, never an installation rule.
             if tag not in ('A','$TEXT$','REMARK','备注',*installation._TYPED):
                 return False
             if tag=='A' and re.fullmatch(r'[a-zA-Z0-9_.+-]+',value) and not _ELECTRIC.search(value.upper()):

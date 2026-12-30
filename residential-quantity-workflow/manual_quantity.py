@@ -2,7 +2,7 @@
 from copy import deepcopy
 from decimal import Decimal as D, localcontext
 from collections import defaultdict
-from editor_levels import bundles, change_height, describe, batch_height, terminal, check_ends
+from editor_levels import deferred, bundles, change_height, describe, batch_height, terminal, check_ends
 from itertools import pairwise
 import re
 import editor_topology
@@ -10,7 +10,7 @@ import editor_topology
 from socket_budget import require, key_of
 from review_routes import distance, overlapping, text, fmt, sum_by_spec, identity
 
-OPS={'manual','restore_line','remove_quantity','batch_material','height','terminal','batch_height'} | editor_topology.OPS
+OPS={'power_group','resolve_rise','manual','restore_line','remove_quantity','batch_material','selected_material','height','terminal','batch_height'} | editor_topology.OPS
 FIELDS=('routes','events','materials','totals','event_instances')
 
 
@@ -104,7 +104,7 @@ def journal(actions):
     changed=set()
     for a in actions:
         if a['op'] in OPS:
-            changed.update(a['ids'] if a['op']=='batch_material' else [a['id']])
+            changed.update(a['ids'] if a['op'] in ('batch_material','selected_material') else [a['id']])
             yield a
         elif a['op']=='note' and changed:
             yield a
@@ -113,6 +113,9 @@ def journal(actions):
 def update(h,base,a):
     op=a['op']
     text(a['reason'])
+    if op=='power_group':
+        from power_network import confirm
+        return confirm(h,base,a)
     if op=='note':
         r=next((r for r in h['routes'] if r['id']==a['id']),None)
         require(r and a['status'] in ('备注','暂缓','拆分核对','确认避让','改接待核','确认排除','重新打开')
@@ -127,12 +130,20 @@ def update(h,base,a):
         r.update(name=text(a['name']),remark=a['status']+' · '+a['reason'],proposed=a.get('code'))
         r['tags'].append(a['status'])
         return
-    if op=='batch_material':
+    if op in ('batch_material','selected_material'):
         ids=a['ids']
-        require(type(ids)is list and len(ids)==len(set(ids))>0 and
-                set(ids)=={r['id']for r in h['routes'] if r['circuit']==a['code'] and
-                    any(m['route']==r['id'] and m['kind']=='水平' for m in h['materials'])},'整路修改成员有变，请重新预览')
-        require(not any(v in a for v in ('points','edge')) and not any(m for _,m in qualify(a,h)),'整路仅允许调整水平材料')
+        scope={r['id'] for r in h['routes'] if r['circuit']==a['code'] and
+               any(m['route']==r['id'] and m['kind']=='水平' for m in h['materials'])}
+        require(type(ids)is list and len(ids)==len(set(ids))>0 and set(ids)<=scope,'请核对已计水平量及所属回路')
+        require(not any(deferred(t) for t in h['routes'] if t['id'] in ids),
+                '包含已暂缓的线路，请重新打开该线路或缩小选择范围')
+        if op=='batch_material':
+            require(set(ids)==scope,'整路修改成员有变，请重新预览')
+        else:
+            require(all(t['sheet']==a.get('sheet') and not t['missing'] and
+                        t['state']!='人工排除'
+                        for t in h['routes'] if t['id'] in ids),'请分图核量并移除暂缓、排除及缺失线路')
+        require(not any(v in a for v in ('points','edge','add_edge','gap','horizontal_only')) and not any(m for _,m in qualify(a,h)),'整路仅允许调整水平材料')
         items=[m for m in h['materials'] if m['route'] in ids]
         require(len(bundles(items,{e['id']:e for e in h['events']}))<=1 or a.get('replace_specs') is True,
                 '回路内有多种规格或配法，请明确统一调整')
@@ -149,6 +160,9 @@ def update(h,base,a):
         return editor_topology.apply(h,r,a)
     if op=='batch_height':
         return batch_height(h,r,a)
+    if op=='resolve_rise':
+        from editor_levels import resolve_rise
+        return resolve_rise(h,r,a)
     if op=='terminal':
         return terminal(h,r,a)
     if op=='height':

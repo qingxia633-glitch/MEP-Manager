@@ -30,7 +30,14 @@ def inspect_copy(path):
     text=sum(types[t] for t in ('TEXT','MTEXT','ATTRIB'))
     geometry=sum(types[t] for t in ('LINE','POLYLINE','LWPOLYLINE','ARC','CIRCLE','INSERT'))
     require(geometry and text,'图元或文字缺失，请在有相应对象解释能力的宿主中检查副本')
-    return dict(sha256=pin,layer=types['LAYER'],blocks=types['INSERT'],geometry=geometry,
+    xrefs=sum(1 for r in db.raw.values() if r['0'][0]=='BLOCK' and int(r.get('70',['0'])[0])&12)
+    alerts=[m for n,m in [(xrefs,'存在外部参照，请检查子图是否齐全'),
+                          (types['ACAD_PROXY_ENTITY'],'有代理对象，须核对图形及属性'),
+                          (len(db.issues),'部分对象或文字无法可靠解读')] if n]
+    return dict(warnings=alerts,arcs=types['ARC'],attributes=types['ATTRIB'],xrefs=xrefs,
+                unit={'0':'未声明','4':'mm','5':'cm'}[db.header['$INSUNITS']],
+                polylines=types['POLYLINE']+types['LWPOLYLINE'],
+                sha256=pin,layer=types['LAYER'],blocks=types['INSERT'],geometry=geometry,
                 texts=text,colour_fields=counts[62]+counts[420],proxy=types['ACAD_PROXY_ENTITY'],
                 source_equivalence=None,quantity=None)
 
