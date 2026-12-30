@@ -35,7 +35,16 @@ def vertical_part(h,event,row):
     if event.get('installation'):
         height=event['installation'].get('height_m')
         slab=event['path_m']
-    return dict(event=event['id'],edge=row['edge'],device=row['device'],kind=row['kind'],
+    device=equipment(h).get(row.get('device'),[])
+    device_rule=installation(h,device[0]) if len(device)==1 else {}
+    override=event.get('height_override')
+    device_height=device_rule.get('height_m') if not device_rule.get('reason') else None
+    origin='独立端部' if override else (event.get('installation') or {}).get('source','原审核端')
+    offset=(event.get('installation') or {}).get('offset_m')
+    measured=fmt(D(height)+D(offset or '0')) if height is not None else None
+    return dict(device_height_m=device_height,override=override,height_source=origin,
+                measured_height_m=measured,offset_m=offset,
+                event=event['id'],edge=row['edge'],device=row['device'],kind=row['kind'],
                 m=row['m'],signed_m=signed,start_m=start,stop_m=stop,end=design.get('end'),
                 height_m=height,finish_m=finish,slab_m=slab,reference_slab_m=(event.get('installation') or {}).get('slab_m',levels.get('slab_m')),
                 editable=height is not None and not event.get('wall_peer'),
@@ -100,16 +109,25 @@ def change_height(h,r,a,info=None):
     old_path=D(part['slab_m'])
     direction=event.get('budget_direction')
     if info:
+        if not info.get('keep_override'):
+            event.pop('height_override',None)
         path,top=D(info['path_m']),D(info['target_m'])
-        require(direction or (info['method'] in ('FC','FC/WC','FC、WC') and path==old_path
-                              and info['installation']['datum']=='完成面' and top==finish+height),
-                '原审核端仅能在既有板面按完成面改高')
-        if direction:event['installation']=info['installation']
+        rule=info['installation']
+        require(direction or (info['method'] in ('FC','FC/WC','FC、WC') and
+                              (path==old_path or rule.get('level_sources') or
+                               (event.get('installation') or {}).get('level_sources')) and
+                              rule['datum']=='完成面' and top==finish+height),
+                '原审核端仅能按明确板顶与完成面改高')
+        event.update(installation=rule,path_m=fmt(path),target_m=fmt(top))
     else:
+        require(finish==D(part['finish_m']),'标高待复核：修改本端高度不能改变完成面，请先核实设备的成对标高')
+        require(height<100,'请核对本端高度')
+        event['height_override']=dict(height_m=fmt(height),reason=a['reason'],
+                                      independent=a.get('independent_height') is True)
         path=old_path
         rule=event.get('installation')
         if rule:
-            rule=dict(rule,height_m=fmt(height),finish_m=fmt(finish),source='端部改高')
+            rule=dict(rule,height_m=fmt(height),source='端部改高')
             top,reason=elevation(h,rule)
             require(not reason,reason or '请确认安装高度')
             event['installation']=rule
@@ -121,6 +139,7 @@ def change_height(h,r,a,info=None):
         start,stop=(path,top) if direction=='进' else (top,path)
     else:
         require(path<=finish and top>path,'完成面、路径与设备高程关系不符')
+        if event.get('installation'):event.update(path_m=fmt(path),target_m=fmt(top))
         start,stop=(path,top) if D(part['signed_m'])>0 else (top,path)
     length=fmt(abs(top-path))
     eid=identity(h['uid'],a)
@@ -506,7 +525,8 @@ def terminal(h,r,a):
         for other in events.values():
             if other['device']==part['device'] and other['kind']=='vertical':
                 require(not (other['budget_direction']==a['direction']=='进') and
-                        D(other['target_m'])==D(part['target_m']),'已有进端或同一设备接线高度不同')
+                        (D(other['target_m'])==D(part['target_m']) or
+                         (other.get('height_override') or {}).get('independent')),'已有进端或同一设备接线高度不同')
     source=events[part['source_event']]
     stock=[m for m in rows if m['event']==source['id']]
     require(source['kind']=='horizontal' and source['scope']==key_of(h['scope'])
@@ -611,16 +631,18 @@ def set_rule(h,a):
     if a['mode']=='default':
         valid=default_ids(h,d)
         require(a.get('ids')==valid and valid and d['uid'] in valid,'同类缺省范围已变化，不能覆盖设备例外')
-        rule=setting(a)
+        rule=setting(a,h)
         for uid in valid:rules[uid]=dict(rule)
         return
-    require(a['mode'] in ('single','reset'),'请指定安装设置范围')
+    require(a['mode'] in ('single','reset','restore_all'),'请指定安装设置范围')
     require(not any(deferred(r) and key in r['contacts'] for r in h['routes']),'关联线路已暂缓，请先重新打开')
-    if a['mode']=='reset':
+    if a['mode']=='restore_all':
+        rules.pop(d['uid'],None)
+    elif a['mode']=='reset':
         require(d['uid'] in rules,'设备未指定例外')
         del rules[d['uid']]
     else:
-        rules[d['uid']]=setting(a)
+        rules[d['uid']]=setting(a,h)
     rule=installation(h,d)
     for e in h['events']:
         if e['kind']!='vertical':continue
@@ -632,7 +654,16 @@ def set_rule(h,a):
         method=end_method(h,r,dict(event=e['id'],edge=e['edge']), {v['id']:v for v in h['events']})
         info,reason=references(h,d,method,seg,e['design']['end'],devices)
         require(not reason and not e.get('wall_peer'),reason or '请先核实同墙高差')
-        change_height(h,r,dict(a,id=r['id'],event=e['id'],height=rule['height_m'],finish=info['finish_m']),info)
+        override=e.get('height_override')
+        if override and a['mode']!='restore_all':
+            previous=e.get('installation') or dict(point='底边',datum='完成面')
+            require(all(rule.get(k)==previous.get(k) for k in ('datum','point')),
+                    '安装基点改变，须先恢复独立端高度')
+            item=dict(rule,height_m=override['height_m'],source='端部改高')
+            target,issue=elevation(h,item)
+            require(not issue,issue or '请复核独立端标高')
+            info.update(installation=item,target_m=fmt(target),keep_override=True)
+        change_height(h,r,dict(a,id=r['id'],event=e['id'],height=info['installation']['height_m'],finish=info['finish_m']),info)
 
 
 def adjust_vertical(h,a):
@@ -724,7 +755,9 @@ def check_ends(h):
             other=competing(h,e['device'],matches[0],e['edge'],e['circuit'],e['id'])
             require(not isinstance(other,str),'恢复后同一设备已有竖向或短接，请先撤销重复确认的设备端')
             for previous in other or ():
-                require(D(e['target_m'])==D(previous['target_m']),'同一设备两端高度不一致')
+                require(D(e['target_m'])==D(previous['target_m']) or
+                        any((x.get('height_override') or {}).get('independent') for x in (e,previous)),
+                        '同一设备两端高度不一致，须明确确认独立端高度')
                 require((e.get('independent') or previous.get('independent')) and not e.get('wall_peer')
                         and not (e.get('budget_direction')==previous['budget_direction']=='进'),
                         '设备端占用或进出方向冲突')

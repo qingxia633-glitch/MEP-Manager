@@ -554,7 +554,7 @@ def _evidence(book,homes,title):
                          "power_group":"按回路确认计量","resolve_rise":"定位原有升降或改为设备端",
                          "merge":"合并线路","unmerge":"取消合并","connect":"接续或分支","disconnect":"解除接续",
                          "split":"拆分线路","circuit":"变更所属回路","reshape":"补画改线","terminal":"确认设备端",
-                         "height":"修改安装高度","batch_height":"批量修改高度","device":"设备修改","note":"线路备注","apply":"应用支路","simulate":"局部试算",
+                         "height":"仅调整本端高度","batch_height":"批量调整端部高度","device":"设备修改","note":"线路备注","apply":"应用支路","simulate":"局部试算",
                          "draft":"未定价草稿","sketch":"手绘草案","delete":"撤回草案","manual":"人工补画" if "points" in op else "人工修改","batch_material":"水平批改","remove_quantity":"不计工程量","restore_line":"恢复原值"}.get(op.get("op"),"待核")
                 _row(operations,[n,name,num,op.get("status",label),op.get("name"),op.get("reason"),
                                  op.get("code"),op.get("pipe"),op.get("wire"),op.get("cores"),op.get("method"),
@@ -577,7 +577,7 @@ def _paths(book,homes,title,models):
     from editor_levels import vertical
     widths={"稳定线路ID":36,"事件ID":36,"来源编号":32,"依据":44,"原精度":42}
     levels=_sheet(book,"竖向与升降",title,"每个已计几何事件一行。正负仅表示高程方向，长度取绝对值。空白为未取得。到口标高和实际管轴仍待核。",
-        "户号 回路 稳定线路ID 来源编号 设备 端序 分项 起始标高(m) 终止标高(m) 带向高差(m) 竖向长度(m) 安装高(m) 完成面(m) 结构板顶(m) 依据 事件ID 口径 沿段定位(m) 端口方向 预算路径参照(m)",widths)
+        "户号 回路 稳定线路ID 来源编号 设备 端序 分项 起始标高(m) 终止标高(m) 带向高差(m) 竖向长度(m) 端部基点高度(m) 完成面(m) 结构板顶(m) 依据 事件ID 口径 沿段定位(m) 端口方向 预算路径参照(m) 设备安装高(m) 实际计量高度(m) 高度来源 人工调整状态 基点 参照面 板顶来源 完成面来源 独立依据 预算接线偏移(m)",widths)
     parts=_sheet(book,"分段材料",title,"按事件、规格及单位列示，几何长度乘以该规格管数或芯数。预留按芯单列。勿与汇总页重复相加。",
         "户号 回路 稳定线路ID 来源编号 分项 材料规格 单位 长度(m) 倍数 条件量 原精度 事件ID 依据 口径 敷设方式 图号 设备",widths)
     links=_sheet(book,"线路接续",title,"仅核量关系。设备内部间距不补长，原分段材料不合并计算。未取得物理接线及施工路径。",
@@ -617,6 +617,8 @@ def _paths(book,homes,title,models):
             v=vertical(h,byroute[rid],events)
             info[h['uid']][rid]=v
             for p in v['parts']:
+                inst=p.get('installation') or {}
+                refs=inst.get('level_sources') or {}
                 values=[D(p[k]) if p[k] is not None else None for k in
                         ('start_m','stop_m','signed_m','m','height_m','finish_m','reference_slab_m')]
                 path=paths[p['event']]
@@ -624,7 +626,15 @@ def _paths(book,homes,title,models):
                 _row(levels,[*start,p['edge'],p['device'],p['end'],p['kind'],*values,p['source'],
                              h['event_instances'][p['event']],_label(h),D(station) if station else None,
                              p.get('direction') or (path['port'] or {}).get('direction'),
-                             D(p['slab_m']) if p['height_m'] is not None else None],links=(4,))
+                             D(p['slab_m']) if p['height_m'] is not None else None,
+                             D(p['device_height_m']) if p['device_height_m'] is not None else None,
+                             D(p['measured_height_m']) if p['measured_height_m'] is not None else None,
+                             p['height_source'] if p['device'] else None,
+                             ('独立端覆盖' if p['override'] else '设备联动或原审核') if p['device'] else None,
+                             inst.get('point'),inst.get('datum'),
+                             refs.get('slab_m','本户') if p['device'] else None,
+                             refs.get('finish_m','本户') if p['device'] else None,
+                             (p['override'] or {}).get('reason'),D(p['offset_m']) if p['offset_m'] is not None else None],links=(4,))
             for l in r.get('links',[]):
                 if l['origin']==rid:
                     _row(links,[*start,l['relation'],l['target'],l['ends'],l['reason'],_label(h)],links=(4,6))
@@ -732,14 +742,14 @@ def _build(homes,decimals):
         info["homes"].append(record)
         sheets = {r["sheet"] for r in h["routes"]} | {d["sheet"] for d in h["equipment"]}
         sheets.update(d["budget_placement"]["sheet"] for d in h["equipment"] if d.get("budget_placement"))
-        ids = {s.get("id") for r in h["routes"] for s in r["segments"]}
+        ids = {(r["sheet"],s.get("id")) for r in h["routes"] for s in r["segments"]}
         for v in h["drawing"]["views"]:
             if v["sheet"] in sheets:
                 record["frames"].append({k:v.get(k) for k in ("sheet","frame","origin","scale","mirror")})
-                record["source_paths"].extend(l for l in v["lines"] if l["id"] in ids)
+                record["source_paths"].extend(l for l in v["lines"] if (v["sheet"],l["id"]) in ids)
                 content = {k:v.get(k) for k in ("strokes","texts","mirror")}
                 require(backgrounds.setdefault(v["sheet"],content)==content, "同编号底图存在多个版本")
-        graphics.append({k:record[k] for k in ("instance","routes","materials","mirror","excel_rows")})
+        graphics.append({k:record[k] for k in ("instance","routes","materials","mirror","excel_rows","vertical_by_route")})
         paths=record['model']['budget_paths']
         methods=defaultdict(set)
         for p in paths:
@@ -857,6 +867,9 @@ const legs=r.segments.filter(s=>s.edge===g.a||s.edge===g.b);
 const m=r.m==null?null:legs.reduce((n,s)=>n+Number(s.m),Number(g.m));
 add(d,"p","留白 "+g.a+" / "+g.b+"  "+fmt(g.m)+" m");
 const b=add(d,"button","查看两侧实画含留白 "+fmt(m)+" m");b.onclick=()=>fit([{segments:legs}])}
+for(const p of h.vertical_by_route[r.id].parts){
+ add(d,"p",p.kind+" "+p.edge+" · "+(p.start_m??"?")+" → "+(p.stop_m??"?")+" m · "+p.m+" m");
+ if(p.device)add(d,"p","设备安装高 "+(p.device_height_m??"待核")+" · 端部基点 "+(p.height_m??"待核")+" · 偏移 "+(p.offset_m??"未另加")+" · 计量高 "+(p.measured_height_m??"待核")+" m · "+p.height_source+" · "+(p.override?.reason||p.source)+" · 板顶 "+(p.reference_slab_m??"?")+" / 完成面 "+(p.finish_m??"?")+" m")}
 const rows=h.materials.filter(m=>m.route===r.id);
 add(d,"h3","材料明细（"+rows.length+"）");
 if(!rows.length)add(d,"p","本线路尚无已核材料分量。");

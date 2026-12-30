@@ -33,6 +33,20 @@ class CopyTests(unittest.TestCase):
     def action(self, name, **kwargs):
         return backup.dispatch(self.home, dict(action=name, **kwargs), lambda _: None, self.cancel)
 
+    def test_previous_141_requires_separate_full_replay(self):
+        import shutil,json
+        a=self.action('backup')
+        folder=self.home/'迁入V13'
+        shutil.copytree(Path(a['path']).parent,folder)
+        path=folder/backup.MANIFEST
+        raw=json.loads(path.read_bytes())
+        raw['program']['app/trial_app.py']='831cbb00a3a819a76174a92079f69e470fe9b6614afc19305f579fe4f0ccc8be'
+        path.write_text(json.dumps(raw),encoding='utf8')
+        with patch('trial_app.verify_migration',side_effect=ValueError('标高待复核')) as verify:
+            with self.assertRaisesRegex(ValueError,'待复核'):self.action('migrate_v13',confirm=True)
+            verify.assert_called_once()
+        self.assertTrue(path.exists())
+
     def test_restore_is_independent_and_reusable(self):
         a = self.action('backup')
         rows = self.action('backup_list')['rows']

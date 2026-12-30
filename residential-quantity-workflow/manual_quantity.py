@@ -214,6 +214,8 @@ def update(h,base,a):
         require(not a['steps'] and not metres(a['allowance']),'保留端部时请勿重复指定附加量')
         partial=True
     if op=='manual' and not partial:
+        require(not any(events[x['event']].get('station_m') is not None for x in rows),
+                '已有定位升降，请仅改水平或先撤销原高差')
         require(not any(x['kind']=='竖向' and (x.get('device') or events[x['event']].get('device'))
                         for x in rows),'不能以合计长度替换设备端，请仅改水平，或在竖向明细中单独核对、取消该端')
     def affected(x):
@@ -240,6 +242,10 @@ def update(h,base,a):
         h['routes'].extend(deepcopy(v)for v in base['routes']if v['id']==k)
         orig=[v for v in base['materials']if v['route']==k]
         h['materials'].extend(deepcopy(orig))
+        from editor_levels import equipment
+        devices=equipment(h)
+        require(not any(d.get('uid') in h.get('mount_rules',{}) for m in orig if m['kind']=='竖向'
+                        for d in devices.get(m['device'],[])),'恢复原线前请先恢复对应设备安装高度')
         h['events'].extend(deepcopy(v)for v in base['events']if v['id'] in {m['event'] for m in orig})
         return
     if op=='remove_quantity':
@@ -372,6 +378,7 @@ def replay(h,edits):
         if frozen is not None:
             require(_held(h)==frozen,'操作涉及已暂缓的线路，请先重新打开')
         editor_topology.connected_codes(h)
+        editor_topology.check_budget_gaps(h)
         check_ends(h)
     h['totals']=sum_by_spec(h['materials'])
     h['event_instances']={e['id']:identity(h['uid'],e['id']) for e in h['events']}

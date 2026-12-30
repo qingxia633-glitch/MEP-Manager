@@ -94,8 +94,10 @@ def local_levels(h,rule):
 
 def elevation(h,rule):
     lev=local_levels(h,rule)
-    if rule.get('reason') or not rule.get('height_m') or rule.get('datum') not in DATUM or rule.get('point') not in POINTS:
+    if rule.get('reason') or rule.get('height_m') is None or rule.get('datum') not in DATUM or rule.get('point') not in POINTS:
         return None,rule.get('reason') or '缺少安装基点或高度'
+    if ('slab_m' in rule)!=('finish_m' in rule):
+        return None,'请成对核实本处板顶与完成面'
     if lev['slab_m'] is None or lev['finish_m'] is None:
         return None,'缺少本处结构板顶或建筑完成面标高'
     slab,finish=D(lev['slab_m']),D(lev['finish_m'])
@@ -110,7 +112,7 @@ def elevation(h,rule):
     return target,None
 
 
-def setting(a):
+def setting(a,h):
     from manual_quantity import metres
     height=metres(a.get('height'))
     require(height<100 and a.get('point') in POINTS and a.get('datum') in DATUM,'请填写安装高度、基点与参照面')
@@ -120,6 +122,26 @@ def setting(a):
         if a.get(name) not in (None,''):
             require(a['mode']=='single','局部标高不能批量外推')
             rule[name+'_m']=fmt(metres(a[name],name not in ('box_height',)))
+    # A local datum changes the scope of the pair. Sharing one level requires
+    # the user's explicit choice; the drawing still supplies the actual value.
+    pair={'slab','finish'}
+    supplied={name for name in pair if name+'_m' in rule}
+    reuse=a.get('reuse')
+    require(reuse in (None,'','slab','finish') and
+            (not reuse or supplied==pair-{reuse}),'沿用的标高须与本处填写项互补')
+    if supplied:
+        area=a.get('level_scope','局部')
+        require(area in ('房间','局部'),'请明确房间或本处标高')
+        if not reuse and supplied!=pair:
+            missing='建筑完成面' if 'slab' in supplied else '结构板顶'
+            raise ValueError('标高待复核：请在安装高度设置补齐本处'+missing+'，或核实后明确沿用本户对应标高')
+        if reuse:
+            key=reuse+'_m'
+            value=(h.get('levels') or {}).get(key)
+            require(value is not None,'本户对应标高缺失，无法沿用')
+            rule[key]=fmt(D(value))
+        rule['level_sources']={name+'_m':'明确沿用本户' if reuse==name else area for name in sorted(pair)}
+        require(D(rule['finish_m'])>=D(rule['slab_m']),'本处完成面低于结构板顶')
     if a.get('side'):
         require(a['mode']=='single' and type(a['side']) is str and len(a['side'])<=48,'请核对安装侧')
         rule['side']=a['side']

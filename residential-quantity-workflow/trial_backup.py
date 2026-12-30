@@ -187,9 +187,11 @@ def dispatch(bundle, d, progress, cancel):
         # Only the two archive files deliberately copied into this installation.
         source=_plain(base/'迁入V13')
         manifest=_manifest(source)
-        require(manifest['program'].get('app/trial_app.py')==
+        require(manifest['program'].get('app/trial_app.py') in {
                 '322b566264da027bab59653802e408d85e97e5b9aff0ca9158c9270cfbb9e33b',
-                '需要 V1.3 原版备份。旧程序和脚本不会在这里运行。')
+                'b72feb3502ebc51e2715aca77ba23bcd70bd3a863f1710b444d7914adb56d2af',
+                '831cbb00a3a819a76174a92079f69e470fe9b6614afc19305f579fe4f0ccc8be'},
+                '需要 V1.3、V1.4 或 V1.4.1 原版备份。旧程序和脚本不会在这里运行。')
     elif not practice:
         key = d.get('key')
         require(isinstance(key, str) and re.fullmatch('[a-f0-9]{16}',key), '请选择本机备份')

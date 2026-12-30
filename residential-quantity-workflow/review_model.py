@@ -123,15 +123,16 @@ def model(h):
         points=_points(h,e,m,seg,legs)
         method=path_method(e,m['sheet'],legs,methods)
         signed=design.get('signed_m')
-        if m['kind'] in ('竖向','高差'):
-            signed=vertical_part(h,e,m)['signed_m']
+        vertical=vertical_part(h,e,m) if m['kind'] in ('竖向','高差') else None
+        if vertical:
+            signed=vertical['signed_m']
         paths.append(dict(id=h['event_instances'][e['id']],event=e['id'],route=rid,edge=e['edge'],
             sheet=m['sheet'],segments=[k for v,k in pair],device=e['device'],end=design.get('end'),
             port=e.get('power_port'),circuit=e['circuit'],kind=m['kind'],station_m=e.get('station_m'),
-            installation=e.get('installation'),m=design.get('m'),signed_m=signed,method=method,xyz_mm=points,
+            installation=e.get('installation'),vertical_basis=vertical,m=design.get('m'),signed_m=signed,method=method,xyz_mm=points,
             view_mm=_view_points(points,views.get(m['sheet']),h['mirror']),
             source='人工调整' if e.get('manual') else '原核量依据',parent=basis.get('prior_event'),
             physical_axis=None,physical_port=None,outer_diameter=None))
     return dict(version='budget-space-v1.4',uid=h['uid'],revision=h.get('revision_id'),mirror=h['mirror'],
-        coordinates='xyz_mm 为图幅局部 XY 与已知预算标高，view_mm 为图幅回投含镜像。未知值为空。',
+        levels=h.get('levels'),scope=h['scope'],coordinates='xyz_mm 为图幅局部 XY 与已知预算标高，view_mm 为图幅回投含镜像。未知值为空。',
         device_edits=h.get('device_edits',{}),floor_to_building=None,segments=segments,budget_paths=paths,devices=devices)

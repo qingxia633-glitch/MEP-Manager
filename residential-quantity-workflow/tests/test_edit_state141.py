@@ -221,7 +221,7 @@ class State(unittest.TestCase):
         uid=self.build()['equipment'][0]['uid']
         self.t.rep['circuits'][0]['method']='CC'
         rule=dict(op='mount_rule',id=uid,mode='single',reason='核实安装',confirmed=True,
-                  height='0.6',point='底边',datum='完成面',top='11.8',slab='8.75')
+                  height='0.6',point='底边',datum='完成面',top='11.8',slab='8.75',reuse='finish')
         h=self.build(rule,dict(end,reference_confirmed=True))
         b=Workbook()
         _paths(b,[h],'试算',{h['uid']:model(h)})

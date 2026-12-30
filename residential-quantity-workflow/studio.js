@@ -141,22 +141,23 @@ function riseView(h,r){
  const g=materialGuide(h,r), v=g.vertical||{}, parts=v.parts||[]
  return '<div class="vnote"><b>竖向 · '+E(v.status||'待确认')+'</b>　'+(v.m==null?'未知，不作零计':n(v.m)+' m')+
  parts.map((p,i)=>'<div class=pair>'+E([p.kind,p.end,p.device,p.height_m==null?'':'安装 '+p.height_m+' m'].filter(Boolean).join(' '))+
- '　'+(p.signed_m==null?'':Number(p.signed_m)>0?'↑ ':'↓ ')+n(p.m)+' m'+(p.editable?btn('改安装高','height('+i+')'):'')+'<br><small>'+E([p.start_m,p.stop_m].filter(x=>x!=null).join(' → ')+' '+(p.source||''))+'</small></div>').join('')+
+ '　'+(p.signed_m==null?'':Number(p.signed_m)>0?'↑ ':'↓ ')+n(p.m)+' m'+(p.editable?btn('仅调整本端高度','height('+i+')'):'')+'<br><small>'+E([p.start_m,p.stop_m].filter(x=>x!=null).join(' → ')+' '+(p.source||''))+'</small></div>').join('')+
  verticalTools141(h,r,g)+riseOptions(g)+(g.proposals||[]).map((x,i)=>'<p>'+E(x.name+' · '+x.status+' '+(x.reason||''))+(x.allowed?btn('确认有效端 '+n(x.m)+' m','terminal('+i+')'):'')+'</p>').join('')+'<br>预留 '+(g.reserve_m==null?'无独立依据':n(g.reserve_m)+' m / 芯')+'</div>'
 }
 function height(i){
  if(!guarded())return
  const r=selected(),h=owner(),p=materialGuide(h,r).vertical.parts[i]
  const choices=Object.keys(p.batch||{}).map(x=>[x,'本'+x+' · '+p.batch[x].length+' 个可改端'])
- promptEdit('修改有效端高度',E(p.device)+' · 不批量覆盖例外、其他住户或独立裁定'+field('安装高度 m','height13',p.height_m)+field('完成面 m','finish13',p.finish_m)+
+ promptEdit('端部计量高度 · 不改设备安装设置',E(p.device+' · 设备安装高 '+(p.device_height_m??'待核')+' m。修改后作为独立覆盖。设备联动请在设备页修改安装高度。')+field('本端基点高度 m（另加已核偏移）','height13',p.height_m)+field('完成面 m','finish13',p.finish_m)+
  '<label>调整范围<select id=range13>'+optsV([['','仅本端'],...choices],'')+'</select></label><div class=pulse id=hcalc></div>',()=>{
  if(!update()){alert($('hcalc').textContent);return}
  const k=val('range13')
- return stage(h,{op:k?'batch_height':'height',id:r.id,event:p.event,height:val('height13'),finish:val('finish13'),reason:val('why'),confirmed:true,...(k?{scope:k,ids:p.batch[k]}:{})})})
+ return stage(h,{op:k?'batch_height':'height',id:r.id,event:p.event,independent_height:!k,height:val('height13'),finish:val('finish13'),reason:val('why'),confirmed:true,...(k?{scope:k,ids:p.batch[k]}:{})})})
+ $('finish13').readOnly=true
  const update=()=>{
  const decimal=/^[+-]?\d{1,4}(?:\.\d{1,12})?$/
  const warn=msg=>{$('hcalc').textContent=msg;return false}
- if(!decimal.test(val('height13'))||Number(val('height13'))<0)return warn('请填写非负安装高度，单位米。缺少依据不预估。')
+ if(!decimal.test(val('height13'))||Number(val('height13'))<0||Number(val('height13'))>=100)return warn('请用米填写 0 至不足 100 的基点高度，300 毫米填 0.3。')
  if(!decimal.test(val('finish13')))return warn('请填写建筑完成面标高，单位米。')
  const targets=p.batch?.[val('range13')]||[p.event],q=heightEstimate141(p,val('height13'),val('finish13'))
  if(!Number.isFinite(q)||q<=0)return warn('请核对完成面、安装高度与板面的高程关系。')

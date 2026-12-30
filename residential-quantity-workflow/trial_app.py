@@ -451,13 +451,16 @@ def review_home(d,progress,cancel,opened=None,data_root=None):
                     old_book,old_rec,_=restored(root,v)
                     old_report=view(old_book)
                 h=make(old_report,drawing,mirror,decision,records[-1]['actions'] if records else [])
-            updated=make(old_report,drawing,mirror,decision,actions)
+            try:
+                updated=make(old_report,drawing,mirror,decision,actions)
+            except ValueError as exc:
+                raise ValueError(f'历史第 {i+1} 步待复核，原始值保留，未发布新量。{exc}。请在原版核对原记录。') from exc
             preview=review_preview(h,updated,old_rec['counted'])
             previous_token=key_of([mirror,key_of(spec),v,raw['parent']])
             # V1.1 stored the preview digest but no separate delta.
             require(raw['preview']==key_of([previous_token,actions,future,preview])
                     and ('delta' not in raw or raw['delta']==preview['delta']),
-                    '核量历史与计算版本、预览或材料差量不一致')
+                    '历史待复核：核量历史与计算版本、预览或材料差量不一致，原值保留。请在原版核对设备例外与端部改高')
             records.append(dict(raw,digest=digest))
             h,prior_version=updated,v
             if v==version:

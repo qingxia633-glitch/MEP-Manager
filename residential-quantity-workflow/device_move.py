@@ -188,7 +188,7 @@ def apply(h,a):
     mirror=v['mirror']['offset'] if h['mirror'] else None
     registration=[v.get('frame'),v.get('origin'),v.get('scale'),mirror]
     required={'op','id','home','sheet','registration','mode','path','start','target','reason','confirmed'}
-    require(required<=set(a)<=required|{'new_id','category','side','room','rotation','via'}
+    require(required<=set(a)<=required|{'levels_confirmed','new_id','category','side','room','rotation','via'}
             and a['op']=='device_move' and a['confirmed'] is True
             and a['home']==h['uid'] and s['unit']=='mm' and h['drawing']['snapshot']==s['snapshot']
             and h['drawing']['dxf']==s['dxf'] and v.get('frame') and (not power or v['frame']==s['frame'])
@@ -252,6 +252,16 @@ def apply(h,a):
     prior_anchor=old.get('linked_local_mm',original) if original else None
     require(method!='manual' or (original and prior_anchor!=target and len(links)==1),
             '人工折点须移动一个已有单线设备，不能忽略折点')
+    if original and (method!='only' or prior_anchor==target):
+        rule=h.get('mount_rules',{}).get(uid,{})
+        active=any(e['kind']=='vertical' and e['device'] in keys for e in h['events'])
+        scoped=rule.get('level_sources') or 'top_m' in rule or 'side' in rule
+        # A position-only change is not a new approved floor or wall reference.
+        area_changed=(old.get('pending') or room and room!=(old.get('room') or d.get('room'))
+                      or side and side!='原侧' and side!=old.get('side'))
+        if scoped and prior_anchor!=target or (active or scoped) and area_changed:
+            require(a.get('levels_confirmed') is True,
+                    '移动涉及安装侧或局部标高，请核对新位置适用同一依据，或选择只移设备待核')
     if original and method!='only' and prior_anchor!=target:
         _reroute(h,v,d,a,original,target,keys,links)
         prior_anchor=target

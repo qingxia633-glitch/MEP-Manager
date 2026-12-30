@@ -96,6 +96,7 @@ function move141(action,i,j){
   (frozen?'':field('设备类型','cat141',m?.category||d?.category||'普通五孔')+
     field('房间（可留空）','room141','')+opts('安装侧','side141',['','原侧','另一侧','左侧','右侧'].map(x=>[x,x||'待核']),'')+
     field('旋转 °','rotation141',m?.rotation??''))+
+  (start?'<label><input type=checkbox id=moveLevels>已核对新位置安装侧、板顶与完成面，原依据仍适用</label><small>跨墙或标高改变时，请只移设备，保留线路待核。</small>':'')+
   '<p>只改预算位置和已确认线路。新增、复制、排除与类型修改仅记入预算清单，原审核计件不变。</p>'+
   (d?'<details open><summary>本平面关联线路 '+linked.length+' 条</summary>'+lines141(h,d)+'</details>':'')
  const session={h,plane,start,mode:mode141,target:action==='restore'?original:start,via:[],addPoint:false}
@@ -104,7 +105,7 @@ function move141(action,i,j){
    const {target,via}=session
    if(!target||target.some(n=>!Number.isFinite(n)))throw Error('请先在图中选点或填写有效偏移')
    const a={op:'device_move',id,mode:mode141,home:h.uid,sheet:plane.sheet,start,target,confirmed:true,reason:val('why'),
-            registration:[plane.frame,plane.origin,plane.scale,h.mirror?plane.mirror.offset:null],path:fixed?path:val('route141')}
+            levels_confirmed:!!$('moveLevels')?.checked,registration:[plane.frame,plane.origin,plane.scale,h.mirror?plane.mirror.offset:null],path:fixed?path:val('route141')}
    if(!frozen){
     a.category=val('cat141')
     if(val('side141'))a.side=val('side141')

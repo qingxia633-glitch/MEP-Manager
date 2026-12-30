@@ -47,7 +47,7 @@ async function quit(){await api('exit');show('<h1>已安全退出</h1>下次打�
 async function manageV(practice){
  if(practice)return createCopyV('practice')
  const a=await api('backup_list'),env=await api('list')
- show('<h1>本机备份与恢复</h1><article>包含项目来源、历史版本及手工修改。恢复与练习会新建独立目录，请从新目录双击启动。已导出计算书请另行保管。<p><button class=pri onclick="createCopyV(\'backup\')">备份当前项目</button></p><details><summary>从 V1.3 或 V1.4 备份另存新副本</summary><p>在旧版备份当前项目。把“项目数据.zip”和“内容清单.json”复制到下方新建的迁入文件夹，保留原件。核对历史和改量记录后另建 V1.4.1，不会修改当前项目。旧工程有冲突时请使用早期备份。</p><code>'+esc(env.path)+'\\迁入V13</code><p><button onclick="createCopyV(\'migrate_v13\')">核对并另存</button></p></details></article>'+a.rows.map(x=>'<article>'+esc(x.key)+'　'+Math.ceil(x.bytes/1048576)+' MB　<button onclick="createCopyV(\'restore_backup\',\''+esc(x.key)+'\')">恢复到新副本</button></article>').join('')+'<button onclick="home()">返回首页</button>')
+ show('<h1>本机备份与恢复</h1><article>包含项目来源、历史版本及手工修改。恢复与练习会新建独立目录，请从新目录双击启动。已导出计算书请另行保管。<p><button class=pri onclick="createCopyV(\'backup\')">备份当前项目</button></p><details><summary>从 V1.3、V1.4 或 V1.4.1 备份另存新副本</summary><p>在旧版备份当前项目。把“项目数据.zip”和“内容清单.json”复制到下方新建的迁入文件夹，保留原件。核对历史和改量记录后另建 V1.4.1，不会修改当前项目。旧工程有冲突时请使用早期备份。</p><code>'+esc(env.path)+'\\迁入V13</code><p><button onclick="createCopyV(\'migrate_v13\')">核对并另存</button></p></details></article>'+a.rows.map(x=>'<article>'+esc(x.key)+'　'+Math.ceil(x.bytes/1048576)+' MB　<button onclick="createCopyV(\'restore_backup\',\''+esc(x.key)+'\')">恢复到新副本</button></article>').join('')+'<button onclick="home()">返回首页</button>')
 }
 async function createCopyV(action,key){
  if(!confirm('将新建独立副本，不覆盖现有项目。继续吗？'))return

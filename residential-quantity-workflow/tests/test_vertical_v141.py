@@ -118,7 +118,7 @@ class Vertical141(unittest.TestCase):
         self.assertEqual(D(h['totals']['SC20']),D('2.7'))
         mq.recheck(h)
         self.t.rep['circuits'][0]['method']='FC'
-        self.assertEqual(D(self.proposal(dict(self.rule,slab='8.65'))['m']),D('.95'))
+        self.assertEqual(D(self.proposal(dict(self.rule,slab='8.65',reuse='finish'))['m']),D('.95'))
 
     def test_rule_and_restore(self):
         h=self.build(self.end,self.rule)

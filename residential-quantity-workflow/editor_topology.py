@@ -531,6 +531,30 @@ def check_gap(view,gap):
     require(a and b and c and len({a['id'],b['id'],c['id']})==3 and all(v['usable'] and
             not v['curved'] for v in (a,b,c)),'留白或横穿对象缺失')
     for line in a,b,c:check_native(line,view)
+    _gap_geometry(view,gap,a,b,c)
+
+
+def check_budget_gaps(h):
+    """Native crossings stay immutable. Recheck the current drawing at every paid gap."""
+    paid={frozenset(e['basis']['observed']['parts']) for e in h['events'] if e['kind']=='gap'}
+    if not paid:return
+    for view in h['drawing']['views']:
+        routes=[r for r in h['routes'] if r['sheet']==view['sheet']]
+        moved={s['id']:s['local'] for r in routes for s in r['segments'] if s.get('moved')}
+        drawn=[s for r in routes if r.get('drawn') for s in r['segments']]
+        if not (moved or drawn):continue
+        lines={x['edge']:dict(x,local=moved.get(x['id'],x['local']),budget_overlay=x['id'] in moved) for x in view['lines']}
+        current=dict(lines=[*lines.values(),*(dict(s,budget_overlay=True) for s in drawn)])
+        for route in routes:
+            src={s['edge']:s.get('source_edge',s['edge']) for s in route['segments']}
+            for gap in route['gaps']:
+                if frozenset([gap['a'],gap['b']]) not in paid:continue
+                a,b,c=lines.get(src[gap['a']]),lines.get(src[gap['b']]),lines.get(gap['cross'])
+                require(a and b and c,'留白来源缺失，请核对两侧和横穿线')
+                _gap_geometry(current,gap,a,b,c)
+
+
+def _gap_geometry(view,gap,a,b,c):
     xy=lambda v,i:v['local'][-i]
     length,i,j=min((dist(xy(a,i),xy(b,j)),i,j) for i in (0,1) for j in (0,1))
     require(length>EPS and abs(length-1000*float(gap['m']))<=EPS and
@@ -547,10 +571,20 @@ def check_gap(view,gap):
     hits=[]
     for line in view['lines']:
         if line is a or line is b:continue
+        if line.get('budget_overlay'):
+            for point in line['local']:
+                w=delta(p,point)
+                require(abs(cross(u,w))>EPS*length or not 0<sum(x*y for x,y in zip(u,w))<length*length,
+                        '新增折点或端部接触留白，须重新核查接续')
         for x,y in pairwise(line['local']):
             v=delta(x,y)
             d=cross(u,v)
-            if not d:continue
+            if not d:
+                if line.get('budget_overlay') and not cross(delta(p,x),u):
+                    project=lambda pt:sum(m*n for m,n in zip(delta(p,pt),u))
+                    lo,hi=sorted((project(x),project(y)))
+                    require(hi<=0 or lo>=sum(i*i for i in u),'留白处已存在共线区间')
+                continue
             t=cross(delta(p,x),v)/d
             if 0<t<1 and 0<cross(delta(p,x),u)/d<1:
                 hits.append((line['id'],t))

@@ -18,24 +18,30 @@ function mountEdit141(i,j){
  if(h.mount_rules?.[d.uid])modes.push(['reset','恢复图纸依据'])
  const aliases=[[d.sheet,d.id],...d.aliases].filter(x=>x[0]===h.scope.sheet).map(x=>x[1])
  const affected=h.events.filter(x=>x.kind==='vertical'&&aliases.includes(x.device))
+ const overrides=affected.filter(x=>x.height_override)
+ if(overrides.length)modes.push(['restore_all','整体恢复 · 清除设备与端部例外'])
+ const levels=h.levels||{},reuse=m.level_sources?.finish_m==='明确沿用本户'?'finish':m.level_sources?.slab_m==='明确沿用本户'?'slab':''
  const choices=xs=>[['','请指定'],...xs.map(x=>[x,x])]
  promptEdit('项目安装高度 · '+h.instance,
  '<b>'+E(d.name+' · '+d.category)+'</b><p>图纸 '+E(mountLabel141(s.observed))+'<br>当前 '+E(mountLabel141(m))+
- '<br>关联 '+affected.length+' 个已计端（逐端复算） · '+E(affected.map(x=>x.edge+' '+x.design.m+' m').join('、'))+'</p>'+
+ '<br>关联 '+affected.length+' 个已计端 · 保留 '+overrides.length+' 个独立端高度，按当前标高复算 · '+E(affected.map(x=>x.edge+' '+x.design.m+' m'+(x.height_override?'（独立高 '+x.height_override.height_m+' m）':'')).join('、'))+'</p>'+
  select141('应用范围','ruleMode',modes,'single')+
  (group.includes(d.uid)?'<details><summary>同类缺省适用清单</summary>'+E(h.equipment.filter(x=>group.includes(x.uid)).map(x=>x.name).join('、'))+'</details>':'')+
  field('安装高度 m','ruleHeight',m.height_m??'')+select141('安装基点','rulePoint',choices(['底边','中心','顶边','接线点']),m.point)+
  select141('参照面','ruleDatum',choices(['完成面','结构面']),m.datum)+
- '<p>本户板顶 '+E(s.levels.slab_m??'待核')+' · 完成面 '+E(s.levels.finish_m??'待核')+' · 顶部路径 '+E(s.levels.top_m??'待核')+' m</p>'+
- '<details><summary>降板、沿顶、箱体与安装侧 · 单设备</summary>'+
- field('本处板顶标高 m','localSlab',m.slab_m??'')+field('本处完成面标高 m','localFinish',m.finish_m??'')+
+ '<p>本户板顶 '+E(levels.slab_m??'待核')+' · 完成面 '+E(levels.finish_m??'待核')+' m。沿顶需另核路径，板底、吊顶不替代板顶。</p>'+
+ '<details '+(m.level_sources||Number(levels.drop_m)?'open':'')+'><summary>降板、沿顶、箱体与安装侧 · 单设备</summary>'+
+ '<p>局部升降请同时核实板顶、完成面。若一项与本户相同，请在下方明确选择并注明依据。房间依据只作用于当前设备。</p>'+
+ select141('标高范围','levelScope',[['局部','局部'],['房间','房间']],Object.values(m.level_sources||{}).includes('房间')?'房间':'局部')+
+ select141('沿用依据','reuseLevel',[['','不借用单项标高'],['finish','沿用本户完成面，只填板顶'],['slab','沿用本户板顶，只填完成面']],reuse)+
+ field('本处板顶标高 m','localSlab',reuse==='slab'?'':m.slab_m??'')+field('本处完成面标高 m','localFinish',reuse==='finish'?'':m.finish_m??'')+
  field('已核顶部敷设标高 m','localTop',m.top_m??'')+field('吊顶标高 m（参考）','localCeiling',m.ceiling_m??'')+
  field('安装侧','localSide',m.side??'')+field('箱体高度 m','localBox',m.box_height_m??'')+
  field('接线点相对基点偏移 m（上正下负）','localOffset',m.offset_m??'')+'</details>'+
  '<p>数值为同一标高体系。顶部标高须另核。设置依据会随本户保存，未核同类例外不会被覆盖。</p>',
  ()=>stage(h,{op:'mount_rule',id:d.uid,mode:val('ruleMode'),confirmed:true,reason:val('why'),
  ...(val('ruleMode')==='default'?{ids:group}:{}),height:val('ruleHeight'),point:val('rulePoint'),datum:val('ruleDatum'),
- slab:val('localSlab'),finish:val('localFinish'),top:val('localTop'),ceiling:val('localCeiling'),side:val('localSide'),
+ level_scope:val('levelScope'),reuse:val('reuseLevel'),slab:val('localSlab'),finish:val('localFinish'),top:val('localTop'),ceiling:val('localCeiling'),side:val('localSide'),
  box_height:val('localBox'),offset:val('localOffset')}))
 }
 function heightEstimate141(p,height,finish){
@@ -65,10 +71,11 @@ function verticalTools141(h,r,g){
  '导管 '+n(units('管米'))+' 管米 · '+(counts.join(' / ')||'待核')+' 芯 · 导线 '+n(units('单线米'))+' 单线米<br>'+
  '各段（水平＋端部＋独立升降）分别乘管数或芯数，导线另加预留。'+
  parts.map((p,i)=>'<p>'+E(p.device?endName(p)+' · '+(p.name||p.device)+' · '+(p.manual?'已经人工修改':'已自动计入')+' '+n(p.m)+' m':'独立'+p.kind+' '+n(p.m)+' m')+
+ (p.device?'<br>'+E('设备高 '+(p.device_height_m??'待核')+' · 基点 '+(p.height_m??'待核')+' · 偏移 '+(p.offset_m??'未另加')+' · 本端计量高 '+(p.measured_height_m??'待核')+' m · '+p.height_source+' ｜ '+(p.start_m??'?')+' → '+(p.stop_m??'?')+' m'):'')+
  (p.installation?'<br>'+E(mountLabel141(p.installation)):'')+
- (p.editable?btn('恢复自动高度','endChange141('+i+',false)'):'')+(p.cancel?btn('取消此端','endChange141('+i+',true)'):'')+'</p>').join('')+
+ (p.editable?btn('恢复采用设备高度','endChange141('+i+',false)'):'')+(p.cancel?btn('取消此端','endChange141('+i+',true)'):'')+'</p>').join('')+
  (g.proposals||[]).map(p=>{const d=h.equipment.find(x=>x.uid===p.uid)
- return '<p>'+E(endName(p)+' · '+p.name+' · '+(p.allowed?'建议计入 |'+p.target_m+' − '+p.path_m+'| = '+n(p.m)+' m':p.estimate_m!=null?'只试算 '+n(p.estimate_m)+' m · 未入账':/重复|已有/.test(p.reason)?'与其他数量重复或待核':'资料不足'))+
+ return '<p>'+E(endName(p)+' · '+p.name+' · '+(p.allowed?'建议计入 |'+p.target_m+' − '+p.path_m+'| = '+n(p.m)+' m':p.estimate_m!=null?'只试算 '+n(p.estimate_m)+' m · 未入账':/重复|已有/.test(p.reason)?'与其他数量重复或待核':'资料不足 · '+p.reason))+
  (d?mountTools141(h,d):'')+'</p>'}).join('')+
  (r.segments?.length?btn('另增独立升降','addRise141()'):'')+btn('暂不处理',"decision('note')")+'</div>'
 }
@@ -78,7 +85,7 @@ function verticalImpact141(h,a){
  if(!p)return ''
  const cancel=a.op==='end_cancel'
  return '<div class=vnote>'+E((p.name||p.device)+' · '+p.edge+' · '+(p.end?'终端':'起端')+' '+(p.direction||'')+
- ' · 安装高度 '+(p.height_m??'待核')+' m · 原竖向 '+p.m+' m。'+
+ ' · 端部基点高 '+(p.height_m??'待核')+' m · 原竖向 '+p.m+' m。'+
  (cancel?'新量 0 m，取消此端自动复算及三维竖向，保留设备位置和水平线路。':'按当前设备设置复算本端，保留设备和三维位置。')+
  '可通过撤销恢复。')+'</div>'
 }
