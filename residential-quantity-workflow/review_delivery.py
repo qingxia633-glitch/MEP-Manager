@@ -17,6 +17,7 @@ BOOK = "强电计算书.xlsx"
 MANUAL = "人工对量模板.xlsx"
 MAP = "离线核图.html"
 INDEX = "线路空间索引.json"
+SPACE = "三维预算路径.json"
 ARCHIVE = "核图包.zip"
 LIMITS = dict(total=None, formal=None, installed=None, procurement=None,
               actual_panel_allowance=None, formal_coverage=None)
@@ -33,21 +34,132 @@ def _metres(v):
     return D(v)
 
 
+def _validate_materials(h,routes,changes,occupied,units,owners):
+    s=h["scope"]
+    codes={c['code'] for c in h['circuits'] if c['panel']==s['panel']}
+    require(len(codes)==len(h['circuits']) and all(not r['circuit'] or r['circuit'] in codes
+            for r in routes.values()),'空开与线路不一致')
+    events = {e["id"]:e for e in h["events"]}
+    require((events or changes) and len(events)==len(h["events"]), "空间事件缺失或重复")
+    require(h["event_instances"]=={eid:key_of([h["uid"],eid]) for eid in events},
+            "材料实例与住户不一致")
+    # A reversal or relabelling cannot create a second recovery. Cores and
+    # parallel pipes belong to the same recovery event, not separate claims.
+    recovered=set()
+    intervals=set()
+    for e in events.values():
+        if e["kind"]=="horizontal":
+            require(e["edge"] not in intervals, "同户重复实画区间")
+            intervals.add(e["edge"])
+        if e["kind"]=="gap":
+            sides=e["basis"]["observed"]["parts"]
+            require(len(sides)==2 and all(_text(side) for side in sides)
+                    and sides[0]!=sides[1], "留白两侧身份不明确")
+            pair=frozenset(sides)
+            require(pair not in recovered, "同户同一留白不能重复恢复")
+            recovered.add(pair)
+    amounts, rows, seen = defaultdict(D), defaultdict(list), set()
+    for m in h["materials"]:
+        eid, spec, core, unit, rid = (m[k] for k in ("event","spec","core","unit","route"))
+        require(m["circuit"] in codes and eid in events and _text(eid) and _text(spec) and _text(m["rule"])
+                and _text(m["edge"]) and _text(m["circuit"]) and m["sheet"]==s["sheet"],
+                "材料缺少事件、来源、回路或规格")
+        require(((unit=="管米" and core is None) or (unit=="单线米" and _text(core)))
+                and units.setdefault(spec, unit)==unit, "单位或芯号不一致")
+        token = (eid.casefold(),(core or "").casefold(),m.get("pipe_index") if changes and m.get("manual") else None)
+        require(token not in seen, "同一事件重复收录导管或导线芯")
+        seen.add(token)
+        e = events[eid]
+        require(all(e[k]==m[k] for k in ("edge","device","circuit"))
+                and m["kind"] in ("水平","竖向","高差","预留","短接"), "材料与空间事件不对应")
+        require((m['kind']=='水平')==(e['kind'] in ('horizontal','gap')), '水平事件类别不符')
+        if rid is not None:
+            r = routes.get(rid)
+            require(r and m["sheet"]==r["sheet"] and r["circuit"]==m["circuit"], "材料跨图、跨户或跨回路绑定")
+            if e["kind"]=="gap":
+                sides = e["basis"]["observed"]["parts"]
+                require(len(sides)==2 and any(set(sides)=={g["a"],g["b"]} for g in r["gaps"]),
+                        "留白材料不属于该线路")
+                b=e["basis"]
+                obs=b["observed"]
+                g=next(g for g in r["gaps"] if set(sides)=={g["a"],g["b"]})
+                require(b.get("restore",True) is True and b.get("cross_connect",False) is False
+                        and obs.get("sheet",r["sheet"])==r["sheet"]
+                        and not (set(obs.get("crossers",[])) & set(sides))
+                        and (not g.get('cross') or obs.get('crossers')==[g['cross']])
+                        and abs(_metres(m["m"])-_metres(g["m"])) < D("1e-10"),
+                        "留白事件与原图范围或长度不符")
+            else:
+                require(e["edge"] in r["edges"], "材料未对应本线路实画段")
+                if e['kind']=='horizontal':
+                    seg=next(v for v in r['segments'] if v['edge']==e['edge'])
+                    require(abs(_metres(m["m"])-_metres(seg["m"])) < D("1e-10"),
+                            "水平事件与实画长度不符")
+        else:
+            require(e["kind"] not in ("horizontal","gap"), "水平材料缺少线路反查关系")
+        if not h["mirror"]:
+            # A change of terminal annotation does not create another horizontal interval.
+            lateral = e["kind"] in ("horizontal","gap")
+            edge = frozenset(e["basis"]["observed"]["parts"]) if e["kind"]=="gap" else m["edge"]
+            # Editing may mint new event, pipe, core or split IDs. The same
+            # original interval cannot supply two homes in a floor export.
+            native = seg.get("source_edge", edge) if changes and e["kind"]=="horizontal" else edge
+            claim = (s["frame"], tuple(s["parent"]), m["sheet"], native, m["kind"])
+            require(owners.setdefault(claim, h["uid"]) == h["uid"], "跨户原线重复占用")
+            location = (s["frame"], tuple(s["parent"]), m["sheet"], edge, m["kind"],
+                        None if lateral else m["device"], core,
+                        (eid,m.get("pipe_index")) if changes and m.get("manual") else None)
+            require(location not in occupied, "原户材料存在重复占用，请先复核共管")
+            occupied.add(location)
+        rows[eid].append({k:v for k,v in m.items() if k!="route"})
+        amounts[spec] += _metres(m["m"])
+    require(set(rows)==set(events), "空间事件与材料数量不符")
+    from power_network import _stock
+    stocks = {c['code']:_stock(c) for c in h['circuits']}
+    scope_key = key_of(s)
+    for eid, e in events.items():
+        stock = stocks.get(e['circuit'])
+        if not changes and stock and e['kind'] in ('horizontal','gap'):
+            # Retain local specifications. Circuit review handles competing
+            # specs separately, but a missing or duplicated conductor loses quantity.
+            require(len(rows[eid]) == stock['pipes'] + stock['cores']
+                    and {m['core'] for m in rows[eid]} == {None,'L','N','PE'},
+                    '图示插座段的导管或逐芯明细与系统行不符')
+        require(e["scope"]==scope_key and e["material"]==key_of(rows[eid]),
+                "材料账或空间来源改变，请重算")
+        design = e["design"]
+        if design:
+            require(design["edge"]==e["edge"] and all(design["kind"]==m["kind"] and
+                    _metres(design["m"])==D(m["m"]) for m in rows[eid]), "事件设计长度不符")
+    require(amounts=={k:_metres(v) for k,v in h["totals"].items()}, "分户材料汇总与底账不符")
+
+
+def _segment_source(line,seg):
+    require(line is not None and line["local"]==seg["local"] and line["id"]==seg["id"]
+        and line["contacts"]==seg["contacts"] and D(str(line["length"]))==D(seg["m"]),
+            "原图与线路的来源、位置或长度不一致")
+
+
+def _validate_prior(h, changes):
+    from manual_quantity import recheck
+    original={**h,**h["prior"],"adjustments":[a for a in h['adjustments'] if id(a) not in set(map(id,changes))]}
+    original.pop('prior')
+    original.pop('device_edits',None)
+    original.pop('mount_rules',None)
+    _validate([original])
+    recheck(h)
+
+
 def _validate(homes):
     require(type(homes) is list and homes, "请选择需要核对的住户")
     root = None
     instances, uids, ids, origins, occupied, equipment = set(),set(),set(),set(),set(),set()
-    units = {}
+    units, owners = {}, {}
     for h in homes:
-        from manual_quantity import journal,recheck
+        from manual_quantity import journal
         changes=list(journal(h.get('adjustments',[])))
         if changes:
-            original={**h,**h["prior"],"adjustments":[a for a in h['adjustments'] if id(a) not in set(map(id,changes))]}
-            original.pop('prior')
-            original.pop('device_edits',None)
-            original.pop('mount_rules',None)
-            _validate([original])
-            recheck(h)
+            _validate_prior(h, changes)
         else:
             require('device_edits' not in h and 'mount_rules' not in h,'设备位置或安装设置缺少来源')
             require(not any(m.get('manual') for m in h['materials']) and not any(e.get('manual') for e in h['events'])
@@ -75,7 +187,14 @@ def _validate(homes):
         bound=bool(s.get('dxf') or h.get('editing_sources') or changes or any(
                   seg.get('id') for r in h['routes'] for seg in r['segments']))
         views={v['sheet']:v for v in drawing['views']}
+        for v in drawing['views']:
+            require(all(v.get(k,s[k])==s[k] for k in (
+                'project','building','floor','snapshot','revision','unit')) and
+                (not s.get('dxf') or v.get('dxf',s['dxf'])==s['dxf']), '图幅版本或单位冲突')
         if bound:
+            from review_routes import identity
+            require(all(c.get('uid')==identity(h['uid'],s['panel_ref'],c['code'])
+                        for c in h['circuits']), '回路身份与本户箱号不符')
             require(h['uid']==key_of([s,h['mirror']]),'住户编号与当前图版或镜像身份不一致')
             if not changes:
                 check_event_native(h)
@@ -133,77 +252,14 @@ def _validate(homes):
                                 "拆分区间与原图身份不符")
                     else:
                         line = sources.get(source)
-                        require(line is not None and line["local"]==seg["local"] and line["id"]==seg["id"]
-                            and line["contacts"]==seg["contacts"] and D(str(line["length"]))==D(seg["m"]),
-                                "原图与线路的来源、位置或长度不一致")
+                        _segment_source(line,seg)
                     check_native(line,views[r["sheet"]])
                 require(len(seg["local"])>=2 and all(len(p)>=2 and all(math.isfinite(x) for x in p[:2])
                         for p in seg["local"]), "图线定位缺失")
             if r["m"] is not None:
                 total = sum(_metres(v["m"]) for v in r["segments"]+r["gaps"])
                 require(total == _metres(r["m"]), "连续水平长度与实画及留白不符")
-        codes={c['code'] for c in h['circuits'] if c['panel']==s['panel']}
-        require(len(codes)==len(h['circuits']) and all(not r['circuit'] or r['circuit'] in codes
-                for r in routes.values()),'空开与线路不一致')
-        events = {e["id"]:e for e in h["events"]}
-        require((events or changes) and len(events)==len(h["events"]), "空间事件缺失或重复")
-        require(h["event_instances"]=={eid:key_of([h["uid"],eid]) for eid in events},
-                "材料实例与住户不一致")
-        amounts, rows, seen = defaultdict(D), defaultdict(list), set()
-        for m in h["materials"]:
-            eid, spec, core, unit, rid = (m[k] for k in ("event","spec","core","unit","route"))
-            require(m["circuit"] in codes and eid in events and _text(eid) and _text(spec) and _text(m["rule"])
-                    and _text(m["edge"]) and _text(m["circuit"]) and m["sheet"]==s["sheet"],
-                    "材料缺少事件、来源、回路或规格")
-            require(((unit=="管米" and core is None) or (unit=="单线米" and _text(core)))
-                    and units.setdefault(spec, unit)==unit, "单位或芯号不一致")
-            token = (eid.casefold(),(core or "").casefold(),m.get("pipe_index") if changes and m.get("manual") else None)
-            require(token not in seen, "同一事件重复收录导管或导线芯")
-            seen.add(token)
-            e = events[eid]
-            require(all(e[k]==m[k] for k in ("edge","device","circuit"))
-                    and m["kind"] in ("水平","竖向","高差","预留","短接"), "材料与空间事件不对应")
-            require((m['kind']=='水平')==(e['kind'] in ('horizontal','gap')), '水平事件类别不符')
-            if rid is not None:
-                r = routes.get(rid)
-                require(r and m["sheet"]==r["sheet"] and r["circuit"]==m["circuit"], "材料跨图、跨户或跨回路绑定")
-                if e["kind"]=="gap":
-                    sides = e["basis"]["observed"]["parts"]
-                    require(len(sides)==2 and any(set(sides)=={g["a"],g["b"]} for g in r["gaps"]),
-                            "留白材料不属于该线路")
-                    b=e["basis"]
-                    obs=b["observed"]
-                    g=next(g for g in r["gaps"] if set(sides)=={g["a"],g["b"]})
-                    require(b.get("restore",True) is True and b.get("cross_connect",False) is False
-                            and obs.get("sheet",r["sheet"])==r["sheet"]
-                            and not (set(obs.get("crossers",[])) & set(sides))
-                            and (not g.get('cross') or obs.get('crossers')==[g['cross']])
-                            and abs(_metres(m["m"])-_metres(g["m"])) < D("1e-10"),
-                            "留白事件与原图范围或长度不符")
-                else:
-                    require(e["edge"] in r["edges"], "材料未对应本线路实画段")
-                    if e['kind']=='horizontal':
-                        seg=next(v for v in r['segments'] if v['edge']==e['edge'])
-                        require(abs(_metres(m["m"])-_metres(seg["m"])) < D("1e-10"),
-                                "水平事件与实画长度不符")
-            else:
-                require(e["kind"] not in ("horizontal","gap"), "水平材料缺少线路反查关系")
-            if not h["mirror"]:
-                location = (s["frame"], tuple(s["parent"]), m["sheet"], m["edge"],m["kind"],m["device"],core, (eid,m.get("pipe_index")) if changes and m.get("manual") else None)
-                require(location not in occupied, "原户材料存在重复占用，请先复核共管")
-                occupied.add(location)
-            rows[eid].append({k:v for k,v in m.items() if k!="route"})
-            amounts[spec] += _metres(m["m"])
-        require(set(rows)==set(events), "空间事件与材料数量不符")
-        scope_key = key_of(s)
-        for eid, e in events.items():
-            require(e["scope"]==scope_key and e["material"]==key_of(rows[eid]),
-                    "材料账或空间来源改变，请重算")
-            design = e["design"]
-            if design:
-                require(design["edge"]==e["edge"] and all(design["kind"]==m["kind"] and
-                        _metres(design["m"])==D(m["m"]) for m in rows[eid]), "事件设计长度不符")
-        require(amounts=={k:_metres(v) for k,v in h["totals"].items()}, "分户材料汇总与底账不符")
+        _validate_materials(h,routes,changes,occupied,units,owners)
         own = set()
         for d in h["equipment"]:
             key = d["sheet"], d["id"]
@@ -758,7 +814,9 @@ def _build(homes,decimals):
         graphics[-1].update(device_edits=h.get('device_edits',{}),held=[r['id'] for r in h['routes'] if deferred(r)],methods={p['event']:p['method'] for p in paths},
                             route_methods={k:method_summary(v) for k,v in methods.items()})
     page = HTML.replace("__DATA__",_json([graphics,backgrounds]).replace("<",r"\u003c"))
-    return {BOOK:_save(book,decimals), MANUAL:_save(standalone,decimals), INDEX:_json(info).encode(), MAP:page.encode()}
+    from budget_space import snapshot
+    return {BOOK:_save(book,decimals), MANUAL:_save(standalone,decimals), INDEX:_json(info).encode(),
+            SPACE:_json(snapshot(homes,info)).encode(), MAP:page.encode()}
 
 
 def export(dest:Path, homes:list[dict], *, decimals=6):

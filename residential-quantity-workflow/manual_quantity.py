@@ -371,6 +371,26 @@ def replay(h,edits):
             for e in h['events']),'原始材料明细与核量事件不符')
     base=deepcopy({k:h[k]for k in FIELDS})
     h['prior']=base
+    _finish(h,base,edits)
+
+
+def _next_move(current, edit):
+    """Internal only. Input rebuilt by review_home during this same request."""
+    from decimal import localcontext
+    require(edit['op']=='device_move','单步更新仅支持移位')
+    with localcontext() as ctx:
+        ctx.prec = 500
+        # Static source drawing remains read-only as in make(). Isolate mutable state.
+        h = deepcopy(current, {id(current['drawing']): current['drawing']})
+        h['adjustments'].append(edit)
+        if 'prior' not in h:
+            replay(h,[edit])
+        else:
+            _finish(h,h['prior'],[edit])
+        return h
+
+
+def _finish(h,base,edits):
     for a in edits:
         # Nested or group actions can affect a route other than the clicked one.
         frozen=None if a['op'] in ('note','merge','unmerge','split') else _held(h)
