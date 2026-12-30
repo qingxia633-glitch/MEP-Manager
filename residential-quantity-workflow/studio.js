@@ -142,7 +142,7 @@ function riseView(h,r){
  return '<div class="vnote"><b>竖向 · '+E(v.status||'待确认')+'</b>　'+(v.m==null?'未知，不作零计':n(v.m)+' m')+
  parts.map((p,i)=>'<div class=pair>'+E([p.kind,p.end,p.device,p.height_m==null?'':'安装 '+p.height_m+' m'].filter(Boolean).join(' '))+
  '　'+(p.signed_m==null?'':Number(p.signed_m)>0?'↑ ':'↓ ')+n(p.m)+' m'+(p.editable?btn('改安装高','height('+i+')'):'')+'<br><small>'+E([p.start_m,p.stop_m].filter(x=>x!=null).join(' → ')+' '+(p.source||''))+'</small></div>').join('')+
- riseOptions(g)+(g.proposals||[]).map((x,i)=>'<p>'+E(x.name+' · '+x.status+' '+(x.reason||''))+(x.allowed?btn('确认有效端 '+n(x.m)+' m','terminal('+i+')'):'')+'</p>').join('')+'<br>预留 '+(g.reserve_m==null?'无独立依据':n(g.reserve_m)+' m / 芯')+'</div>'
+ verticalTools141(h,r,g)+riseOptions(g)+(g.proposals||[]).map((x,i)=>'<p>'+E(x.name+' · '+x.status+' '+(x.reason||''))+(x.allowed?btn('确认有效端 '+n(x.m)+' m','terminal('+i+')'):'')+'</p>').join('')+'<br>预留 '+(g.reserve_m==null?'无独立依据':n(g.reserve_m)+' m / 芯')+'</div>'
 }
 function height(i){
  if(!guarded())return
@@ -158,20 +158,15 @@ function height(i){
  const warn=msg=>{$('hcalc').textContent=msg;return false}
  if(!decimal.test(val('height13'))||Number(val('height13'))<0)return warn('请填写非负安装高度，单位米。缺少依据不预估。')
  if(!decimal.test(val('finish13')))return warn('请填写建筑完成面标高，单位米。')
- const targets=p.batch?.[val('range13')]||[p.event],q=Number(val('finish13'))+Number(val('height13'))-Number(p.slab_m)
+ const targets=p.batch?.[val('range13')]||[p.event],q=heightEstimate141(p,val('height13'),val('finish13'))
  if(!Number.isFinite(q)||q<=0)return warn('请核对完成面、安装高度与板面的高程关系。')
- const rows=h.routes.flatMap(t=>materialGuide(h,t).vertical.parts.filter(x=>targets.includes(x.event)).map(x=>t.name+' · '+x.device+' '+n(x.m)+' → '+n(q)+' m'))
+ const rows=h.routes.flatMap(t=>materialGuide(h,t).vertical.parts.filter(x=>targets.includes(x.event)).map(x=>t.name+' · '+x.device+' '+n(x.m)+' → '+n(heightEstimate141(x,val('height13'),val('finish13')))+' m'))
  const apart=h.routes.flatMap(t=>materialGuide(h,t).vertical.parts).filter(x=>x.device===p.device&&!targets.includes(x.event))
  $('hcalc').textContent=(apart.length?'同设备另有 '+apart.length+' 个端未选中或已有单独裁定。':'')+'影响 '+rows.length+' 个端部 · '+rows.join(' ｜ ')+'。同类之外的对象、其他安装高度和跨户项不批改。';return true}
  for(const k of ['height13','finish13','range13'])$(k).oninput=update
  update()
 }
-function terminal(i){
- const h=owner(),r=selected(),p=materialGuide(h,r).proposals[i]
- promptEdit('确认有效端',E(p.name+' · '+p.reason)+'<p>完成面 '+E(p.finish_m)+' + 安装高 '+E(p.height_m)+' − 路径标高 '+E(p.slab_m)+' = '+n(p.m)+' m</p>'+
- '<label>端部<select id=dir13><option value="">请选择</option><option>进</option><option>出</option></select></label><label>确认普通板、非短接且无重复<input type=checkbox id=normal13></label>',
- ()=>stage(h,{op:'terminal',id:r.id,edge:p.edge,end:p.end,device:p.device,direction:val('dir13'),normal_floor:$('normal13').checked,confirmed:true,reason:val('why')}))
-}
+function terminal(i){return verticalConfirm141(i)}
 function topoButtons(r){
  const g=materialGuide(owner(),r)
  return '<h3>接续与分段</h3><div class=toolrow>'+btn('连接下一段',"take('接续')")+btn('新建分支',"take('分支')")+btn('合并线路 '+(multi.size||''),'mergePick()')+btn('拆分线路','splitPick()')+

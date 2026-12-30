@@ -134,7 +134,7 @@ function top(){
  $('totals13').innerHTML=currentAmount()+summaryBar()
  const s=homes[0].scope
  $('top').innerHTML=`<button class="chip" onclick="if(desk.leave()) home()">‹ 项目</button><b>云颂　住宅强电核量台</b> ${E(s.building)} · ${E(s.floor)}层
- <span class=push>✓ 本机记录　V1.4</span>${btn('字号','textScale()','chip')+btn('新手指引','floorHelp()','chip')+btn('历史',`tab('版本')`,'chip')+btn('分户对量','page(5)','chip')+btn('一键查漏','audit()','chip')+btn('导出计算书','download()','pri')}`
+ <span class=push>✓ 本机记录　V1.4.1</span>${btn('字号','textScale()','chip')+btn('新手指引','floorHelp()','chip')+btn('历史',`tab('版本')`,'chip')+btn('分户对量','page(5)','chip')+btn('一键查漏','audit()','chip')+btn('导出计算书','download()','pri')}`
  $('vbar').innerHTML=btn('整层','homepick(-1)',!who?'on':'')+[...homes.keys()].sort((i,j)=>homes[i].mirror-homes[j].mirror).map(i=>btn((homes[i].mirror?'M ':'')+homes[i].scope.layout,'homepick('+i+')',who===homes[i].uid?'on':'')).join('')+
  `<select id="plans" onchange="desk.sheet(+this.value)">${optsV(raw.views.map((v,i)=>[i,v.sheet+' '+v.title]),raw.views.indexOf(view))}</select>`+
  ['CAD原图','叠加核量','仅看算量'].map((x,i)=>btn(x,'mode('+i+')',mode===i?'on':'')).join('')+'<span class=push></span>'+
@@ -239,11 +239,12 @@ function render(){
   svg.firstChild.baseLayer=true;svg.firstChild.source=out
  }
  svg.firstChild.style.filter=origView||lum===1?'':'brightness('+lum+')'
- svg.insertAdjacentHTML('beforeend',halo+lines+labels+hits+(origView?'':planRows(owner())))
+ svg.insertAdjacentHTML('beforeend',halo+lines+labels+hits+(origView?'':planRows(owner())+markers141()))
  apply()
 }
 function bind(){
  const svg=$('cad')
+ bindMove141(svg)
  let drag
  function at(e){let q=new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());return [q.x,q.y]}
  svg.onwheel=e=>{e.preventDefault();const [x,y]=at(e),k=e.deltaY<0?.81:1/.81
@@ -284,7 +285,7 @@ function bind(){
  draw.splice(q.k+(q.action==='add'?1:0),q.action==='add'?0:1,orig(X,Y,cur()))
  paint();return}
  if(orthoV&&draw.length){const [u,v]=point(draw.at(-1),cur());if(Math.abs(X-u)<Math.abs(Y-v))X=u;else Y=v}
- draw.push(orig(X,Y,cur()));render();top();return}
+ draw.push(snapV&&!e.altKey&&!orthoV?snapDevice141(cur(),orig(X,Y,cur())):orig(X,Y,cur()));render();top();return}
  if(e.ctrlKey&&k?.startsWith('pick:')){
  const [,i,j]=k.split(':'),r=homes[i].routes[j]
  if(selected()&&owner()!==homes[i])return tip('不能跨户选择')
@@ -332,7 +333,7 @@ function detail(h,r){
  return `<span class=mark>${E(r.state)} · ${E(h.instance)}</span><h3>${E(r.name)}</h3>
  <div class=metric><small>连续图示水平 · 含确认避让</small><div class=amount>${r.m==null?'待核':n(r.m)} <i>m</i></div><small>${r.segments.length} 个实画段　·　${r.gaps.length} 处留白</small></div>
  <h3>材料明细　<small>本线已计</small></h3><div class=amounts>${sum(a)}</div>${E(r.sheet)}　${E(r.method)} · ${E(r.circuit||'归属待核')}
- <div>${E(r.remark)}</div>${r.missing&&r.offer?`<div class=vnote>原分户漏收 · ${r.edges.length} 段。审核依据 ${E(r.offer.authority)}。建议核对 ${E(r.offer.circuit)}，水平 ${n(r.m)} m。端部及预留另核。</div>`:''}${r.missing&&r.offer?btn('指定回路 · 确认计入','approve()','pri'):''}
+ <div>${deferred14(r)?'<b>暂缓核对 · 已有量保留，请在核对意见中重新打开</b><br>':''}${E(r.remark)}</div>${r.missing&&r.offer?`<div class=vnote>原分户漏收 · ${r.edges.length} 段。审核依据 ${E(r.offer.authority)}。建议核对 ${E(r.offer.circuit)}，水平 ${n(r.m)} m。端部及预留另核。</div>`:''}${r.missing&&r.offer?btn('指定回路 · 确认计入','approve()','pri'):''}
  ${equipmentOn(h,[r])}${riseView(h,r)}${lineActions(r)}${topoButtons(r)}${btn('备注改名','editRoute()')}${btn('定位原图','zoomLine()')+btn('复制编号','copyId()')}
  ${suggestions14(h,r)}
  ${gaps}${lines}
@@ -370,9 +371,10 @@ function info(){
  result+=`<select onchange="desk.spec(this.value)">${optsV(['',...new Set(materials.map(x=>x.spec))].map(v=>[v,v||'全部规格']),select)}</select>`+sum(rows)+rows.map(x=>x.route?btn([x.circuit,x.edge,x.kind,x.core,x.spec,n(x.m)].filter(Boolean).join(' '),"findId('"+x.route+"')",'pick'):`<p>${E(x.rule+' '+x.edge)} ${n(x.m)}</p>`).join('')
  }
  if(tabV==='设备'){
+ result+=deviceTools141(pool)+mountPage141(pool)
  result+=pool.map(t=>t.equipment.map((d,j)=>{
  let label=d.name+' · '+(d.conditional?'已计件':d.excluded?'排除':'待核')
- return (deviceId&&deviceId!==d.uid)?'':btn(label,'device('+homes.indexOf(t)+','+j+')','pick')+(!deviceId?'':E([d.raw,d.legend,...d.mount,d.decision,d.note,d.trial_height].join(' '))+btn('修改设备对照','changeDevice()')+btn(d.budget_placement?'重新试摆 · 不改量':'试摆位置 · 不改量','place14()')+btn('全部设备','tab("设备")'.replaceAll('"',"'"))+t.routes.filter(r=>r.contacts.some(id=>parts(d).some(([s,a])=>s===r.sheet&&a===id))).map(lineBtn).join(''))
+ return (deviceId&&deviceId!==d.uid)?'':btn(label,'device('+homes.indexOf(t)+','+j+')','pick')+(!deviceId?'':E([d.raw,d.legend,...d.mount,d.decision,d.note,d.trial_height].join(' '))+mountTools141(t,d)+btn('修改设备对照','changeDevice()')+btn(d.budget_placement?'重新试摆 · 不改量':'试摆位置 · 不改量','place14()')+btn('全部设备','tab("设备")'.replaceAll('"',"'"))+t.routes.filter(r=>r.contacts.some(id=>parts(d).some(([s,a])=>s===r.sheet&&a===id))).map(lineBtn).join(''))
  }).join('')).join('')
  }
  if(tabV==='推演')result+='<p>草稿和规格比较不汇入已核分量</p>'+pool.map(t=>t.simulation.map((p,i)=>p.op==='draft'?`<div class=pair>${E(t.instance)} · 待填材料和回路 · ${p.points.length}点 ${btn('继续绘制','resumeV('+homes.indexOf(t)+','+i+')')}${btn('删除','del('+homes.indexOf(t)+','+i+')')}</div>`:`<div class=pair>${E(t.instance+' '+p.code+' '+p.method+' '+p.reason)}<br>${E(p.pipe)} ${n(p.m)} 管米<br>${E(p.wire)} × ${p.cores}　${n(p.wire_m)} 单线米<br>${btn('重新编辑','changeSim('+homes.indexOf(t)+','+i+')')}${btn('删除','del('+homes.indexOf(t)+','+i+')')}</div>`).join('')).join('')
@@ -400,6 +402,9 @@ async function stage(h,edit,compare=false){
  pinned=[h,h.routes.find(t=>t.id===edit.id)]
  choice=null
  panel(`<h2>${E(h.instance)} · 确认变更</h2>
+ ${edit.op==='device_move'?moveSummary141(h,edit):''}
+ ${edit.op==='note'&&edit.status==='暂缓'?'暂停调整，保留已计量。拆回后各成员继承。':edit.status==='重新打开'?'解除本线及合并成员的暂缓。已有工程量不变。':''}
+ ${verticalImpact141(h,edit)}
  ${edit.clear_height!=null?'清除对照高度 · 不修改端高':''} ${edit.op==='device'&&edit.placement?'试摆 · 不改量 '+E(edit.placement.to_local_mm.join(','))+' mm':''}
  ${edit.op==='split'?'<p>拆分段 '+E(edit.edge)+' · 从原段起点量取 '+n(edit.at*100)+'%</p>':''}
  <p>${E(edit.reason||label14(edit))} · ${E(edit.code||'')} ${E(edit.name||'')}</p>
@@ -431,7 +436,8 @@ async function commitEdit(){
  draw=null;filter='';only=false;tabV=d.edit.op==='apply'?'线路':['sketch','draft','delete','simulate'].includes(d.edit.op)?'推演':'版本'
  if(d.edit.id&&next.routes.some(r=>r.id===d.edit.id))route=d.edit.id
  if(!selected())route=next.routes.find(r=>r.parent_route===d.edit.id||r.members?.includes(d.edit.id))?.id||''
- if(route&&['apply','manual','restore_line','remove_quantity','height','batch_height','terminal','resolve_rise','power_group','connect','disconnect','merge','unmerge','split','circuit','reshape'].includes(d.edit.op))tabV='线路'
+ if(route&&['apply','manual','restore_line','remove_quantity','height','batch_height','terminal','end_cancel','end_restore','independent_rise','resolve_rise','power_group','connect','disconnect','merge','unmerge','split','circuit','reshape'].includes(d.edit.op))tabV='线路'
+ if(['device_move','mount_rule'].includes(d.edit.op)){tabV='设备';deviceId=d.edit.new_id||d.edit.id;route=''}
  code=selected()?.circuit||'';paint();tip(['sketch','draft','simulate'].includes(d.edit.op)?'已保存方案，未计入':'已保存到'+h.instance+' · 材料账和问题已更新');if(advance)step(1)
 }
 function approve(){
@@ -451,6 +457,7 @@ function device(i,j){
  if(h.mirror&&!who)who=h.uid
  deviceId=d.uid;route=code='';only=false;tabV='设备'
  let [s,_,p]=parts(d).find(x=>x[0]===view.sheet&&x[2])||parts(d)[0]
+ if(h.device_edits?.[d.uid]){s=h.device_edits[d.uid].sheet;p=h.device_edits[d.uid].to_local_mm||p}
  const v=raw.views.find(v=>v.sheet===s);if(v&&p){view=v;fit([point(p,h)],850)}paint()
 }
 function changeDevice(){
@@ -495,7 +502,9 @@ function reference(k){
 <!--BENCH-->
 <!--STUDIO-->
 <!--NIGHT-->
-return {precision:x=>precision=x,place14,board14,boardResult,mirrorCompare,visibility,powerPreview,textScale,scale,resolveRise,terminal,unlink:i=>operate('disconnect',{target:selected().links[i].target}),leave:()=>idleSafe()||confirm("离开当前编辑？未保存的内容会丢失"),dismiss,locatePinned,height,assign,operate,take,mergePick,joinCandidate,splitPick,reshape,adjustPoint,branch,locateBox,
+<!--MOVING-->
+<!--VERTICAL-->
+return {move141,move141Point,move141Reset,...verticalActions141,precision:x=>precision=x,place14,board14,boardResult,mirrorCompare,visibility,powerPreview,textScale,scale,resolveRise,terminal,unlink:i=>operate('disconnect',{target:selected().links[i].target}),leave:()=>idleSafe()||confirm("离开当前编辑？未保存的内容会丢失"),dismiss,locatePinned,height,assign,operate,take,mergePick,joinCandidate,splitPick,reshape,adjustPoint,branch,locateBox,
  dock:movePanel,mini:setPanelMini,pin:b=>{pinnedPanel=!pinnedPanel;b.textContent='固定 '+(pinnedPanel?'✓':'○')},
  pinSystem:()=>gotoPlan(pinned[0].circuits.find(c=>c.code===$('breaker')?.value)?.sheet||pinned[0].circuits[0]?.sheet),
  resetDock:()=>{prefs={};$('edit').style.width='362px';$('edit').style.height=Math.min(650,innerHeight-120)+'px';movePanel('right')},

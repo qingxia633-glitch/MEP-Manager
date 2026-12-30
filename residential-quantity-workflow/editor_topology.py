@@ -299,7 +299,7 @@ def circuit(h,r,a):
 
 def reshape(h,r,a):
     from manual_quantity import add_path, write_part, refresh
-    require(r.get('drawn') and not r.get('parent_route') and not r.get('members') and not r.get('links'),
+    require(r.get('drawn') and not r.get('contacts') and not r.get('parent_route') and not r.get('members') and not r.get('links'),
             '仅可改动未拆并且无接续的人工补画')
     groups=take(h,r)
     require(not any(e.get('station_m') is not None for e,_ in groups),'有定位升降，请先撤销定位再移动折点')
@@ -395,7 +395,7 @@ def split(h,r,a):
                    segments=legs,edges=[s['edge'] for s in legs],gaps=voids,contacts=contacts,
                    start='拆分点' if i else '原外端',end='原外端' if i else '拆分点',
                    m=fmt(sum(D(s['m']) for s in legs+voids)),offer=None,
-                   tags=list(r['tags']),remark=a['reason'])
+                   tags=list(r['tags']),remark=' ｜ '.join(filter(None,(r['remark'],a['reason']))))
         routes.append(route)
     for e,rows in take(h,r):
         if e['kind']=='gap':

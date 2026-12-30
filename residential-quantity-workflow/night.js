@@ -99,7 +99,7 @@ const nightCSS=document.getElementById('night14')
 if(nightCSS)document.head.append(nightCSS)
 let labelSize=1, lastInk=null, onlyIssues=false, lastVisited=[]
 // Only a preview is recoverable in this tab. Never resubmit on reload.
-const recoverKey='cad4-review-draft-14'
+const recoverKey='cad4-review-draft-141'
 function draft14(v){
  try{if(v)sessionStorage.setItem(recoverKey,JSON.stringify(v));else sessionStorage.removeItem(recoverKey)}catch{}
 }
@@ -215,4 +215,4 @@ function meter(h){
  '<div class=focusbar>条件图示件 <strong>'+h.count+' / '+h.equipment.length+'</strong></div><progress max="'+Math.max(1,h.equipment.length)+'" value="'+h.count+'"></progress>'
 }
 
-function label14(edit){return ({undo:'撤销',redo:'恢复',jump:'切换历史版本',apply:'确认计量',delete:'移除',sketch:'补画',draft:'保留方案',simulate:'试算',device:'设备对照',merge:'合并',unmerge:'取消合并',connect:'接续',split:'拆分',circuit:'调整回路',reshape:'调整路径'})[edit.op]||'核量调整'}
+function label14(edit){return ({device_move:'设备位置编辑',mount_rule:'安装设置',end_cancel:'取消端部',end_restore:'恢复端部',independent_rise:'独立升降',undo:'撤销',redo:'恢复',jump:'切换历史版本',apply:'确认计量',delete:'移除',sketch:'补画',draft:'保留方案',simulate:'试算',device:'设备对照',merge:'合并',unmerge:'取消合并',connect:'接续',split:'拆分',circuit:'调整回路',reshape:'调整路径'})[edit.op]||'核量调整'}

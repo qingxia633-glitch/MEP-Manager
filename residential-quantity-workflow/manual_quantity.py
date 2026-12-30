@@ -10,7 +10,7 @@ import editor_topology
 from socket_budget import require, key_of
 from review_routes import distance, overlapping, text, fmt, sum_by_spec, identity
 
-OPS={'power_group','resolve_rise','manual','restore_line','remove_quantity','batch_material','selected_material','height','terminal','batch_height'} | editor_topology.OPS
+OPS={'device_move','mount_rule','end_cancel','end_restore','independent_rise','power_group','resolve_rise','manual','restore_line','remove_quantity','batch_material','selected_material','height','terminal','batch_height'} | editor_topology.OPS
 FIELDS=('routes','events','materials','totals','event_instances')
 
 
@@ -50,7 +50,7 @@ def add_path(h,a):
     occupied=[l['local'] for l in view[0]['lines']]
     for r in h['routes']:
         if r['sheet']!=a['sheet']: continue
-        if r.get('drawn'):occupied.extend(s['local'] for s in r['segments'])
+        occupied.extend(s['local'] for s in r['segments'] if r.get('drawn') or s.get('moved'))
         for g in r['gaps']:
             left,right=[[s['local'][i] for i in [0,-1]] for s in r['segments']if s['edge'] in (g['a'],g['b'])]
             occupied.append(min(([x,y] for x in left for y in right),key=lambda p:distance(*p)))
@@ -110,9 +110,27 @@ def journal(actions):
             yield a
 
 
+def _note(r,a):
+    # Distribute review decisions, not a merged name or membership.
+    item=a['status']+' · '+a['reason']
+    r['remark']=' ｜ '.join(filter(None,(r.get('remark'),item)))
+    r['tags'].append(a['status'])
+    for child in r.get('original_members',[]):
+        _note(child,a)
+
+
 def update(h,base,a):
     op=a['op']
     text(a['reason'])
+    if op=='device_move':
+        from device_move import apply
+        return apply(h,a)
+    if h.get('device_edits'):
+        from device_move import guard
+        guard(h,a)
+    if op in ('mount_rule','end_cancel','end_restore','independent_rise'):
+        from editor_levels import adjust_vertical
+        return adjust_vertical(h,a)
     if op=='power_group':
         from power_network import confirm
         return confirm(h,base,a)
@@ -127,8 +145,8 @@ def update(h,base,a):
         if a['status']=='重新打开' and r['state']=='人工排除':
             require('确认排除' in r['tags'],'请使用恢复原值或撤销本次排除')
             r['state']='漏收' if r['missing'] else '待核'
-        r.update(name=text(a['name']),remark=a['status']+' · '+a['reason'],proposed=a.get('code'))
-        r['tags'].append(a['status'])
+        r.update(name=text(a['name']),proposed=a.get('code'))
+        _note(r,a)
         return
     if op in ('batch_material','selected_material'):
         ids=a['ids']
@@ -156,6 +174,8 @@ def update(h,base,a):
         require(op=='manual' and not r,'不能以补画替换原始位置')
         r=add_path(h,a)
     require(r and op in OPS,'找不到本户线路')
+    require(op in ('merge','unmerge','split','disconnect','connect') or not deferred(r),
+            '线路已暂缓，保留原量。请先重新打开再修改')
     if op in editor_topology.OPS:
         return editor_topology.apply(h,r,a)
     if op=='batch_height':
@@ -193,6 +213,9 @@ def update(h,base,a):
     if preserve and any(x['kind']!='水平' for x in rows):
         require(not a['steps'] and not metres(a['allowance']),'保留端部时请勿重复指定附加量')
         partial=True
+    if op=='manual' and not partial:
+        require(not any(x['kind']=='竖向' and (x.get('device') or events[x['event']].get('device'))
+                        for x in rows),'不能以合计长度替换设备端，请仅改水平，或在竖向明细中单独核对、取消该端')
     def affected(x):
         return pair is None and x['route']==k and (not partial or x['kind']=='水平' and (not edge or x['edge']==edge))
     old=[x for x in h['materials']if affected(x)]
@@ -220,7 +243,7 @@ def update(h,base,a):
         h['events'].extend(deepcopy(v)for v in base['events']if v['id'] in {m['event'] for m in orig})
         return
     if op=='remove_quantity':
-        r.update(state='人工排除',remark=a['reason'],missing=False)
+        r.update(state='人工排除',remark=a['reason'])
         return
     parts=qualify(a,h)
     require(not parts[-1][1] or not any(m['kind']=='预留' and m['circuit']==a['code']
@@ -238,7 +261,7 @@ def update(h,base,a):
             line=byid[s['id']]
             editor_topology.check_native(line,editor_topology.view_of(h))
             require(line['edge']==s.get('source_edge',s['edge']) and
-                    (s.get('interval_id') or line['local']==s['local'] and D(s['m'])==D(str(line['length']))),
+                    (s.get('interval_id') or s.get('moved') and s['original_local_mm']==line['local'] or line['local']==s['local'] and D(s['m'])==D(str(line['length']))),
                     '核量段与图元范围不符')
             require(line['usable'] and not line['curved'] and not line.get('bulge')
                     and (line['area']==h['scope']['layout'] or bool(r['offer'] and old)),
@@ -287,6 +310,10 @@ def update(h,base,a):
             write_part(h,a,r,r['edges'][0],kind,m,i)
     r.update(circuit=a['code'],remark=a['reason'],method='分段见明细' if edge or pair else a['method'])
     refresh(h,r)
+    if 'snap_ends' in a:
+        from editor_levels import snap_ends
+        require('points' in a,'仅补画可以指定捕捉端')
+        snap_ends(h,r,a)
 
 
 def refresh(h,r):
@@ -296,13 +323,30 @@ def refresh(h,r):
     covered={edge for edge in r['edges'] if {m['unit'] for m in rows
              if m['edge']==edge and m['kind']=='水平'}=={'管米','单线米'}}
     events={m['event'] for m in rows}
+    from review_model import path_method
+    original={(t['sheet'],edge):t['method'] for t in h.get('prior',h)['routes'] for edge in t['edges']}
+    methods=set()
+    for event in h['events']:
+        if event['id'] not in events or event['kind'] not in ('horizontal','gap'):
+            continue
+        parts=event['basis']['observed']['parts'] if event['kind']=='gap' else [event['edge']]
+        methods.add(path_method(event,r['sheet'],[s for s in r['segments'] if s['edge'] in parts],original))
+    if methods:
+        r['method']=next(iter(methods)) if len(methods)==1 else '分段见明细'
     restored=sum(e['kind']=='gap' and e['id'] in events for e in h['events'])
     full=set(r['edges'])<=covered and restored==len(r['gaps'])
     r['state']=('人工计入' if any(m.get('manual') for m in rows) else '已计水平') if full else (
         '部分计量' if rows else '待核')
 
 
+def _held(h):
+    ids={r['id'] for r in h['routes'] if deferred(r)}
+    return {k:key_of([m for m in h['materials'] if m['route']==k]) for k in ids}
+
+
 def replay(h,edits):
+    h.pop('device_edits',None)
+    h.pop('mount_rules',None)
     if h.get('revision')=='residential-delivery-v2':
         editor_topology.check_event_native(h)
         h['editing_sources']=editor_topology.source_stamp(h)
@@ -322,7 +366,11 @@ def replay(h,edits):
     base=deepcopy({k:h[k]for k in FIELDS})
     h['prior']=base
     for a in edits:
+        # Nested or group actions can affect a route other than the clicked one.
+        frozen=None if a['op'] in ('note','merge','unmerge','split') else _held(h)
         update(h,base,a)
+        if frozen is not None:
+            require(_held(h)==frozen,'操作涉及已暂缓的线路，请先重新打开')
         editor_topology.connected_codes(h)
         check_ends(h)
     h['totals']=sum_by_spec(h['materials'])
@@ -334,6 +382,12 @@ def replay(h,edits):
 
 
 def recheck(h):
+    with localcontext() as ctx:
+        ctx.prec=500
+        _recheck(h)
+
+
+def _recheck(h):
     """Caller first validates the original snapshot with the legacy ledger contract."""
     original=h['prior']
     require(set(original)==set(FIELDS) and not any(r.get('manual')for r in original['materials'])
@@ -342,6 +396,7 @@ def recheck(h):
     edits=list(journal(h['adjustments']))
     require(edits,'缺少必要修改说明')
     replay(check,edits)
+    require(all(h.get(k)==check.get(k) for k in ("device_edits","mount_rules")),"设备位置或安装设置与重放不符")
     require(all(h[k]==check[k]for k in (*FIELDS,'difference')),'手工修改和实际计量不符，请重新计算')
 
 

@@ -1,4 +1,4 @@
-"""V1.4 desktop entry. Install a *copy* in the caller's profile, never change the ACL."""
+"""V1.4.1 desktop entry. Install a *copy* in the caller's profile, never change the ACL."""
 from pathlib import Path
 import hashlib
 import os
@@ -55,7 +55,7 @@ def bootstrap(package, pin, parent, fresh=False):
                 raise ValueError('配套程序或样例原件已变化，请另建副本。个人历史仍保留')
         import tempfile
         with tempfile.NamedTemporaryFile(dir=dest) as probe:
-            probe.write(b'V1.4')
+            probe.write(b'V1.4.1')
             probe.flush()
         return dest
 
@@ -76,11 +76,11 @@ def main():
     import ctypes
     ask=ctypes.windll.user32.MessageBoxW
     package=Path(__file__).resolve().with_name('核量台.zip')
-    base=Path(os.environ['LOCALAPPDATA'])/'MEP-Manager'/'住宅强电V1.4'
+    base=Path(os.environ['LOCALAPPDATA'])/'MEP-Manager'/'住宅强电V1.4.1'
     if os.getenv('CAD4_AUTOTEST')=='1' and os.getenv('CAD4_TEST_HOME'):
         base=Path(os.environ['CAD4_TEST_HOME']).absolute()
     fresh='--fresh' in sys.argv
-    print('住宅强电核量台  V1.4\n正在自检  ·  本机组件、样例原件、个人目录…',flush=True)
+    print('住宅强电核量台  V1.4.1\n正在自检  ·  本机组件、样例原件、个人目录…',flush=True)
     while True:
         try:
             dest=bootstrap(package,sys.argv[1],base,fresh)

@@ -1,5 +1,6 @@
 """Read-only route guidance and per-event budget elevation changes. See EDITOR-V13.md."""
 from collections import defaultdict
+from installation_height import installation, observed, anchors, unique_anchor, changed, local_levels, elevation, setting
 from decimal import Decimal as D
 
 from review_routes import fmt, identity
@@ -31,9 +32,15 @@ def vertical_part(h,event,row):
             height=fmt(max(a,b)-D(finish))
     if signed is not None:
         require(abs(D(signed))==D(row['m']),'竖向变化与原始高差不一致')
+    if event.get('installation'):
+        height=event['installation'].get('height_m')
+        slab=event['path_m']
     return dict(event=event['id'],edge=row['edge'],device=row['device'],kind=row['kind'],
                 m=row['m'],signed_m=signed,start_m=start,stop_m=stop,end=design.get('end'),
-                height_m=height,finish_m=finish,slab_m=slab,editable=height is not None,
+                height_m=height,finish_m=finish,slab_m=slab,reference_slab_m=(event.get('installation') or {}).get('slab_m',levels.get('slab_m')),
+                editable=height is not None and not event.get('wall_peer'),
+                installation=event.get('installation'),direction=event.get('budget_direction'),
+                cancel=bool(event.get('budget_direction')),wall_peer=event.get('wall_peer'),
                 manual=bool(row.get('manual')),source=row['rule'])
 
 
@@ -78,7 +85,7 @@ def describe(h):
     return result
 
 
-def change_height(h,r,a):
+def change_height(h,r,a,info=None):
     from manual_quantity import metres
     event=next((e for e in h['events'] if e['id']==a['event']),None)
     rows=[m for m in h['materials'] if m['event']==a['event']]
@@ -87,13 +94,35 @@ def change_height(h,r,a):
                     and m['sheet']==r['sheet'] and m['edge']==event['edge'] for m in rows),
             '请核对本户线路与已有设备端')
     part=vertical_part(h,event,rows[0])
-    require(part['editable'],'该端缺少可复核的安装标高，不能直接改高')
+    require(part['editable'] and not deferred(r),'该端缺少可复核的安装标高、已暂缓或属于同墙接续')
     finish=metres(a['finish'],True)
-    path=D(part['slab_m'])
-    top=finish+metres(a['height'])
-    require(path<=finish and top>path,'完成面、路径与设备高程关系不符')
-    start,stop=(path,top) if D(part['signed_m'])>0 else (top,path)
-    length=fmt(top-path)
+    height=metres(a['height'])
+    old_path=D(part['slab_m'])
+    direction=event.get('budget_direction')
+    if info:
+        path,top=D(info['path_m']),D(info['target_m'])
+        require(direction or (info['method'] in ('FC','FC/WC','FC、WC') and path==old_path
+                              and info['installation']['datum']=='完成面' and top==finish+height),
+                '原审核端仅能在既有板面按完成面改高')
+        if direction:event['installation']=info['installation']
+    else:
+        path=old_path
+        rule=event.get('installation')
+        if rule:
+            rule=dict(rule,height_m=fmt(height),finish_m=fmt(finish),source='端部改高')
+            top,reason=elevation(h,rule)
+            require(not reason,reason or '请确认安装高度')
+            event['installation']=rule
+        else:top=finish+height
+    if direction:
+        is_top=event['terminal_binding'][-1].split('/')[0].split('、')[0] in ('CC','CE')
+        require(top<path if is_top else path<=finish and top>path,'标高关系不符')
+        event.update(path_m=fmt(path),target_m=fmt(top))
+        start,stop=(path,top) if direction=='进' else (top,path)
+    else:
+        require(path<=finish and top>path,'完成面、路径与设备高程关系不符')
+        start,stop=(path,top) if D(part['signed_m'])>0 else (top,path)
+    length=fmt(abs(top-path))
     eid=identity(h['uid'],a)
     for m in rows:
         m.update(event=eid,manual=True,m=length,rule='人工改高 · '+a['reason'])
@@ -145,7 +174,7 @@ def projected_equipment(h):
 
 
 def deferred(r):
-    return (next((t for t in reversed(r['tags']) if t in ('暂缓','重新打开')),None)=='暂缓'
+    return (next((t for t in reversed(r.get('tags',[])) if t in ('暂缓','重新打开')),None)=='暂缓'
             or any(deferred(member) for member in r.get('original_members',[])))
 
 
@@ -180,7 +209,8 @@ def batch_choices(h,result,devices):
             edit=(basis.get('edit') or {}).get('op')
             unchanged=edit in ('terminal','power_group') or (
                 not edit and (basis.get('operation') or {}).get('op') in ('split','circuit'))
-            if deferred(r) or (p['manual'] and not unchanged) or d.get('trial_height') is not None:
+            if (deferred(r) or (p['manual'] and not unchanged) or d.get('trial_height') is not None
+                    or d.get('uid') in h.get('mount_rules',{}) or changed(h,d)):
                 continue
             if d and (not d.get('legend_id') or not d.get('model') or '不一致' in d.get('decision','')):
                 continue
@@ -330,14 +360,83 @@ def terminal_witness(h,seg,end,device):
     return len(lookup)==len(lines) and bool(_port(lookup,device,edge,end))
 
 
+def manual_witness(h,s,end,device):
+    uid=s.get('snap',{}).get(str(end))
+    edit=h.get('device_edits',{}).get(uid,{})
+    if edit.get('pending') or edit.get('excluded'):
+        return s['local'][-end]==edit.get('linked_local_mm') and any(
+            d['uid']==uid for d in equipment(h).get(device,[]))
+    d,key=unique_anchor(h,s['local'][-end])
+    return bool(d and key==device and uid==d['uid'])
+
+
+def references(h,d,method,seg,end,devices):
+    rule=installation(h,d)
+    lev=local_levels(h,rule)
+    target,reason=elevation(h,rule)
+    item=dict(installation=rule,height_m=rule.get('height_m'),finish_m=lev['finish_m'],
+              slab_m=lev['slab_m'],method=method,path_m=None,target_m=None)
+    if reason:return item,reason
+    item['target_m']=fmt(target)
+    if method in ('FC','FC/WC','FC、WC'):
+        path=D(lev['slab_m'])
+        if path>=target:return item,'沿地路径须低于接线点'
+    elif method in ('CC','CC/WC','CC、WC','CE','CE/WC','CE、WC'):
+        if lev['top_m'] is None:return item,'缺少已核顶部敷设标高，不能用吊顶或上层板顶代替'
+        path=D(lev['top_m'])
+        if path<=target:return item,'沿顶路径须高于接线点'
+    elif method=='WC':
+        opposite=seg['contacts'][1-end]
+        peer=devices.get(opposite[0],[]) if len(opposite)==1 else []
+        if (len(peer)!=1 or not admitted(peer[0]) or peer[0] is d or changed(h,peer[0])
+                or peer[0].get('trial_height') is not None):
+            return item,'同墙短接须明确另一端设备及其安装依据'
+        witness=manual_witness if seg.get('snap') else terminal_witness
+        if not witness(h,seg,1-end,opposite[0]) or occupied_device(
+                opposite[0],peer[0],h['scope']['sheet'],h['events']):
+            return item,'同墙另一端已占用或缺少端口依据'
+        other=installation(h,peer[0])
+        path,error=elevation(h,other)
+        if error:return item,'另一端'+error
+        if path==target:return item,'同高同墙短接只核水平，不另增上下引'
+        if path>target:return item,'同墙高度差仅在高端确认一次'
+        item.update(wall_peer=opposite[0],peer_installation=other)
+    else:
+        return item,'请先核对沿地、沿顶或同墙敷设方式'
+    item['path_m']=fmt(path)
+    return item,None
+
+
+def competing(h,device,d,edge,circuit,own=None):
+    """Disjoint edges on a single alias can be reviewed as independent ports."""
+    if not occupied_device(device,d,h['scope']['sheet'],h['events'],own):
+        return None
+    ids=[k for s,k in [(d['sheet'],d['id']),*d.get('aliases',[])] if s==h['scope']['sheet']]
+    if ids!=[device]:return '已有端部，设备别名不能作为独立端口'
+    others=[]
+    for e in h['events']:
+        if e['id']==own:continue
+        if e['kind']=='link' and (e['device']==device or device in e['edge'].split(' / ')):
+            return '设备已有短接，不能重复增加上下引'
+        if e['kind']=='vertical' and e['device']==device:
+            if (not e.get('budget_direction') or e.get('power_port') or e['edge']==edge
+                    or e['circuit']!=circuit or e.get('wall_peer')):
+                return '已有独立端部或同墙短接，防止重复升降'
+            others.append(e)
+    return others or '已有未核对的端部'
+
+
+def stock_of(rows):
+    pipes=[m['spec'] for m in rows if m['unit']=='管米']
+    wires=[m['spec'] for m in rows if m['unit']=='单线米']
+    cores={m['core'] for m in rows if m['unit']=='单线米'}
+    if (len(set(pipes))==len(set(wires))==1 and len(cores)==len(wires) and None not in cores
+            and len(rows)==len(pipes)+len(wires)):
+        return [pipes[0],len(pipes),wires[0],len(wires)]
+
+
 def proposals(h,r,devices,rows,events):
-    import re
-    if r['sheet']!=h['scope']['sheet'] or r.get('drawn') or r['state']=='人工排除':
-        return
-    levels=h.get('levels',{})
-    finish=levels.get('finish_m')
-    slab=levels.get('slab_m')
-    path_valid=finish is not None and slab is not None and D(finish)>=D(slab)
+    if r['sheet']!=h['scope']['sheet'] or r['state']=='人工排除':return
     blocked=unlocated_origins(h)
     uncertain=pending_contacts(h)
     for s in r['segments']:
@@ -345,84 +444,238 @@ def proposals(h,r,devices,rows,events):
         amounts=[m for m in rows if m['kind']=='水平' and m['edge']==edge]
         source={m['event'] for m in amounts}
         event=events[next(iter(source))] if len(source)==1 else {}
-        method=(event.get('basis') or {}).get('edit',{}).get('method',r.get('method'))
+        method=end_method(h,r,dict(event=event['id'],edge=edge),events) if event else r.get('method')
         for end,contacts in enumerate(s['contacts']):
             for device in contacts:
                 current=devices.get(device,[])
                 d=current[0] if len(current)==1 else {}
-                mount=d.get('mount') or []
-                matched=(re.fullmatch(r'底边距地(\d{1,2}(?:\.\d{1,6})?)(?:m|米)安装',mount[0])
-                         if len(mount)==1 else None)
-                height=matched[1] if matched else None
                 if any(e['device']==device and e['edge']==edge and e['kind']=='vertical'
                        and (e.get('design') or {}).get('end')==end for e in events.values()):
                     continue
-                reason=None
-                if h['mirror']:reason='镜像户须单独核定适用性'
+                info,reason=references(h,d,method,s,end,devices)
+                others=competing(h,device,d,edge,r['circuit']) if d else None
+                manual=bool(s.get('snap'))
+                aliases=[k for sheet,k in [(d.get('sheet'),d.get('id')),*d.get('aliases',[])] if sheet==r['sheet']]
+                if deferred(r):reason='已暂缓，请先重新打开'
                 elif r['missing']:reason='尚未取得原图范围'
                 elif len(contacts)!=1 or not d:reason='设备别名或端点存在竞争'
-                elif not terminal_witness(h,s,end,device):reason='图符接触缺失或多个端共用轮廓，须另核端口'
-                elif occupied_device(device,d,r['sheet'],events.values()):reason='已有独立端部或同墙短接，防止重复升降'
-                elif not admitted(d):
-                    reason='设备安装说明有冲突或未核实适用性'
-                elif not height or d.get('trial_height') is not None:reason='高度依据不唯一或已另作裁定'
-                elif not path_valid or method not in ('FC','FC/WC'):reason='未核定沿地路径或普通楼板基准'
-                elif not event or {m['unit'] for m in amounts}!={'管米','单线米'}:
-                    reason='请先核定本段水平导管及导线'
+                elif changed(h,d):reason='预算位置或类别变更，请重新确认归属'
+                elif not (manual_witness(h,s,end,device) if manual else terminal_witness(h,s,end,device)):
+                    reason='图符接触缺失或多个端共用轮廓，须另核端口'
+                elif isinstance(others,str):reason=others
+                elif not admitted(d):reason='设备安装说明有冲突或未核实适用性'
+                elif d.get('trial_height') is not None:reason='设备有试摆对照高度，请先清除对照'
                 elif s.get('split_origin') in blocked:
                     reason='拆分前已有未定位竖向或升降，请先核对原线，避免重复计量'
-                elif (r['sheet'],device) in uncertain or any(m['event'] in pending_rises(h) for m in rows):
+                elif any((r['sheet'],k) in uncertain for k in aliases) or any(m['event'] in pending_rises(h) for m in rows):
                     reason='已有升降或独立竖向，需排除同一位置'
-                elif D(finish)+D(height)<=D(slab):reason='设备端与路径的高程关系待核'
-                yield dict(edge=edge,end=end,device=device,name=d.get('name') or '待核设备',
-                           height_m=height,finish_m=finish,slab_m=slab,
-                           m=fmt(D(finish)+D(height)-D(slab)) if reason is None else None,
-                           status='待确认' if reason is None else '仍缺依据',
-                           allowed=reason is None,source_event=event.get('id'),legend_id=d.get('legend_id'),
-                           reason=reason or '请确认独立有效端及普通板范围，按设备底边至结构板顶试算')
+                elif info.get('wall_peer') and (others or any(e['kind']=='vertical' and
+                        (e['edge']==edge or e.get('wall_peer') in (device,info['wall_peer'])) for e in events.values())):
+                    reason='同墙端已有竖向，请核对短接'
+                elif any(e.get('wall_peer') in aliases for e in events.values()):
+                    reason='同墙接续已计，禁止重复上下引'
+                elif not event or not stock_of(amounts):reason='请先核定本段水平导管及导线'
+                estimate=fmt(abs(D(info['target_m'])-D(info['path_m']))) if (
+                    info['path_m'] is not None and reason in (None,'请先核定本段水平导管及导线')) else None
+                m=estimate if not reason else None
+                rule=info['installation']
+                extra=bool(h['mirror'] or manual or others or method not in ('FC','FC/WC')
+                           or rule.get('point')!='底边' or rule.get('datum')!='完成面'
+                           or d.get('uid') in h.get('mount_rules',{}))
+                yield dict(edge=edge,end=end,device=device,uid=d.get('uid'),name=d.get('name') or '待核设备',
+                           **info,m=m,estimate_m=estimate,status='建议计入' if not reason else '需要确认',
+                           independent=bool(isinstance(others,list)),reference_required=extra,
+                           allowed=not reason,source_event=event.get('id'),legend_id=d.get('legend_id'),
+                           reason=reason or '请确认本端独立、路径适用且无重复')
 
 
 def terminal(h,r,a):
+    from editor_topology import check_native,view_of
     events={e['id']:e for e in h['events']}
     rows=[m for m in h['materials'] if m['route']==r['id']]
     choices=[p for p in proposals(h,r,equipment(h),rows,events)
-             if all(p[k]==a[k] for k in ('edge','end','device'))]
+             if all(p[k]==a.get(k) for k in ('edge','end','device'))]
     require(a.get('confirmed') is True and a.get('normal_floor') is True and type(a['end']) is int
-            and a['direction'] in ('进','出') and len(choices)==1 and choices[0]['allowed'],
-            '请确认本户独立有效端、普通楼板和既有安装依据，不能重复计量')
+            and a['direction'] in ('进','出') and len(choices)==1 and choices[0]['allowed']
+            and (not h['mirror'] or (a.get('mirror_confirmed') is True and view_of(h).get('mirror'))),
+            '请确认本户独立有效端、楼板及安装依据，不能重复计量')
     part=choices[0]
+    require(not part['reference_required'] or a.get('reference_confirmed') is True,'请明确确认路径和安装接线基点')
+    if part['independent']:
+        require(a.get('independent') is True and part['method']!='WC','须单独核对多端分线及独立进出位置')
+        for other in events.values():
+            if other['device']==part['device'] and other['kind']=='vertical':
+                require(not (other['budget_direction']==a['direction']=='进') and
+                        D(other['target_m'])==D(part['target_m']),'已有进端或同一设备接线高度不同')
     source=events[part['source_event']]
+    stock=[m for m in rows if m['event']==source['id']]
     require(source['kind']=='horizontal' and source['scope']==key_of(h['scope'])
-            and source['edge']==a['edge'] and source['circuit']==r['circuit'],'请核对本段材料依据')
+            and source['edge']==a['edge'] and source['circuit']==r['circuit'] and stock_of(stock)
+            and source['material']==key_of([{k:v for k,v in m.items() if k!='route'} for m in stock])
+            and all(m['kind']=='水平' and m['sheet']==r['sheet'] and m['edge']==a['edge']
+                    and m['circuit']==r['circuit'] for m in stock),'请核对本段材料依据')
     ident=identity(h['uid'],'terminal',a)
     batch=[dict(m,event=ident,m=part['m'],kind='竖向',device=part['device'],manual=True,
-                rule='人工确认独立'+a['direction']+'端 · '+a['reason']) for m in rows
-           if m['event']==source['id']]
-    start=D(part['slab_m'])
-    stop=D(part['finish_m'])+D(part['height_m'])
-    if a['direction']=='出':
-        start,stop=stop,start
+                rule='人工确认独立'+a['direction']+'端 · '+a['reason']) for m in stock]
+    start,stop=D(part['path_m']),D(part['target_m'])
+    if a['direction']=='出':start,stop=stop,start
     design=dict(kind='竖向',edge=part['edge'],end=part['end'],m=part['m'],start_m=fmt(start),
                 stop_m=fmt(stop),signed_m=fmt(stop-start),finish_m=part['finish_m'])
-    from editor_topology import check_native,view_of
     view=view_of(h)
     seg=next(v for v in r['segments'] if v['edge']==part['edge'])
-    line=next(v for v in view['lines'] if v['id']==seg['id'])
-    check_native(line,view)
-    require(line['usable'] and line['contacts'][part['end']]==[part['device']],'原始设备端点不符')
-    pipes=[m['spec'] for m in batch if m['unit']=='管米']
-    wires=[m['spec'] for m in batch if m['unit']=='单线米']
-    require(len(set(pipes))==len(set(wires))==1,'混合端部材料请单独核实')
-    method=(source.get('basis') or {}).get('edit',{}).get('method',r['method'])
-    binding=[r['circuit'],pipes[0],len(pipes),wires[0],len(wires),method]
+    if not seg.get('snap'):
+        line=next(v for v in view['lines'] if v['id']==seg['id'])
+        check_native(line,view)
+        require(line['usable'] and line['contacts'][part['end']]==[part['device']],'原始设备端点不符')
+    binding=[r['circuit'],*stock_of(batch),part['method']]
     basis=dict(edit=a,source=h['scope']['dxf'],route=r['id'],height=part)
     h['events'].append(dict(id=ident,manual=True,kind='vertical',edge=part['edge'],circuit=r['circuit'],
                             device=part['device'],native=None,design=design,scope=key_of(h['scope']),terminal_binding=binding,
+                            installation=part['installation'],path_m=part['path_m'],target_m=part['target_m'],
+                            budget_direction=a['direction'],independent=part['independent'],wall_peer=part.get('wall_peer'),
                             physical=None,outer_diameter=None,port=None,pipe_identity=None,
                             material=key_of([{k:v for k,v in m.items() if k!='route'} for m in batch]),
                             decision=key_of(a),basis=basis))
     h['materials'].extend(batch)
     r['remark']=a['reason']
+
+
+
+def snap_ends(h,r,a):
+    """Only explicit exact device anchors on a newly drawn path can create contacts."""
+    ends=a['snap_ends']
+    require(r.get('drawn') and a.get('points') and type(ends) is list and len(ends)==2,
+            '请重新核对补画线路起终两端')
+    devices=equipment(h)
+    for i,item in enumerate(ends):
+        if item is None:continue
+        s=r['segments'][-i]
+        d,k=unique_anchor(h,s['local'][-i])
+        require(type(item) is dict and d and d['uid']==item.get('uid') and devices.get(k)==[d]
+                and not changed(h,d) and k not in r['contacts'],'未捕捉唯一同图设备，不能绑定端点')
+        flags=('normal_floor','reference_confirmed','confirmed')
+        require(set(item)<={'uid','direction','independent','mirror_confirmed',*flags} and
+                all(item.get(f,True) is True for f in flags),'端点安装确认不完整')
+        s['contacts'][i]=[k]
+        s.setdefault('snap',{})[str(i)]=d['uid']
+        r['contacts'].append(k)
+        r['end' if i else 'start']=d['name']
+    for i,item in enumerate(ends):
+        if not item or not item.get('direction'):continue
+        s=r['segments'][-i]
+        terminal(h,r,dict(op='terminal',id=r['id'],edge=s['edge'],end=i,device=s['contacts'][i][0],
+                          direction=item['direction'],normal_floor=True,reference_confirmed=True,
+                          mirror_confirmed=item.get('mirror_confirmed'),independent=item.get('independent'),
+                          confirmed=True,reason=a['reason']))
+
+
+def default_ids(h,d):
+    devs=equipment(h)
+    keys=('category','model','legend_id')
+    if not all(d.get(k) for k in keys):return []
+    result=[]
+    for t in h['equipment']:
+        if not all(t.get(k)==d[k] for k in keys):continue
+        if (not admitted(t) or changed(h,t) or t.get('mount') or t.get('installation_attributes')
+                or t.get('trial_height') is not None or t['uid'] in h.get('mount_rules',{})):continue
+        ids=[k for k,items in devs.items() if t in items]
+        if (len(ids)==1 and len(devs[ids[0]])==1
+                and not occupied_device(ids[0],t,h['scope']['sheet'],h['events'])
+                and not any(deferred(r) and ids[0] in r['contacts'] for r in h['routes'])):
+            result.append(t['uid'])
+    return result
+
+
+def mount_sheet(h):
+    result={}
+    for d in h['equipment']:
+        rule=installation(h,d)
+        result[d['uid']]=dict(rule=rule,observed=observed(d),group=default_ids(h,d),
+                               levels=local_levels(h,rule),changed=bool(changed(h,d)))
+    for d,k,xy,unique in anchors(h):
+        if unique and unique_anchor(h,xy)[0] is d:
+            result[d['uid']].update(device=k,xy=xy)
+    return result
+
+
+def set_rule(h,a):
+    devices=equipment(h)
+    matches=[d for d in h['equipment'] if d.get('uid')==a['id']]
+    require(len(matches)==1 and admitted(matches[0]) and not changed(h,matches[0])
+            and matches[0].get('trial_height') is None,'请选择本户已核定的设备，清除试摆对照')
+    d=matches[0]
+    ids=[k for k,items in devices.items() if d in items]
+    require(len(ids)==1 and len(devices[ids[0]])==1,'请核实设备在本图的唯一位置')
+    key=ids[0]
+    rules=h.setdefault('mount_rules',{})
+    if a['mode']=='default':
+        valid=default_ids(h,d)
+        require(a.get('ids')==valid and valid and d['uid'] in valid,'同类缺省范围已变化，不能覆盖设备例外')
+        rule=setting(a)
+        for uid in valid:rules[uid]=dict(rule)
+        return
+    require(a['mode'] in ('single','reset'),'请指定安装设置范围')
+    require(not any(deferred(r) and key in r['contacts'] for r in h['routes']),'关联线路已暂缓，请先重新打开')
+    if a['mode']=='reset':
+        require(d['uid'] in rules,'设备未指定例外')
+        del rules[d['uid']]
+    else:
+        rules[d['uid']]=setting(a)
+    rule=installation(h,d)
+    for e in h['events']:
+        if e['kind']!='vertical':continue
+        require(e.get('wall_peer')!=key,'已计同墙高差，请先取消高端后再复算')
+        if e['device']!=key:continue
+        row=next(m for m in h['materials'] if m['event']==e['id'])
+        r=next(t for t in h['routes'] if t['id']==row['route'])
+        seg=next(s for s in r['segments'] if s['edge']==e['edge'])
+        method=end_method(h,r,dict(event=e['id'],edge=e['edge']), {v['id']:v for v in h['events']})
+        info,reason=references(h,d,method,seg,e['design']['end'],devices)
+        require(not reason and not e.get('wall_peer'),reason or '请先核实同墙高差')
+        change_height(h,r,dict(a,id=r['id'],event=e['id'],height=rule['height_m'],finish=info['finish_m']),info)
+
+
+def adjust_vertical(h,a):
+    from manual_quantity import refresh,metres,write_part
+    require(a.get('confirmed') is True,'请确认竖向调整')
+    if a['op']=='mount_rule':return set_rule(h,a)
+    r=next((r for r in h['routes'] if r['id']==a['id']),None)
+    require(r and not deferred(r) and not r['missing'] and not r.get('members')
+            and r['state']!='人工排除' and r['sheet']==h['scope']['sheet'],'请先核实线路状态')
+    if a['op']=='independent_rise':
+        edge=a['edge']
+        station=metres(a['station'])
+        delta=metres(a['signed'],True)
+        seg=next((s for s in r['segments'] if s['edge']==edge),None)
+        items=[m for m in h['materials'] if m['route']==r['id'] and m['kind']=='水平' and m['edge']==edge]
+        require(seg and 0<station<D(seg['m']) and delta and len({m['event'] for m in items})==1
+                and stock_of(items) and not rise_choices(h,r)
+                and not any(e['edge']==edge and e.get('station_m') is not None and D(e['station_m'])==station
+                            for e in h['events']),'请核对本段材料和实际升降位置，排除重复升降')
+        pipe,pipes,wire,cores=stock_of(items)
+        edit=dict(a,code=r['circuit'],pipe=pipe,pipes=pipes,wire=wire,cores=cores,steps=[fmt(delta)])
+        write_part(h,edit,r,edge,'高差',abs(delta),1)
+        h['events'][-1]['station_m']=fmt(station)
+    else:
+        e=next((v for v in h['events'] if v['id']==a['event'] and v['kind']=='vertical'),None)
+        require(e and any(m['event']==e['id'] and m['route']==r['id'] for m in h['materials']),
+                '请核对原设备端')
+        if a['op']=='end_cancel':
+            require(e.get('budget_direction') and not e.get('power_port'),'原审核端或分组端请按原范围复核')
+            h['events'].remove(e)
+            h['materials']=[m for m in h['materials'] if m['event']!=e['id']]
+        else:
+            require(a['op']=='end_restore' and not e.get('wall_peer'),'此端不能独立恢复')
+            devices=equipment(h)
+            matches=devices.get(e['device'],[])
+            require(len(matches)==1 and admitted(matches[0]) and not changed(h,matches[0]),'安装依据有冲突')
+            s=next(s for s in r['segments'] if s['edge']==e['edge'])
+            method=end_method(h,r,dict(event=e['id'],edge=e['edge']),{v['id']:v for v in h['events']})
+            info,reason=references(h,matches[0],method,s,e['design']['end'],devices)
+            require(not reason,reason or '请核对安装设置')
+            change_height(h,r,dict(a,height=info['height_m'],finish=info['finish_m']),info)
+    r['remark']=a['reason']
+    refresh(h,r)
 
 
 
@@ -464,8 +717,15 @@ def check_ends(h):
             check_port(h,e)
         elif e.get('terminal_binding'):
             matches=devices.get(e['device'],[])
-            require(terminal_witness(h,segments[0],side,e['device']),'端口见证与原图不符')
-            require(len(matches)==1 and admitted(matches[0]) and not occupied_device(
-                    e['device'],matches[0],row['sheet'],h['events'],e['id']),
-                    '恢复后同一设备已有竖向或短接，请先撤销重复确认的设备端')
+            seg=segments[0]
+            witness=(manual_witness(h,seg,side,e['device']) if seg.get('snap')
+                     else terminal_witness(h,seg,side,e['device']))
+            require(witness and len(matches)==1 and admitted(matches[0]),'端口见证或设备身份与原图不符')
+            other=competing(h,e['device'],matches[0],e['edge'],e['circuit'],e['id'])
+            require(not isinstance(other,str),'恢复后同一设备已有竖向或短接，请先撤销重复确认的设备端')
+            for previous in other or ():
+                require(D(e['target_m'])==D(previous['target_m']),'同一设备两端高度不一致')
+                require((e.get('independent') or previous.get('independent')) and not e.get('wall_peer')
+                        and not (e.get('budget_direction')==previous['budget_direction']=='进'),
+                        '设备端占用或进出方向冲突')
         occupied.add(key)

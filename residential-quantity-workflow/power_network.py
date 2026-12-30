@@ -97,8 +97,10 @@ def _contacts(r):
 
 
 def _eligible(r,view,lines,layout):
+    from editor_levels import deferred
     if (any(r.get(k) for k in ('parent_route','drawn','members','links','missing','offer'))
-            or r['state']=='人工排除' or r.get('tags') or len(_contacts(r))!=2):
+            or r['state']=='人工排除' or deferred(r)
+            or set(r.get('tags',[]))-{'暂缓','重新打开'} or len(_contacts(r))!=2):
         return False
     try:
         ends = topo.terminals(r)
@@ -131,8 +133,19 @@ def _eligible(r,view,lines,layout):
 
 
 def _paths(line,i,device):
-    return {tuple(x['path']) for x in line.get('contact_evidence',()) if x['end']==i and
-            x['device']==device and x['error']<=topo.EPS and len(x['path'])>=2 and x['path'][0]==device}
+    evidence=line.get('contact_evidence')
+    if type(evidence) is not list:return set()
+    result=set()
+    for item in evidence:
+        if type(item) is not dict:return set()
+        end,key,path,error=(item.get(k) for k in ('end','device','path','error'))
+        if not (type(end) is int and end in (0,1) and key in line['contacts'][end]
+                and type(path) is list and len(path)>=2 and path[0]==key
+                and all(type(k) is str and k and k==k.strip() for k in path)
+                and type(error) in (int,float) and 0<=error<=topo.EPS):
+            return set()
+        if (end,key)==(i,device):result.add(tuple(path))
+    return result
 
 
 def _port(lines,device,edge,i):
@@ -252,12 +265,18 @@ def _endpoint(h,r,lines,devices,stock,amounts,events,device,direction,links):
             or d.get('trial_height') is not None or not direction or len(d.get('mount',()))!=1
             or not all(levels.get(k) for k in ('finish_m','slab_m'))):
         return
-    match = re.fullmatch(r'底边距地(\d{1,2}(?:\.\d{1,6})?)(?:m|米)安装',d['mount'][0])
-    if not match:
+    from editor_levels import installation, deferred
+    mount=installation(h,d)
+    if (deferred(r) or not mount.get('height_m') or mount.get('point')!='底边' or mount.get('datum')!='完成面'
+            or d.get('uid') in h.get('mount_rules',{}) or d.get('uid') in h.get('device_edits',{})):
         return
+    from installation_height import elevation
+    target,reason=elevation(h,mount)
+    if reason:return
     finish,slab = levels['finish_m'],levels['slab_m']
-    height = match[1]
-    metres = D(finish)+D(height)-D(slab)
+    height = mount['height_m']
+    if target!=D(finish)+D(height):return
+    metres = target-D(slab)
     if D(finish)<D(slab) or metres<=0:
         return
     for s in r['segments']:
@@ -588,6 +607,10 @@ def check_port(h,e):
         if other is e or other['kind']!='vertical' or other['device']!=device:
             continue
         alt=other['design']
+        require(D(alt['stop_m'])==D(design['start_m']) and
+                D(alt['start_m'])==D(design['stop_m']) and
+                D(alt.get('finish_m',h['levels']['finish_m']))==D(design['finish_m']),
+                '同一设备进出端高度或局部标高不一致，请按设备一起改高')
         require(other['circuit']==e['circuit'] and other['edge']!=e['edge'] and
                 (other.get('power_port') or not other.get('terminal_binding')) and
                 (D(alt['stop_m'])>D(alt['start_m']))!=(port['direction']=='进'),

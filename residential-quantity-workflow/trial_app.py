@@ -490,7 +490,9 @@ def review_home(d,progress,cancel,opened=None,data_root=None):
         token = key_of([mirror,key_of(spec),version,active['digest']])
     from manual_quantity import describe
     from power_network import network
+    from editor_levels import mount_sheet
     h['guidance']=describe(h)
+    h['mount_sheet']=mount_sheet(h)
     h['power']=network(h)
     h['acknowledged']=bool(retry)
     h.update(key=root.name,version=version,revision_id=token,count=rec['counted'],
@@ -674,7 +676,7 @@ def dispatch(d,progress,cancel):
         return dict(homes=homes,drawing=image)
     if action=='prepare':return prepare(d['keys'],progress,cancel)
     if action=='list':
-        return dict(rows=catalog(),excel=excel_ready(),path=str(BUNDLE),seed=bool(SEED),version='1.4')
+        return dict(rows=catalog(),excel=excel_ready(),path=str(BUNDLE),seed=bool(SEED),version='1.4.1')
     if action=='create':return create(d)
     if action in ('workspace','preview_change','apply_change','review_export','locate_export','rescan'):
         return desk(d,progress,cancel)
@@ -785,7 +787,7 @@ def message(e):
 
 def page_bytes():
     doc=PAGE.read_bytes()
-    for key,file in [('INTAKE','intake.html'),('REVIEW','review.js'),('BENCH','workbench.js'),('STUDIO','studio.js'),('NIGHT','night.js'),('CSS14','night.css')]:
+    for key,file in [('INTAKE','intake.html'),('REVIEW','review.js'),('BENCH','workbench.js'),('STUDIO','studio.js'),('NIGHT','night.js'),('MOVING','moving141.js'),('VERTICAL','vertical141.js'),('CSS14','night.css')]:
         doc=doc.replace(('<!--'+key+'-->').encode(),(HERE/file).read_bytes())
     return doc
 

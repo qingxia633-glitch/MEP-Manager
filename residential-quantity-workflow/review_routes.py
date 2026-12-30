@@ -163,6 +163,16 @@ def make(report, drawing, mirror, decision, actions):
     with localcontext() as ctx:
         ctx.prec = 500
         from manual_quantity import journal,replay
+        # Apply is materialised before manual edits. Check holds in actual user order.
+        paused=set()
+        for action in actions:
+            if action['op']=='note':
+                if action['status']=='暂缓':
+                    paused.add(action['id'])
+                elif action['status']=='重新打开':
+                    paused.discard(action['id'])
+            if action['op']=='apply':
+                require(action['id'] not in paused,'请先重新打开暂缓线路再应用补量')
         entries=list(journal(actions))
         included=set(map(id,entries))
         reg=[a for a in actions if id(a) not in included]
@@ -240,8 +250,13 @@ def build(h, drawing, mirror, decision, actions):
         require(len(codes)<=1,'组合线路存在多个回路，请按支路核查')
         code = next(iter(codes),'')
         contacts = list(dict.fromkeys(k for seg in r['segments'] for side in seg['contacts'] for k in side))
+        from editor_topology import terminals
+        try:
+            ends=[s['contacts'][j] for s,j in terminals(r)]
+        except ValueError:
+            ends=[[],[]]  # Disconnected or branched geometry has no unique end pair.
         def label(i):
-            d = names.get((r['sheet'],contacts[i])) if i<len(contacts) else None
+            d = names.get((r['sheet'],ends[i][0])) if len(ends[i])==1 else None
             return d['name'] if d else '待核点'+r['number']+str(i+1)
         a,b = label(0),label(1)
         state = ('漏收' if r['missing'] else '已计水平' if items and
@@ -314,7 +329,7 @@ def build(h, drawing, mirror, decision, actions):
             if a.get('code'):
                 require(a['code'] in circuits,'空开不在本户')
                 r['proposed']=a['code']
-            r.update(name=text(a['name']),remark=a['status']+' · '+a['reason'])
+            r.update(name=text(a['name']),remark=' ｜ '.join(filter(None,(r['remark'],a['status']+' · '+a['reason']))))
             r['tags'].append(a['status'])
         else:
             raise ValueError('无法重放该调整')

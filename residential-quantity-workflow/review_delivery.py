@@ -39,14 +39,17 @@ def _validate(homes):
     instances, uids, ids, origins, occupied, equipment = set(),set(),set(),set(),set(),set()
     units = {}
     for h in homes:
-        from manual_quantity import OPS,recheck
-        changes=[a for a in h.get('adjustments',[]) if a.get('op') in OPS]
+        from manual_quantity import journal,recheck
+        changes=list(journal(h.get('adjustments',[])))
         if changes:
-            original={**h,**h["prior"],"adjustments":[a for a in h['adjustments'] if a not in changes]}
+            original={**h,**h["prior"],"adjustments":[a for a in h['adjustments'] if id(a) not in set(map(id,changes))]}
             original.pop('prior')
+            original.pop('device_edits',None)
+            original.pop('mount_rules',None)
             _validate([original])
             recheck(h)
         else:
+            require('device_edits' not in h and 'mount_rules' not in h,'设备位置或安装设置缺少来源')
             require(not any(m.get('manual') for m in h['materials']) and not any(e.get('manual') for e in h['events'])
                     and not any(r.get(k) for r in h['routes'] for k in
                                 ('drawn','links','members','parent_route','junctions','original_members')),
@@ -74,7 +77,17 @@ def _validate(homes):
         views={v['sheet']:v for v in drawing['views']}
         if bound:
             require(h['uid']==key_of([s,h['mirror']]),'住户编号与当前图版或镜像身份不一致')
-            if not changes:check_event_native(h)
+            if not changes:
+                check_event_native(h)
+                notes=defaultdict(list)
+                for a in h.get('adjustments',[]):
+                    if a.get('op')=='note':notes[a['id']].append(a)
+                for r in h['routes']:
+                    edits=notes.pop(r['id'],[])
+                    require(r.get('tags',[])==[a['status'] for a in edits] and
+                            r.get('remark','')==' ｜ '.join(a['status']+' · '+a['reason'] for a in edits),
+                            '线路备注或暂缓状态与原始操作不符')
+                require(not notes,'存在无归属的线路备注')
             require(s['sheet'] in views and len(views)==len(drawing['views'])
                     and views[s['sheet']]['frame']==s['frame']
                     and h.get('editing_sources')==source_stamp(h),'原图视图、端点或来源版本已变化')
@@ -109,7 +122,10 @@ def _validate(homes):
                 require(source not in assigned, "同一图线重复分配")
                 assigned.add(source)
                 if drawing["views"] and not r.get("drawn"):
-                    if 'interval_id' in seg:
+                    if seg.get('moved'):
+                        from device_move import source_line
+                        line=source_line(h,r,seg,sources,changes)
+                    elif 'interval_id' in seg:
                         # recheck() already replayed this exact cut against the uncut original
                         # and compared the complete working ledger, including both children.
                         line=sources.get((r["sheet"],seg["source_edge"]))
@@ -465,14 +481,16 @@ def _routes(book, homes, title, models):
             head = [h["instance"],r["number"],r["name"]]
             origin = "、".join(r["edges"])
             tail = [rid,r["sheet"],origin,r["start"],r["end"],s["building"],s["floor"],s["panel"] if r["circuit"] else None]
+            from editor_levels import deferred
+            status=r["state"]+(" · 暂缓核对，已有量保留" if deferred(r) else "")
             ix = _row(ws,[*head,"线路",r["circuit"],drawn,gap,horizontal,subtotal("管米","竖向"),
                       subtotal("管米","高差"),subtotal("单线米","预留"),specs("管米"),multiplicity(rows) if pipe else None,
-                      pipe,specs("单线米"),cores,wire,main_method,r["state"],*tail,r["remark"],
+                      pipe,specs("单线米"),cores,wire,main_method,status,*tail,r["remark"],
                       "实画 + 避让留白为图示范围。已计水平按独立事件去重，含已计留白。管米、单线米按材料事件合计。",None,None,None,None,r["m"],None,admitted,restored],links=(21,))
             ws.row_dimensions[ix].collapsed = True
             index[rid] = ix
             _row(flat,[h["instance"],r["circuit"],r["number"],r["name"],rid,r["sheet"],origin,
-                       horizontal,pipe,wire,r["state"],r["remark"],_label(h),admitted,restored],links=(6,))
+                       horizontal,pipe,wire,status,r["remark"],_label(h),admitted,restored],links=(6,))
             for v in legs+gaps:
                 edge = v["edge"] if "edge" in v else f'{v["a"]} / {v["b"]}'
                 name = "实画" if "edge" in v else "避让留白"
@@ -496,8 +514,9 @@ def _routes(book, homes, title, models):
 
 
 def _evidence(book,homes,title):
+    from editor_levels import installation
     pieces = _sheet(book,"设备计件",title,"按当前版本独立核验的设备列件，未确认或暂缓项留空。跨图别名不另计。",
-                    "户号 设备序号 设备名称 型号 房间 已计(件) 待核(件) 依据 图号 来源编号 口径",
+                    "户号 设备序号 设备名称 型号 房间 已计(件) 待核(件) 依据 图号 来源编号 口径 采用高度(m) 基点 基准 安装来源 原文",
                     {"设备名称":34,"依据":42})
     boxes = _sheet(book,"暗盒及其他材料",title,"独立复核配套关系，不按设备或交叉数量推定暗盒。空白待核。",
                    "户号 设备序号 设备名称 暗盒 接线盒 面板 图号 来源编号 依据 口径",{"设备名称":34,"依据":42})
@@ -520,15 +539,19 @@ def _evidence(book,homes,title):
                   len(h["equipment"]),sum(len(d["aliases"]) for d in h["equipment"]),_label(h)])
         for d in h["equipment"]:
             head = [n,d["no"],d.get("name") or d["category"]]
+            mount=installation(h,d)
             _row(pieces,[*head,d["model"],d["room"],d["conditional"],d["pending"],
-                         d["decision"],d["sheet"],d["id"],_label(h)])
+                         d["decision"],d["sheet"],d["id"],_label(h),mount.get("height_m"),mount.get("point"),
+                         mount.get("datum"),mount.get("source"),d.get("mount")])
             _row(boxes,[*head,d["box"],d["junction"],d["panel"],d["sheet"],d["id"],d["decision"],_label(h)])
         for i in h["issues"]:
             _row(issues,[n,i["code"],i["object"],i["issue"],i["status"],i["effect"],
                          i.get("location"),i.get("reason"),i.get("alternatives")])
         for name, key in (("人工调整","adjustments"),("比较草稿","simulation")):
             for num, op in enumerate(h[key],1):
-                label = {"power_group":"按回路确认计量","resolve_rise":"定位原有升降或改为设备端",
+                label = {"device_move":"设备位置调整","mount_rule":"调整安装设置","end_cancel":"取消竖向端",
+                         "end_restore":"恢复竖向端","independent_rise":"独立升降","selected_material":"框选改水平",
+                         "power_group":"按回路确认计量","resolve_rise":"定位原有升降或改为设备端",
                          "merge":"合并线路","unmerge":"取消合并","connect":"接续或分支","disconnect":"解除接续",
                          "split":"拆分线路","circuit":"变更所属回路","reshape":"补画改线","terminal":"确认设备端",
                          "height":"修改安装高度","batch_height":"批量修改高度","device":"设备修改","note":"线路备注","apply":"应用支路","simulate":"局部试算",
@@ -554,7 +577,7 @@ def _paths(book,homes,title,models):
     from editor_levels import vertical
     widths={"稳定线路ID":36,"事件ID":36,"来源编号":32,"依据":44,"原精度":42}
     levels=_sheet(book,"竖向与升降",title,"每个已计几何事件一行。正负仅表示高程方向，长度取绝对值。空白为未取得。到口标高和实际管轴仍待核。",
-        "户号 回路 稳定线路ID 来源编号 设备 端序 分项 起始标高(m) 终止标高(m) 带向高差(m) 竖向长度(m) 安装高(m) 完成面(m) 结构板顶(m) 依据 事件ID 口径 沿段定位(m) 端口方向",widths)
+        "户号 回路 稳定线路ID 来源编号 设备 端序 分项 起始标高(m) 终止标高(m) 带向高差(m) 竖向长度(m) 安装高(m) 完成面(m) 结构板顶(m) 依据 事件ID 口径 沿段定位(m) 端口方向 预算路径参照(m)",widths)
     parts=_sheet(book,"分段材料",title,"按事件、规格及单位列示，几何长度乘以该规格管数或芯数。预留按芯单列。勿与汇总页重复相加。",
         "户号 回路 稳定线路ID 来源编号 分项 材料规格 单位 长度(m) 倍数 条件量 原精度 事件ID 依据 口径 敷设方式 图号 设备",widths)
     links=_sheet(book,"线路接续",title,"仅核量关系。设备内部间距不补长，原分段材料不合并计算。未取得物理接线及施工路径。",
@@ -595,12 +618,13 @@ def _paths(book,homes,title,models):
             info[h['uid']][rid]=v
             for p in v['parts']:
                 values=[D(p[k]) if p[k] is not None else None for k in
-                        ('start_m','stop_m','signed_m','m','height_m','finish_m','slab_m')]
+                        ('start_m','stop_m','signed_m','m','height_m','finish_m','reference_slab_m')]
                 path=paths[p['event']]
                 station=path['station_m']
                 _row(levels,[*start,p['edge'],p['device'],p['end'],p['kind'],*values,p['source'],
                              h['event_instances'][p['event']],_label(h),D(station) if station else None,
-                             (path['port'] or {}).get('direction')],links=(4,))
+                             p.get('direction') or (path['port'] or {}).get('direction'),
+                             D(p['slab_m']) if p['height_m'] is not None else None],links=(4,))
             for l in r.get('links',[]):
                 if l['origin']==rid:
                     _row(links,[*start,l['relation'],l['target'],l['ends'],l['reason'],_label(h)],links=(4,6))
@@ -677,6 +701,8 @@ def _build(homes,decimals):
     from power_network import network
     networks={h['uid']:network(h) for h in homes}
     models={h['uid']:model(h) for h in homes}
+    from device_move import move_sheet
+    move_sheet(book,homes,title)
     _circuit_review(book,homes,title,networks)
     index = _routes(book,homes,title,models)
     _evidence(book,homes,title)
@@ -687,6 +713,7 @@ def _build(homes,decimals):
             for spec,diff in h.get('difference',{}).items():
                 _row(delta,[h['instance'],spec,D(h['prior']['totals'].get(spec,0)),D(h['totals'].get(spec,0)),D(diff),_label(h)])
     info = dict(version="review-map-v1.4",**LIMITS,homes=[])
+    from editor_levels import deferred
     graphics, backgrounds = [], {}
     for h in homes:
         record = {k:h[k] for k in ("uid","scope","instance","mirror","routes","materials","events","event_instances","totals")}
@@ -718,7 +745,7 @@ def _build(homes,decimals):
         for p in paths:
             if p['kind']=='水平':
                 methods[p['route']].add(p['method'])
-        graphics[-1].update(methods={p['event']:p['method'] for p in paths},
+        graphics[-1].update(device_edits=h.get('device_edits',{}),held=[r['id'] for r in h['routes'] if deferred(r)],methods={p['event']:p['method'] for p in paths},
                             route_methods={k:method_summary(v) for k,v in methods.items()})
     page = HTML.replace("__DATA__",_json([graphics,backgrounds]).replace("<",r"\u003c"))
     return {BOOK:_save(book,decimals), MANUAL:_save(standalone,decimals), INDEX:_json(info).encode(), MAP:page.encode()}
@@ -806,6 +833,9 @@ for(const [x,y,t,size,rotation] of view.texts||[])svg("text",{x:px(x),y:-y,fill:
 transform:"rotate("+(h.mirror?rotation:-rotation)+" "+px(x)+" "+(-y)+")","pointer-events":"none"},t)}
 for(const r of routes)for(const s of r.segments)paint(s.local,r===chosen?"#d14616":"#1c8281",r===chosen?4:2,r);
 for(const r of routes)for(const s of r.segments)paint(s.local,"transparent",9,r);
+for(const m of Object.values(h.device_edits||{}))if(m.sheet===chosen.sheet&&m.to_local_mm){
+ const [x,y]=m.to_local_mm;svg('circle',{cx:px(x),cy:-y,r:60,fill:m.excluded?'#aaa':'#9f4bc8'});
+ svg('text',{x:px(x)+75,y:-y,fill:'#612578','font-size':96},m.category+' · '+m.status)}
 $("hint").textContent=chosen.sheet+"  "+(h.mirror?"镜像参考  ":"")+
 (view?.strokes?.length?"采集图形":"局部线路示意")+"  滚轮缩放，拖动平移";
 if(focus)fit([chosen])}
@@ -820,7 +850,7 @@ const back=add(d,"a","在计算书中核对第 "+h.excel_rows[r.id]+" 行");
 back.href="强电计算书.xlsx#'逐线路计算书'!B"+h.excel_rows[r.id];
 add(d,"p","敷设方式  "+(h.route_methods[r.id]||r.method||"待核"));
 add(d,"p",(r.start||"待核")+" 至 "+(r.end||"待核"));
-add(d,"strong","连续水平 "+fmt(r.m)+" m");if(r.remark)add(d,"p",r.remark);
+add(d,"strong","连续水平 "+fmt(r.m)+" m");if(h.held.includes(r.id))add(d,"p","暂缓核对 · 已计量保留");if(r.remark)add(d,"p",r.remark);
 for(const s of r.segments){const b=add(d,"button","实画 "+s.edge+"  "+fmt(s.m)+" m");b.onclick=()=>fit([{segments:[s]}]);}
 for(const g of r.gaps){
 const legs=r.segments.filter(s=>s.edge===g.a||s.edge===g.b);

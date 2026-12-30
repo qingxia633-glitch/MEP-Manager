@@ -159,28 +159,31 @@ function amount(modeV='line'){
  const sample=ms.filter(m=>m.event===one),p=sample.filter(x=>!x.core),w=sample.filter(x=>x.core)
  const g=r?materialGuide(h,r):{},vertical=g.vertical?.parts||[],extras=ms.some(x=>x.kind!=='水平')
  const extra=k=>[...new Map(ms.filter(x=>x.kind.includes(k)).map(x=>[x.event,x.m])).values()]
+ const bound=vertical.filter(p=>p.device&&p.kind==='竖向')
+ if(r&&deferred14(r))return alert('已暂缓，保留已有量。请在核对意见中选择重新打开。')
  const targets=h.routes.filter(t=>(!marked||multi.has(t.id))&&t.circuit===code&&h.materials.some(m=>m.route===t.id&&m.kind==='水平'))
  if(marked){
  const excluded=targets.filter(t=>t.missing||t.state==='人工排除'||t.sheet!==view.sheet||deferred14(t))
  const blocked=multi.size-targets.length+excluded.length
  if(!multi.size||blocked||!code)return alert('已选 '+multi.size+' 条，可改 '+(code?targets.length-excluded.length:0)+' 条。请取消跨户、跨图、不同回路、未计水平和暂缓线路后重新选择。本次不修改。')
  }
+ if(batch&&targets.some(deferred14))return alert('包含已暂缓线路，请先重新打开或缩小选择范围')
  if(batch&&(!code||!targets.length))return alert('请先选择有已计水平材料的回路')
  const originalCode=code,sheetId=r?.sheet||view.sheet
  const initial=points?{points,id:crypto.randomUUID().replaceAll('-','')}:{id:r?.id}
  const title=marked?'仅选中线路 · 改水平材料':batch?'整路修改 · 仅已计水平材料':points?'人工补画':modeV==='compare'?'只比较，不保存':'修改线路'
  promptEdit(title,`<div class=vnote>${E(h.instance)} · ${E(h.scope.panel)}　${E(r?.name||'')}<br>${E(metricsV(ms))}</div>`+
- (batch?'影响 '+targets.length+' 条，保留竖向、高差、预留及缺证段。'+E(targets.map(t=>t.number+' '+t.name).join('、')):points?field('名称','handName','补画 '+initial.id.slice(0,6)):
+ (batch?'影响 '+targets.length+' 条，保留竖向、高差、预留及缺证段。'+E(targets.map(t=>t.number+' '+t.name).join('、')):points?field('名称','handName','补画 '+initial.id.slice(0,6))+drawTools141(h,points):
  `<label>修改范围<select id=edgeV onchange="desk.scopeEdit()">${optsV([['','整条 · 已计区间优先'],...r.edges.map(e=>[e,(ms.some(m=>m.kind==='水平'&&m.edge===e)?'只改这一段 · ':'补计这一段 · ')+e]),...r.gaps.map((a,i)=>['gap:'+i,'仅补已确认留白 '+a.a+' / '+a.b])],'')}</select></label>`)+
  (g.mixed||batch?'<label>同意统一多种规格<input type=checkbox id=replaceAll></label>':'')+pickCode(h,batch?code:r?.circuit||r?.proposed)+field('导管 如 PC20','mPipe',g.mixed?'':p[0]?.spec||'')+field('导管数','mPipes',g.mixed?'':p.length||1)+
  field('导线 如 BV 4mm²','mWire',g.mixed?'':w[0]?.spec||'')+field('总根数','mCores',g.mixed?'':w.length||'')+field('敷设 如 FC/WC','mMethod',r?.method==='分段见明细'?'':r?.method||'')+
- (batch?'':`<div id=extras>${extras?'<label>仅改水平，端部保留原根数及预留<input type=checkbox id=keepEnd checked></label>':''}${field('竖向合计 m','mRise',extra('竖').length?String(extra('竖').reduce((s,x)=>s+Number(x),0)):'')+field('各次升降 m','mSteps',vertical.filter(x=>x.kind==='高差').map(x=>x.signed_m).join(' '))+field('每芯预留 m','mTail',g.reserve_m??'')}</div>`)+
+ (batch?'':`<div id=extras>${extras?'<label>仅改水平，端部保留原根数及预留<input type=checkbox id=keepEnd checked'+(bound.length?' disabled':'')+'></label>'+(bound.length?'<p>已绑定 '+E(bound.map(p=>p.device+' · '+p.m+' m').join('、'))+'。改高、解除端部或另加升降请返回线路竖向明细，整条修改不会覆盖。</p>':''):''}${field('竖向合计 m','mRise',extra('竖').length?String(extra('竖').reduce((s,x)=>s+Number(x),0)):'')+field('各次升降 m','mSteps',vertical.filter(x=>x.kind==='高差').map(x=>x.signed_m).join(' '))+field('每芯预留 m','mTail',g.reserve_m??'')}</div>`)+
  '<p class=sub><b>竖向空白表示待确认。</b>仅填独立增量。升降按次用空格分隔。0 表示本次不列该项，非实测为零。请核实材质、进出端及已有数量，原值见上方。人工量不授予实际连接或采购资格。</p><div class=pulse id=estimate></div><label>核对确认<input type=checkbox id=okV></label>',()=>{
  const e=$('edgeV')?.value, gap=e?.startsWith('gap:')?r.gaps[Number(e.slice(4))]:null,edge=gap?'':e
  const keep=batch||!!edge||!!gap||$('keepEnd')?.checked
  if(batch&&originalCode!==val('breaker'))return alert('请重新选择回路')
  if(!$('okV').checked){$('okV').scrollIntoView({block:'center'});$('okV').focus();return tip('核实本户区间、管数和根数后，请勾选「核对确认」')}
- const op=batch?{op:marked?'selected_material':'batch_material',ids:targets.map(t=>t.id),...($('replaceAll')?.checked?{replace_specs:true}:{})}:{op:'manual',...initial,...(points?{name:val('handName')}:{}),...(edge?{edge,add_edge:!ms.some(m=>m.kind==='水平'&&m.edge===edge)}:gap?{gap:[gap.a,gap.b]}:keep?{horizontal_only:true}:{}),...($('replaceAll')?.checked?{replace_specs:true}:{})}
+ const op=batch?{op:marked?'selected_material':'batch_material',ids:targets.map(t=>t.id),...($('replaceAll')?.checked?{replace_specs:true}:{})}:{op:'manual',...initial,...(points?{name:val('handName'),snap_ends:drawEnds141(h,points)}:{}),...(edge?{edge,add_edge:!ms.some(m=>m.kind==='水平'&&m.edge===edge)}:gap?{gap:[gap.a,gap.b]}:keep?{horizontal_only:true}:{}),...($('replaceAll')?.checked?{replace_specs:true}:{})}
  return stage(h,{...op,confirmed:true,reason:val('why'),sheet:sheetId,code:val('breaker'),pipe:val('mPipe'),pipes:Number(val('mPipes')),wire:val('mWire'),cores:Number(val('mCores')),method:val('mMethod'),rise:keep?'0':val('mRise')||null,steps:keep?[]:val('mSteps').split(/[\s,，]+/).filter(Boolean),allowance:keep?'0':val('mTail')||'0'},modeV==='compare')
  })
  const sync=()=>{
@@ -210,6 +213,7 @@ function amount(modeV='line'){
  }
  sync()
  }
+ if(points)prefill141(h,points)
  sync()
  if(batch)$('breaker').disabled=true
  if(!batch&&!p.length&&!g.mixed)$('breaker').onchange=()=>{
