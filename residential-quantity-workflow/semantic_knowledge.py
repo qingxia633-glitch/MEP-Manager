@@ -6,7 +6,8 @@ import json
 import sqlite3
 from semantic_candidates import replay_source, validate_row
 
-LEVELS={"通用计算":(), "企业预算":(), "项目":("project",), "楼栋":("project","building"),
+LEVELS={"项目计量规则":("project","revision"),"设计说明":("project","revision"),
+        "图例及符号":("project","revision"),"用户确认经验":("project",),"通用计算":(), "企业预算":(), "项目":("project",), "楼栋":("project","building"),
         "楼层":("project","building","floor"), "户型":("project","building","layout"),
         "回路":("project","building","floor","dwelling","circuit"),
         "设备及区段":("project","building","floor","dwelling"), "历史经验":("project",)}

@@ -1,6 +1,7 @@
-<!doctype html><html lang="zh"><meta charset=utf-8><title>住宅强电 · 算量工作台</title>
+<!doctype html><html lang="zh"><meta charset=utf-8><title>云颂 · 住宅强电工程核量台 V1.4.1</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
+
 *{box-sizing:border-box}body{margin:0;background:#f3f6f7;color:#162f40;font:15px/1.6 "Microsoft YaHei",sans-serif}
 nav,header,.bar,section{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 nav{background:#102d40;color:white;padding:16px 4%;border-bottom:3px solid #029c86}
@@ -20,14 +21,14 @@ button{cursor:pointer;font-weight:600}button:hover{border-color:#00816f;color:#0
 #list{overflow:auto;max-height:62vh}.row{padding:12px}.active{border-color:#00816f;background:#edf9f5}
 .alert{background:#fff6e5;color:#814910;padding:12px;border-radius:6px;margin:10px 0}
 @media(max-width:900px){.grid{display:block}}
-</style>
-<nav><b>▰ 住宅强电</b> 算量试用版 1.0<button onclick="home()">项目</button><span class=push>本机运行　·　隔离试算</span><button onclick="quit()">退出软件</button></nav>
+</style><style id=night14><!--CSS14--></style>
+<nav><b>◆ 云颂　住宅强电</b> V1.4.1　住宅强电核量台<button onclick="home()">项目</button><span class=push>本机运行　·　隔离试算</span><button onclick="quit()">退出软件</button></nav>
 <main id=app></main><div hidden id=busy><h2 id=msg></h2><progress></progress><button id=stop onclick="cancel()">取消本次计算</button></div>
 <script>
 const $=id=>document.getElementById(id),esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&#39;")
 const token=location.hash.slice(1),fmt=x=>Number(x).toFixed(6),tm=x=>new Date(x*1000).toLocaleString('zh-CN')
 let key,version,s,r,res,imagery,active,viewbox,abort,answers,tab,items
-const show=x=>$('app').innerHTML=x, head=()=>'<small>项目　/　'+esc(s.name)+'</small><h1>'+esc(Object.values(s.selection).join('　'))+'</h1>'
+const show=x=>{document.body.classList.remove('wide');$('app').innerHTML=x}, head=()=>'<small>项目　/　'+esc(s.name)+'</small><h1>'+esc(Object.values(s.selection).join('　'))+'</h1>'
 async function send(d,file){
 const o=await fetch('/api',{method:'POST',headers:{'X-Session':token,...(file?{'X-Name':encodeURIComponent(file.name),'X-Key':key}:{})},body:file||JSON.stringify(d),signal:abort?.signal})
 if(!o.ok)throw Error('会话失效，请从启动窗口打开完整地址')
@@ -40,12 +41,23 @@ window.onunhandledrejection=e=>{waiting('');alert(e.reason.name=='AbortError'?'�
 async function api(action,data={}){
 task=crypto.randomUUID();waiting('读取资料')
 let a=await send({task,action,key,version,...data})
-while(a.busy){waiting(a.busy,action=='run');await new Promise(f=>setTimeout(f,350));a=await send({action:'status',task})}
+while(a.busy){waiting(a.busy,['run','review_export','workspace','prepare','open_floor','backup','practice','restore_backup','detect','preview','survey','read','intake_export','rescan','convert_copy'].includes(action));await new Promise(f=>setTimeout(f,55));a=await send({action:'status',task})}
 waiting('');return a.done??a}
 async function quit(){await api('exit');show('<h1>已安全退出</h1>下次打开启动算量即可。')}
+async function manageV(practice){
+ if(practice)return createCopyV('practice')
+ const a=await api('backup_list'),env=await api('list')
+ show('<h1>本机备份与恢复</h1><article>包含项目来源、历史版本及手工修改。恢复与练习会新建独立目录，请从新目录双击启动。已导出计算书请另行保管。<p><button class=pri onclick="createCopyV(\'backup\')">备份当前项目</button></p><details><summary>从 V1.3、V1.4 或 V1.4.1 备份另存新副本</summary><p>在旧版备份当前项目。把“项目数据.zip”和“内容清单.json”复制到下方新建的迁入文件夹，保留原件。核对历史和改量记录后另建 V1.4.1，不会修改当前项目。旧工程有冲突时请使用早期备份。</p><code>'+esc(env.path)+'\\迁入V13</code><p><button onclick="createCopyV(\'migrate_v13\')">核对并另存</button></p></details></article>'+a.rows.map(x=>'<article>'+esc(x.key)+'　'+Math.ceil(x.bytes/1048576)+' MB　<button onclick="createCopyV(\'restore_backup\',\''+esc(x.key)+'\')">恢复到新副本</button></article>').join('')+'<button onclick="home()">返回首页</button>')
+}
+async function createCopyV(action,key){
+ if(!confirm('将新建独立副本，不覆盖现有项目。继续吗？'))return
+ const x=await api(action,{key,confirm:true})
+ show('<h1>已保存</h1><article style="overflow-wrap:anywhere">'+esc(x.path)+'<p>'+esc(x.launch||'请保留整个备份目录，包括校验清单。')+'</p><button onclick="home()">返回项目</button></article>')
+}
 async function home(){
 let t=await api('list')
-show('<header><h1>最近的项目</h1><button class="pri push" onclick="create()">＋ 新建调查项目</button></header><p class=muted>选择已核资料即可复算。新项目先调查图纸。所有结果仅供复核，不能用于采购或施工。</p><div class=bar>'+t.rows.map(x=>'<section><small>'+esc(x.ready?'既有采集与审核 · 可复算':'新导入 · 图纸调查')+'</small><h2>'+esc(x.name)+'</h2>'+esc(Object.values(x.selection).join(' · '))+'<p class=muted>'+x.versions+' 个版本　'+(x.versions?tm(x.time):'尚未运行')+'</p><button class=pri onclick="openP(\''+x.key+'\')">打开项目</button></section>').join('')+'</div><article><h2>开始前</h2>① 打开对应住户，核对图纸及范围。　② 开始核算，点击线路或设备看明细。　③ 确认变动后导出。<p>本机组件 '+(t.excel?'就绪':'缺失')+'　·　保存位置 '+esc(t.path)+'</p></article>')}
+window.recent=t.rows
+show('<header><h1>住宅强电核量台　<strong>V1.4.1</strong></h1><button onclick="desk.start()" class=pri>继续上次 · 整层核量</button><button class="pri push" onclick="create()">＋ 新建调查项目</button></header><p class=muted>启动自检通过 · 资料逐户核查，版本不全请另建副本。首次打开样例，洗衣机三段尚未补入。以后续接各户已保存版本。新项目先调查图纸。所有结果仅供复核，不能用于采购或施工。</p><article><b>4 号楼 · 四层</b>　<button onclick="desk.start()">打开4号楼四层</button> <button onclick="manageV(1)">新建独立练习副本</button> <button onclick="manageV()">备份与恢复</button> <button onclick="manageV(1)">另建干净样例</button> <button onclick="document.querySelector(&quot;#quick&quot;).open=true">使用说明</button>　仅两原户计入条件量 · 镜像独立对照</article><div class=bar>'+t.rows.map(x=>'<section><small>'+esc(x.ready?'既有采集与审核 · 可复算':'新导入 · 图纸调查')+'</small><h2>'+esc(x.name)+'</h2>'+esc(Object.values(x.selection).join(' · '))+'<p class=muted>'+x.versions+' 个版本　'+(x.versions?tm(x.time):'尚未运行')+'</p>'+(x.problem?'<span class=alert>'+esc(x.problem)+'</span>':'<button class=pri onclick="openP(\''+x.key+'\')">打开项目</button>')+' <button onclick="desk.recover(\''+x.key+'\')">资料与恢复</button></section>').join('')+'</div><article><details id=quick><summary>初次使用</summary>先点「打开4号楼四层」，左侧选配电箱回路，滚轮放大，空格查看原图。点击线路查看算式。修改时先预览，确认保存才会改变本机材料账。试改请先建立练习副本。</details><h2>开始前</h2>① 打开对应住户，核对图纸及范围。　② 开始核算，点击线路或设备看明细。　③ 确认变动后导出。<p>本机组件 '+(t.excel?'就绪':'缺失')+'　·　保存位置 '+esc(t.path)+'</p></article>')}
 function create(){show('<h1>新建调查项目</h1><article><p>只读取您选择的单层目录或文件。支持配套 DXF 与已采集 JSON。原始 DWG 可留档，需要另行导出可读资料。不要选取无关或未授权文件。</p>'+
 ['项目名称','楼栋','楼层','户型'].map((t,i)=>'<label>'+t+'　<input id=i'+i+'></label>').join('')+
 '<label>选文件 <input type=file multiple id=files accept=".dxf,.json,.dwg"></label><label>或目录 <input type=file webkitdirectory multiple id=dir></label><button class=pri onclick="save()">导入并保存</button></article>')}
@@ -59,7 +71,7 @@ await api('save');await openP(key)}
 async function openP(k){
 const next=await api('open',{key:k});key=k;version=null;s=next
 const captions={building:'楼栋',floor:'楼层',layout:'户型',dwelling:'住户',revision:'版本',project:'项目'}
-show(head()+'<article><h2>'+(s.ready?'确认算量范围':'确认调查范围 · 不生成工程量')+'</h2><div class=bar>'+Object.entries(s.selection).map(([n,v])=>'<label>'+esc(captions[n])+'　<select><option>'+esc(v)+'</option></select></label>').join('')+
+show(head()+'<article><h2>'+(s.ready?'确认算量范围':'确认调查范围 · 审核后按证据试算')+'</h2><div class=bar>'+Object.entries(s.selection).map(([n,v])=>'<label>'+esc(captions[n])+'　<select><option>'+esc(v)+'</option></select></label>').join('')+
 '<label>专业　<select><option>住宅强电</option></select></label></div><p class=muted>按项目固定来源选择，切换楼层或住户请返回项目页。结果可筛选回路。</p>'+
 s.linked.map((x,i)=>'<p>六源逐份与已审项目一致，可单独切换，不影响本项目调查。 <button onclick="openP(s.linked['+i+'].key)">打开原审核 '+esc(x.name)+'</button></p>').join('')+s.files.map(x=>'▤ '+esc(x)).join('　')+
 '<div class=alert>'+(s.ready?'毫米 · 已核六源和独立审核。按已审分量及图示件核算，未入账的系统行仅供核对。':'新项目不借用既有户型配置、默认规则或历史数量。')+'</div>'+
@@ -91,7 +103,7 @@ async function restore(id){
 if(!s.ready)return surveyed(await api('read',{version:id}))
 res=await api('result',{version:id});version=id;r=res.report;active='';tab=0;viewbox=null
 show('<header><button onclick="openP(key)">‹ 版本</button><b>'+esc(s.name)+'　'+esc(r.scope.floor)+'层 · '+esc(r.scope.dwelling)+'</b>　'+tm(res.index.time)+'　暂缓序号 '+esc(res.index.omit.join('、')||'无')+
-'<button class=push onclick="notes()">图纸语义与经验</button><button onclick="power()">下游研究</button><button class=pri onclick="deliver()">导出成果</button></header><div id=dest></div>'+
+'<button class=push onclick="notes()">图纸语义与经验</button><button onclick="desk.start(key)">核量工作台 · 最近版</button><button onclick="power()">下游研究</button><button class=pri onclick="deliver()">导出成果</button></header><div id=dest></div>'+
 '<div class=bar>'+Object.entries(r.totals).map(([n,v])=>'<section>'+esc(n)+' · '+esc(r.materials.find(x=>x.spec==n).unit)+'<div class=num>'+fmt(v)+'</div></section>').join('')+
 '<section>图示件 · 已计 / 观察<div class=num>'+res.index.counted+' / '+r.equipment.length+'</div></section></div>'+
 '<p>整户合计不随筛选改变 · 仅限已审核分量 · 非完整工程量　'+(r.delta?'较上次　图示件 '+(r.diff>0?'+':'')+r.diff+'　'+Object.entries(r.delta).map(([k,v])=>esc(k)+' '+fmt(v)).join('　'):'首次试算')+'</p>'+
@@ -106,11 +118,12 @@ function device(sheet,id){
   const ds=r.equipment.filter(d=>parts(d).some(([a,b])=>a===sheet&&b===id))
   return ds.length===1?ds[0]:null
 }
+function selectedLine(l){return active&&l.sheet===active.sheet&&(l===active||l.peers?.includes(active.edge))}
 function link(x){
-  return (x.device&&device(x.sheet,x.device))||r.lines.find(l=>l.sheet===x.sheet&&l.edge===x.edge)
+  return (x.device&&device(x.sheet,x.device))||r.lines.find(l=>l.sheet===x.sheet&&(x.members||[x.edge]).includes(l.edge))
 }
 function bound(d,x){
-  return d.id?device(x.sheet,x.device)===d:d.edge===x.edge&&d.sheet===x.sheet
+  return d.id?device(x.sheet,x.device)===d:(x.members||[x.edge]).includes(d.edge)&&d.sheet===x.sheet
 }
 function rows(d){return r.materials.filter(x=>match(x)&&bound(d,x))}
 let chosen=null,targets=[]
@@ -206,8 +219,8 @@ if(!xs.length)return
 viewbox=[Math.min(...xs)-550,Math.min(...ys)-550,Math.max(...xs)-Math.min(...xs)+1100,Math.max(...ys)-Math.min(...ys)+1100]}
 $('map').innerHTML='<polygon fill="none" stroke="#647d8c" stroke-width="18" stroke-dasharray="80 40" points="'+r.line_scope.map(p=>Number(p[0])+','+(-p[1])).join(' ')+'"/>'+r.rooms.map(p=>'<text x="'+Number(p.local[0])+'" y="'+(-p.local[1])+'" font-size="260" text-anchor="middle" fill="#bfd3df">'+esc(p.value)+'</text>').join('')+
 lines().map(l=>{
-let color=l===active?focus:state(l)[1]
-return '<polyline data-id="'+(mapped.push(l)-1)+'" points="'+l.local.map(p=>Number(p[0])+','+(-p[1])).join(' ')+'" fill="none" stroke="'+color+'" stroke-width="'+(l===active?6:3)+'" vector-effect="non-scaling-stroke"/>'}).join('')+
+let color=selectedLine(l)?focus:state(l)[1]
+return '<polyline data-id="'+(mapped.push(l)-1)+'" points="'+l.local.map(p=>Number(p[0])+','+(-p[1])).join(' ')+'" fill="none" stroke="'+color+'" stroke-width="'+(selectedLine(l)?6:3)+'" vector-effect="non-scaling-stroke"/>'}).join('')+
 devices().map(d=>{
 let point=projection(d)[2]
 if(!point)return ''
@@ -224,5 +237,7 @@ let a=await api(action,{id,content:$('content')?.value,reviewer:$('author')?.val
 extra('<h2>图纸原文与本地经验</h2><p>离线规则建议。仅勾选同源同主题，记录不改变任何计量或审批。</p><input id=author placeholder=记录人> <input id=content placeholder=经验及适用条件> <button onclick="notes(\'confirm\')">确认所选经验</button>'+
 a.history.map(h=>'<p>'+esc(h.content+' · '+h.reviewer+' · '+h.status)+(h.status=='有效'?'<button onclick="notes(\'revoke\','+Number(h.id)+')">撤销</button>':'')+'</p>').join('')+
 a.rows.map((x,i)=>'<label class=row><input type=checkbox name=check value='+i+'>'+esc(x.title+'　'+x.sheet+' · '+x.state)+'<p>'+esc(x.text)+'</p><small>'+esc(x.reason)+' '+esc(a.hints[i].map(y=>y.content+' '+y.reason).join('；'))+'</small></label>').join(''))}
+<!--INTAKE-->
+<!--REVIEW-->
 home()
 </script></html>

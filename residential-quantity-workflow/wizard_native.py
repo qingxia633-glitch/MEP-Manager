@@ -4,7 +4,8 @@ import math
 import re
 
 from cad_capture import _polygon_markers, wire_area
-from cad_dxf import Drawing, first, num, point, vertices
+from wizard_units import drawing
+from cad_dxf import first, num, point, vertices
 from contacts import CONTACT_EPSILON as EPS, residual
 from project_atlas import _contains, classify, _level
 from project_legend import material, symbols
@@ -36,6 +37,11 @@ def accepts_floor(text, floor):
 
 
 def position(p, rect):
+    if len(rect)>4:
+        from cad_capture import area
+        if any(residual(p[:2],[a,b])[0]<=EPS for a,b in pairwise(rect+rect[:1])):
+            return "boundary"
+        return "inside" if area(p,{"inside":rect})=="inside" else "outside"
     for x,low,high in zip(p[:2],map(min,*rect),map(max,*rect)):
         if x<low-EPS or x>high+EPS:
             return "outside"
@@ -60,7 +66,7 @@ def _rect(r):
     return poly
 
 
-def _view(db,sheet,selection,handles):
+def _view(db,sheet,selection,handles,*,walls=None):
     inserts = [h for h in handles if first(db.raw[h],0)=="INSERT"]
     candidates = []
     for h in inserts:
@@ -78,8 +84,14 @@ def _view(db,sheet,selection,handles):
     frame = {k:sheet[k] for k in ("source","sheet","sha256","revision","project",
                                  "project_number","discipline","unit")}
     frame.update(selection,**tr,instance=h)
-    rects = {k:_rect(db.raw[k]) for k in db.members(definition,"LWPOLYLINE")
-             if re.search(r"(?:^|[-_$])户界$",first(db.raw[k],8))}
+    if hasattr(db,"native_cm"):
+        frame.update(source_unit=sheet["unit"],unit="mm")
+    if walls:
+        from wizard_walls import outlines
+        rects=outlines(db,definition,walls)
+    else:
+        rects = {k:_rect(db.raw[k]) for k in db.members(definition,"LWPOLYLINE")
+                 if re.search(r"(?:^|[-_$])户界$",first(db.raw[k],8))}
     k,poly = one(((k,p) for k,p in rects.items() if position(marker["local"],p)=="inside"),
                  "包含所选标记的显式户界")
     require(len([m for m in markers if position(m["local"],poly)!="outside"])==1 and
@@ -101,11 +113,11 @@ def _view(db,sheet,selection,handles):
                 rooms=[m for m in rooms if position(m["local"],poly)=="inside"],devices=devices)
 
 
-def _align(db,views,axes):
+def _align(db,views,axes,*,perimeter=None):
     base = views["定位"]
     block = base["frame"]["definition"]
-    common = []
-    for h in db.members(block,"LWPOLYLINE"):
+    common = perimeter or []
+    for h in ([] if perimeter else db.members(block,"LWPOLYLINE")):
         r = db.raw[h]
         if not re.search("WALL|墙",first(r,8),re.I) or first(r,70,"0")!="0" or any(map(float,r.get("42",[]))):
             continue
@@ -130,7 +142,7 @@ def _align(db,views,axes):
         if sym["state"]!="inside":
             continue
         aliases={}
-        for name in ("动力","楼层"):
+        for name in (("动力",) if perimeter else ("动力","楼层")):
             target = one((v for v in views[name]["devices"] if v["state"]=="inside"
                           and v["signature"]==sym["signature"] and v["definition"]==sym["definition"]
                           and v["layer"]==sym["layer"] and math.dist(sym["local"],v["local"])<=EPS),
@@ -139,7 +151,9 @@ def _align(db,views,axes):
         supports=[c["axis"] for c in common if residual(sym["local"],[
             p[:2] for p in c["witness"]["location"][2:]])[0]<=EPS]
         devices.append(dict(sym,aliases=aliases,axes=supports,installation=None,physical_port=None))
-    for name in ("动力","楼层"):
+        if perimeter:
+            devices[-1]["perimeter"]=[c["axis"] for c in common]
+    for name in (("动力",) if perimeter else ("动力","楼层")):
         require(devices and len(devices)==len({tuple(v["aliases"][name]["native_reference"]) for v in devices})
                 ==sum(v["state"]=="inside" for v in views[name]["devices"]),"设备视图有竞争或缺失")
     return devices,common,transforms
@@ -262,10 +276,13 @@ def _legend(devices,table,issues):
     return selected
 
 
-def observe(root,draft,sheets):
+def observe(root,draft,sheets,*,devices_only=False,wall_review=False):
     p=draft["project"]
     source=p["sources"]["electric"]
-    db=Drawing(root/source["file"],source["sha256"])
+    db=drawing(root/source["file"],source["sha256"])
+    from wizard_evidence import survey_fields,wall_identities
+    survey_fields(db)
+    wall_identities(root,p["sources"])
     require(not db.issues,"存在未解代理、编码或布局问题")
     handles={}
     notes={}
@@ -291,10 +308,17 @@ def observe(root,draft,sheets):
                 if suffix:
                     require(accepts_floor(suffix,selection["floor"]),"标题附注楼层与选择冲突")
     require(len(set().union(*handles.values()))==sum(map(len,handles.values())),"图幅对象重复归属")
+    if wall_review:
+        from wizard_walls import reviewed_symbols
+        return reviewed_symbols(db,draft,sheets,handles,notes)
     views={k:_view(db,sheets[k],selection,handles[k]) for k in ("定位","动力","楼层")}
     devices,walls,registration=_align(db,views,draft["axes"])
     issues = ["边界图符未计入 "+v["model"] for v in views["定位"]["devices"] if v["state"]=="boundary"]
-    lines=_lines(db,views["动力"],handles["动力"],p["settings"]["layers"]["wire"],issues)
+    if devices_only:
+        issues.append("线路图层、原始归属或前缀未核实，仅调查独立设备")
+        lines=[]
+    else:
+        lines=_lines(db,views["动力"],handles["动力"],p["settings"]["layers"]["wire"],issues)
     legend=_legend(devices,[r for r in draft["atlas"]["legend"] if
                     r["source"]==source["file"] and r["sheet"]==sheets["图例"]["sheet"]],issues)
     links,rows=_schedule(db,notes,handles,sheets,selection,devices,lines,issues)

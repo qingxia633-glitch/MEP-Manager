@@ -54,13 +54,13 @@ def _finish(draft):
     return draft
 
 
-def initialize(root,selection):
+def initialize(root,selection,*,normalize_cm=None):
     from project_atlas import scan
     fields(selection,"building floor layout")
     require(all(isinstance(v,str) and v==v.strip() and v and v.isprintable()
                 for v in selection.values()),"empty or invalid selection")
     paths,files=_inputs(root)
-    atlas=scan(paths,**selection)
+    atlas=scan(paths,**selection,normalize_cm=normalize_cm)
     require({f["name"]:f["sha256"] for f in atlas["files"]}==
             {f["name"]:f["sha256"] for f in files},"scan input mismatch")
     proposed=suggest(paths,files,atlas,selection)

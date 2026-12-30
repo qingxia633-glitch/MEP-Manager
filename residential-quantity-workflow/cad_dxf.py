@@ -121,7 +121,7 @@ def _handle(value):
 
 
 class Drawing:
-    def __init__(self, source, pin):
+    def __init__(self, source, pin, *, allow_cm=False):
         data = Path(source).read_bytes()
         require(hashlib.sha256(data).hexdigest()==pin,"changed drawing, recapture required")
         self.raw, self.decoded, self.defs = {}, {}, {}
@@ -173,7 +173,7 @@ class Drawing:
                 self.issues.add((h,"encoding_loss"))
             self.ch[self.owner(h)].append(h)
         require(not section and header.get("$ACADVER")=="AC1018"
-                and header.get("$DWGCODEPAGE")=="ANSI_936" and header.get("$INSUNITS") in ("0","4"),
+                and header.get("$DWGCODEPAGE")=="ANSI_936" and header.get("$INSUNITS") in (("0","4","5") if allow_cm is True else ("0","4")),
                 "only AC1018/ANSI_936, mm by title and settings")
         self.header = header
         self.model = self.defs["*MODEL_SPACE"]
