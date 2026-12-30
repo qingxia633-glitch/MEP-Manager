@@ -73,7 +73,8 @@ def folder(root,key):
 
 def checked(root):
     spec=load(root/'project-card.json')
-    require(spec['version']==1 and inputs(root/'inputs')==spec['sources'],'来源已变，请重新导入并核查')
+    require(spec['version']==1,'旧项目格式不兼容，请新建并导入原图')
+    require(inputs(root/'inputs')==spec['sources'],'来源已变，请重新导入并核查')
     if spec['ready']:
         require(inputs(root/'evidence')==spec['evidence'],'审核资料已变化，不能沿用旧凭证')
     return spec
@@ -147,6 +148,8 @@ def view(book):
         legend=index['legend'].get(r['model'],{})
         r['mount']=[x[1] for x in legend.get('installation',[]) if len(x)>=2]
     report['line_scope']=index['plans'][scope['layout']]
+    from review_routes import associate
+    associate(lines,sp['events'],report['materials'])
     report['events']=sp['events']
     report['lines']=lines
     report['rooms']=[x for x in index['rooms'].get(scope['sheet'],[])if x.get('area')==scope['layout']]
@@ -280,21 +283,218 @@ def restored(root,version):
         VERIFIED.add(key)
     return book,record,spec
 
+
+DRAWINGS = {}
+
+
+def safe_child(p):
+    require(not p.is_symlink() and not p.is_junction() and p.resolve()==p.absolute(),'目录已重定向，请核对原始位置')
+    return p
+
+
+def get_drawing(root,spec,book,progress):
+    from review_cad import scan
+    idx = load(book/'source_index.json')
+    sc = load(book/'space.json')['scope']
+    require(sc['dwelling']==idx['dwelling'],'住户范围不符')
+    pin = key_of([spec['sources'],{k:v for k,v in sc.items() if k not in ('layout','panel','panel_ref','dwelling')},
+                  {k:v for k,v in idx.items() if k not in ('panel_link','scope','dwelling')}])
+    if pin not in DRAWINGS:
+        progress('展开图块、图框、设备和原始区间')
+        drawing = scan(root/'inputs',book)
+        require(checked(root)==spec,'原始资料已变')
+        DRAWINGS[pin] = drawing
+    drawing = DRAWINGS[pin]
+    return drawing
+
+
+def prepare(keys,progress,cancel):
+    # Independent read-only source verification overlaps the CAD scan. No user changes.
+    from concurrent.futures import ThreadPoolExecutor
+    require(type(keys) is list and 0<len(keys)<=4 and len(set(keys))==len(keys),'请选择有效楼层项目')
+    jobs=[]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for k in keys:
+            root=folder(DATA,k)
+            versions=history(root)
+            if not versions:
+                continue
+            v=versions[0]['id']
+            jobs.append(pool.submit(restored,root,v))
+            if not DRAWINGS and len(jobs)==1:
+                book=folder(root/'history',v)/'book'
+                reviewed_package(book,versions[0]['receipt'])
+                jobs.append(pool.submit(get_drawing,root,checked(root),book,progress))
+        for f in jobs:
+            f.result()
+            require(not cancel.is_set(),'核对已停止，保留原版')
+    return {}
+
+
+def review_home(d,progress,cancel):
+    from review_routes import make
+    root = folder(DATA,d['key'])
+    mirror = d['mirror']
+    require(type(mirror)is bool,'请指定原户或镜像')
+    progress('核对最近版本与独立原图底账')
+    spec = checked(root)
+    if not history(root) and d['action']=='workspace':
+        calculate(root,spec,[],progress,cancel)
+    version = history(root)[0]['id']
+    book,rec,_ = restored(root,version)
+    require(spec['ready'] is True,'仅已审核项目可进入')
+    report = view(book)
+    drawing = get_drawing(root,spec,book,progress)
+    decision = None
+    if 'extension.json' in spec['evidence']:
+        decision = load(root/'evidence/extension.json')
+        require(decision['scope']==key_of(report['scope']) and decision['source']==spec['sources']['E.dxf'],
+                '补充依据与住户或原图不一致')
+    rev = safe_child(root/('镜像记录' if mirror else '核量记录'))
+    records = []
+    if rev.exists():
+        for i,p in enumerate(sorted(rev.glob('[0-9]*'))):
+            require(p.name==f'{i+1:08d}','核量历史缺号')
+            raw = load(safe_child(p)/'change.json')
+            digest = raw.pop('digest')
+            require(raw['scope']==key_of(spec) and raw['mirror'] is mirror and
+                    raw['parent']==(records[-1]['digest'] if records else None) and key_of(raw)==digest,
+                    '手工调整链断裂，未覆盖数据。请恢复核量记录副本')
+            records.append(dict(raw,digest=digest))
+    active = records[-1] if records else dict(actions=[],future=[],digest=None)
+    token = key_of([mirror,key_of(spec),version,active['digest']])
+    h = make(report,drawing,mirror,decision,active['actions'])
+    if d['action']!='workspace':
+        require(d['revision']==token,'已有新版，请重新打开后核对')
+    if d['action'] in ('preview_change','apply_change'):
+        actions,future = list(active['actions']),list(active['future'])
+        edit = d['edit']
+        if edit['op']=='undo':
+            require(actions,'没有可撤销的操作')
+            future.append(actions.pop())
+        elif edit['op']=='redo':
+            require(future,'没有可恢复的操作')
+            actions.append(future.pop())
+        else:
+            if edit['op']=='apply':
+                require(decision and not mirror,'无本户补充裁定')
+                edit = dict(edit,digest=key_of(decision))
+            actions.append(edit)
+            future = []
+        updated = make(report,drawing,mirror,decision,actions)
+        preview = dict(before=h['totals'],after=updated['totals'],delta=changes(updated['totals'],h['totals']),
+                       simulation=updated['simulation'],previous=h['simulation'],count=rec['counted'])
+        proof = key_of([token,actions,future,preview])
+        if d['action']=='preview_change':
+            return dict(preview,proof=proof)
+        require(d['proof']==proof,'请先预览本次调整')
+        entry = dict(actions=actions,future=future,parent=active['digest'],scope=key_of(spec),mirror=mirror,
+                     version=version,time=time.time(),preview=proof,edit=edit)
+        active = dict(entry,digest=key_of(entry))
+        with publish(rev/f'{len(records)+1:08d}') as stage:
+            write(stage/'change.json',active)
+            require(not cancel.is_set() and checked(root)==spec and history(root)[0]['id']==version,
+                    '已取消或来源更新，上一版保留')
+        records.append(active)
+        h = updated
+        token = key_of([mirror,key_of(spec),version,active['digest']])
+    h.update(key=root.name,version=version,revision_id=token,count=rec['counted'],
+             canRedo=bool(active['future']),log=[dict(time=r['time'],edit=r['edit']) for r in records])
+    return h
+
+
+def desk(d,progress,cancel):
+    if d['action']=='rescan':
+        require(1<=len(d['homes'])<=4,'请选择实际核查住户')
+        from review_cad import audit
+        records=[]
+        for ref in d['homes']:
+            h=review_home(dict(ref,action='rescan'),progress,cancel)
+            v=next(v for v in h['drawing']['views'] if v['sheet']==ref['sheet'])
+            routes=[r for r in h['routes'] if r['sheet']==v['sheet']]
+            expected={l['id'] for l in v['lines'] if l['branch_area']==h['scope']['layout']}
+            mapped=[l['id'] for r in routes for l in r['segments']]
+            visible=ref['visible']
+            require(set(mapped)==expected and set(visible)<=expected,'底账与住户绑定有冲突，请重开')
+            differences=audit(v,[l['id'] for l in v['lines'] if l['id'] not in expected]+visible)
+            records.append(dict(uid=h['uid'],missed=differences,source=len(expected),
+                                initial=[r['id'] for r in routes if r['missing']]))
+        return dict(records=records)
+    if d['action'] in ('workspace','preview_change','apply_change'):
+        h = review_home(d,progress,cancel)
+        if 'drawing' in h and d.get('known')==h['drawing']['dxf']:
+            del h['drawing']
+        return h
+    parent = safe_child(BUNDLE/'核量导出')
+    if d['action']=='locate_export':
+        p = folder(parent,d['destination'])
+        require((p/'版本.json').is_file(),'交付不存在')
+        os.startfile(p)
+        return {}
+    require(1<=len(d['homes'])<=4,'请选择导出住户')
+    homes = [review_home(dict(i,action='review_export'),progress,cancel) for i in d['homes']]
+    require(len({h['uid'] for h in homes})==len(homes),'不能重复导出同户')
+    target = folder(parent,secrets.token_hex(8))
+    with publish(target) as stage:
+        progress('生成分级计算书和离线核图包')
+        try:
+            from review_delivery import export as reviewed_export
+            reviewed_export(stage,homes)
+        except ImportError as e:
+            raise ValueError('缺少 Excel 依赖，请核对随附环境') from e
+        write(stage/'版本.json',dict(homes=d['homes'],formal=None))
+        require(not cancel.is_set(),'导出已取消')
+    return dict(destination=target.name,path=str(target))
+
+
+def inspect_card(root,ready):
+    try:
+        s = checked(root)
+        require(s['version']==1 and s['ready'] is ready,'版本或项目类型不匹配')
+        require(s['name'] and isinstance(s['selection'],dict),'缺少项目名称或范围')
+        h = history(root)
+        return dict(key=root.name,name=s['name'],selection=s['selection'],ready=ready,
+                    time=h[0]['time']if h else (root/'project-card.json').stat().st_mtime,versions=len(h))
+    except Exception as exc:
+        cause = ('记录不是有效 JSON' if isinstance(exc,json.JSONDecodeError) else
+                 '项目字段缺失或旧版格式' if isinstance(exc,(KeyError,TypeError)) else message(exc))
+        return dict(key=root.name,name='需修复 · '+root.name[:6],selection={},ready=False,
+                    versions=0,time=0,problem=cause,source=ready)
+
+
+def recover(d):
+    base = DATA if d.get('source') else RUNS
+    root = folder(base,d['key'])
+    if d['action']=='show_root':
+        os.startfile(root)
+        return {}
+    # Only a new local copy of the selected files. Never repair in place.
+    card = load(root/'project-card.json')
+    ver = card.get('version')
+    if d['action']=='inspect_copy':
+        return dict(name=card.get('name'),version=ver,inputs=sorted(card.get('sources',{})),
+                    note='恢复为新调查副本。既有审核、材料与个人记录留在原项目，不转移。')
+    require(d.get('confirm') is True and ver==1,'原版本不兼容，请新建并重新选择图纸')
+    src = folder(RUNS,d['draft'])/'inputs' if d.get('draft') else root/'inputs'
+    require(inputs(src)==card['sources'],'所选资料与历史版本不同，请另建项目')
+    new = folder(RUNS,secrets.token_hex(8))
+    with publish(new) as stage:
+        shutil.copytree(src,stage/'inputs')
+        write(stage/'project-card.json',dict(name=str(card['name'])+' · 调查副本',version=1,ready=False,
+              sources=card['sources'],selection={k:card['selection'][k] for k in ('building','floor','layout')}))
+        checked(stage)
+    return dict(key=new.name)
+
+
 def catalog():
     rows=[]
     for base in (DATA,RUNS):
         if not base.is_dir():continue
         for p in base.iterdir():
             if not re.fullmatch('[0-9a-f]{16}',p.name):continue
-            root=folder(base,p.name)
-            if not (root/'project-card.json').is_file():continue
-            try:
-                s=load(root/'project-card.json')
-                h=history(root)
-                rows.append(dict(key=p.name,name=s['name'],selection=s['selection'],ready=base==DATA,
-                                 time=h[0]['time']if h else (root/'project-card.json').stat().st_mtime,versions=len(h)))
-            except (OSError,ValueError,KeyError,TypeError):
-                rows.append(dict(key=p.name,name='项目记录损坏',time=0,selection={},ready=False,versions=0))
+            if p.is_symlink() or p.is_junction(): continue
+            if not (p/'project-card.json').exists() and (p/'draft.json').is_file():continue
+            rows.append(inspect_card(p,base==DATA))
     return sorted(rows,key=lambda r:-r['time'])
 
 
@@ -314,6 +514,10 @@ def project(d):
     if not (root/'project-card.json').exists():
         require(base==RUNS and d['action']=='save','请先完成导入')
         data=load(root/'draft.json')
+        for name in ('building','floor','layout'):
+            if name in d:
+                require(isinstance(d[name],str) and d[name].strip(),'请核对图纸范围')
+                data['selection'][name]=d[name].strip()
         write(root/'project-card.json',dict(data,sources=inputs(root/'inputs')))
     s=checked(root)
     require(s['ready']==(base==DATA),'项目类型不正确')
@@ -322,8 +526,18 @@ def project(d):
 
 def dispatch(d,progress,cancel):
     action=d['action']
+    if action=='prepare':return prepare(d['keys'],progress,cancel)
     if action=='list':return dict(rows=catalog(),excel=excel_ready(),path=str(BUNDLE))
     if action=='create':return create(d)
+    if action in ('workspace','preview_change','apply_change','review_export','locate_export','rescan'):
+        return desk(d,progress,cancel)
+    if action in ('show_root','inspect_copy','copy_project'):
+        return recover(d)
+    if action=='detect':
+        from wizard_intake import detect
+        draft=folder(RUNS,d['key'])
+        require((draft/'draft.json').is_file() and not (draft/'project-card.json').exists(),'请先新建调查副本')
+        return detect(draft/'inputs')
     root,s=project(d)
     if action in ('open','save'):
         linked=[]
@@ -337,25 +551,8 @@ def dispatch(d,progress,cancel):
         os.startfile(root)
         return {}
     if not s['ready']:
-        from wizard import preview,survey
-        source=root/'inputs'
-        progress('识别图纸 · 查找图框和项目依据')
-        if action=='preview':return preview(source,s['selection'])
-        if action=='read':
-            result=read_survey(folder(root/'history',d['version']),s)
-            review=result['review']
-            fresh=survey(source,s['selection'],review['token'],review['answers'],review['reviewer'] or '')
-            require(fresh['status']=='surveyed' and key_of(fresh)==key_of(result),'调查重放不一致')
-            return fresh
-        require(action=='survey','新资料先完成图纸调查，不沿用其他住户的审核')
-        result=survey(source,s['selection'],d['token'],d['answers'],d['reviewer'])
-        if result.get('status')=='surveyed':
-            run=folder(root/'history',secrets.token_hex(8))
-            with publish(run)as stage:
-                require(checked(root)==s and not cancel.is_set(),'已取消或来源已变化')
-                write(stage/'survey.json',result)
-                write(stage/'index.json',dict(time=time.time(),inputs=key_of(s),survey=key_of(result)))
-        return result
+        from wizard_intake import dispatch as intake
+        return intake(root,s,d,progress,cancel)
     if action=='run':
         progress('核对最近一次设备选择')
         return calculate(root,s,selections(root,d),progress,cancel)
@@ -435,6 +632,13 @@ def message(e):
     return '未能完成。请检查资料、版本、剩余磁盘空间及依赖。未授予新数量。'
 
 
+def page_bytes():
+    doc=PAGE.read_bytes()
+    for key,file in [('INTAKE','intake.html'),('REVIEW','review.js')]:
+        doc=doc.replace(('<!--'+key+'-->').encode(),(HERE/file).read_bytes())
+    return doc
+
+
 class Window(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
 
@@ -449,7 +653,7 @@ class Window(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        if self.path=='/' and self.headers.get('Host')==self.server.host:self.send(PAGE.read_bytes(),True)
+        if self.path=='/' and self.headers.get('Host')==self.server.host:self.send(page_bytes(),True)
         else:self.send_error(404)
 
     def do_POST(self):

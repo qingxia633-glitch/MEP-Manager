@@ -1,0 +1,99 @@
+// Six-source intake, injected into the local trial page.
+let intakeResult
+function create(){
+ show('<h1>新建算量项目</h1><article><p>只复制本次选择的文件。请选电气图册、建筑剖面、结构层表、独立复核层表四份中文毫米 DXF，以及建筑平面和户型详图两份墙体采集 JSON。</p>'+
+ '<p class=muted>支持 AC1018 与明确的模型空间图签。DWG 可登记文件头，请在授权 CAD 环境先行转换。外参需一并处理。</p>'+
+ '<label>项目名称 <input id=i0 maxlength=100 placeholder="可留空，按首份文件命名"></label>'+
+ '<label>选择文件 <input type=file multiple id=files accept=".dxf,.json,.dwg"></label>'+
+ '<label>或选择同层目录 <input type=file webkitdirectory multiple id=dir></label>'+
+ '<button class=pri onclick="save()">导入并识别范围</button> <button onclick="home()">返回</button></article>')
+}
+async function save(){
+ const files=[...$('files').files,...$('dir').files]
+ if(!files.length||files.some(f=>f.webkitRelativePath.split('/').length>2||!/[.](dwg|dxf|json)$/i.test(f.name)))return alert('请只选择同层的 DXF、DWG 或采集 JSON')
+ key=(await api('create',{name:$('i0').value.trim()||files[0].name,building:'待选',floor:'待选',layout:'待选'})).key
+ abort=new AbortController()
+ try{for(const f of files){waiting('正在复制 '+f.name,true);await send({},f)}}finally{abort=null}
+ const a=await api('detect')
+ show('<h1>确认新项目范围</h1><article>'+display(a.issues)+'<p>识别到唯一选项时已填入。请对照原图确认楼栋、楼层和户型。</p>'+
+ [['building','楼栋'],['floor','楼层'],['layout','户型']].map(([n,t],i)=>
+ '<label>'+t+' <input id=i'+(i+1)+' value="'+esc(a[n])+'" list=pick'+i+'><datalist id=pick'+i+'>'+
+ a.options[n].map(x=>'<option value="'+esc(x)+'">').join('')+'</datalist></label>').join('')+
+ '<p class=muted>本次调查一个住户。多户请分别导入。缺少技术资料时可先看待核清册。</p>'+
+ '<button class=pri onclick="intakeSave()">保存并调查</button> <button onclick="create()">重新选择资料</button></article>')
+}
+async function intakeSave(){
+ const data={building:$('i1').value.trim(),floor:$('i2').value.trim(),layout:$('i3').value.trim()}
+ if(!Object.values(data).every(Boolean))return alert('请补全三个范围选项')
+ await api('save',data)
+ await openP(key)
+ await preview()
+}
+async function preview(){
+ answers=await api('preview')
+ const a=answers
+ $('wiz').innerHTML='<article><h2>图纸调查 · '+a.sheets.length+' 个图幅</h2>'+
+ a.files.map(x=>esc(x.name)).join('　')+display(a.issues)+display(a.pending)+
+ '<p>原始记录　自动确定 '+(a.counts.determined||0)+'　候选 '+(a.counts.candidate||0)+'　冲突 '+(a.counts.conflict||0)+'　缺件 '+(a.counts.missing||0)+'</p>'+
+ '<button onclick="review(true)">'+(a.issues.length?'保存调查及待核清册':'仅自动识别 · 试算无竞争图示件')+'</button>'+
+ (a.questions.length?'<h2>中文复核</h2><p>仅确认本户本批图纸。冲突对象单独暂缓，不自动采纳。</p>'+
+ a.questions.map((q,i)=>'<label class=row><b>'+esc(q.title)+'</b> <select id=q'+i+'><option value="">待核</option>'+
+ q.options.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.label)+'</option>').join('')+'</select><p>'+esc(q.detail)+'</p></label>').join('')+
+ '<input id=reviewer placeholder=审核人> <button class=pri onclick="review()">确认调查并试算</button> <button onclick="preview()">撤销本页选择</button>':'')+
+ '</article>'+display(a.display)
+ $('wiz').scrollIntoView()
+}
+async function review(auto=false){
+ const choice={}
+ if(!auto)answers.questions.forEach((q,i)=>{if($('q'+i).value)choice[q.id]=$('q'+i).value})
+ const z=await api('survey',{token:answers.token,answers:choice,reviewer:auto?'':$('reviewer').value.trim()})
+ surveyed(z)
+}
+function intakeMap(z){
+ if(!z.space)return ''
+ const poly=z.space.views['定位'].polygon,x=poly.map(p=>p[0]),y=poly.map(p=>p[1])
+ const w=Math.max(...x)-Math.min(...x),h=Math.max(...y)-Math.min(...y),m=Math.max(w,h)*.08
+ function coords(p){return p.map(([a,b])=>a+','+(-b)).join(' ')}
+ return '<article><h2>户内核图</h2><p>三图配准后的图符和动力原线。绿色已计，橙色待核。点击图元看明细。</p>'+
+ '<svg style="display:block;width:100%;height:42vh;background:#eef5f7" viewBox="'+[Math.min(...x)-m,-Math.max(...y)-m,w+2*m,h+2*m].join(' ')+'">'+
+ '<polygon fill="#fff" stroke="#77969b" stroke-width="15" points="'+coords(poly)+'"/>'+
+ [...z.lines,...z.devices].map((p,i)=>{
+  let h=p.native_reference.at(-1),color=z.ledger.some(e=>e.native_reference.at(-1)==h)?'#0b7169':'#b95019'
+  let [a,b]=p.world?p.local[0]:p.local
+  return '<g style="cursor:pointer" onclick="intakeFocus('+i+')">'+(p.world?'<polyline fill="none" stroke="'+color+'" stroke-width="68" points="'+coords(p.local)+'"/>':
+  '<circle cx="'+a+'" cy="'+(-b)+'" r="120" fill="'+color+'"/><text x="'+(a+150)+'" y="'+(-b-140)+'" font-size="180">'+esc(p.model)+'</text>')+'</g>'
+ }).join('')+'</svg><div id=intakeFocus></div></article>'
+}
+function intakeFocus(i){
+ const z=intakeResult,obj=[...z.lines,...z.devices][i],h=obj.native_reference.at(-1)
+ const rows=z.ledger.filter(e=>e.native_reference.at(-1)==h)
+ $('intakeFocus').textContent=[obj.sheet,h,obj.model||obj.circuit||'待核',rows.length?rows.map(e=>e.spec+' '+e.quantity+e.unit+' '+e.formula).join('，'):'未入账，查阅待核项'].join(' · ')
+}
+function surveyed(z){
+ intakeResult=z
+ version=z.id
+ const entries=z.request?.components||[],canChange=z.request?.basis==='reviewed_graphics'
+ $('wiz').innerHTML='<article><h2>'+(z.ledger?.length?'已生成条件分量':'仅调查 · 未取得材料量')+'</h2>'+
+ '图示设备 '+z.devices.length+'　原线 '+z.lines.length+'　系统行 '+z.rows.length+'　材料分量 '+(z.ledger?.length||0)+
+ '<p>仅供图示核量。竖向、留白补线、共管及预留不计。完整回路 0，正式量和采购量未签发。</p>'+
+ (z.ledger?'<button class=pri onclick="intakeExport()">导出 Excel 及核图包</button> ':'')+
+ '<button onclick="preview()">重新审核</button> <button onclick="openP(key)">返回版本列表</button><div id=intakeOut></div></article>'+
+ intakeMap(z)+(entries.length?'<article><h2>条件材料分量</h2>'+entries.map((e,i)=>{
+ const r=z.ledger.find(v=>v.id==e.id)
+ return '<div class=row><b>'+esc(e.spec)+'</b>　'+esc([e.sheet,e.circuit,e.native_reference.at(-1)].filter(Boolean).join(' · '))+'　'+
+ (r?esc(r.quantity+' '+r.unit+'　'+r.formula):'已暂缓')+(canChange?' <button onclick="intakeToggle('+i+')">'+(r?'暂缓':'恢复')+'</button>':'')+'</div>'
+ }).join('')+'</article>':'')+
+ '<article><h2>待核及缺项</h2>'+display(z.issues)+display(z.pending)+'</article><details><summary>查看图纸调查原文</summary>'+display(z.display)+'</details>'
+ $('wiz').scrollIntoView()
+}
+async function intakeToggle(i){
+ const z=intakeResult,id=z.request.components[i].id
+ if(!confirm('以当前查看的版本为基础，另存一版。历史记录保持不变，继续吗？'))return
+ const omit=z.omit.includes(id)?z.omit.filter(k=>k!==id):[...z.omit,id]
+ surveyed(await api('survey',{token:z.review.token,answers:z.review.answers,reviewer:z.review.reviewer,omit}))
+}
+async function intakeExport(){
+ const out=await api('intake_export',{version:intakeResult.id})
+ $('intakeOut').innerHTML='<p>'+esc(out.path)+'</p><button id=intakeOpen>打开导出目录</button>'
+ $('intakeOpen').onclick=()=>api('open_export',{version:intakeResult.id,destination:out.destination,receipt:out.receipt})
+}

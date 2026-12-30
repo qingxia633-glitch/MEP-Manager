@@ -6,7 +6,7 @@ import re
 from dwelling_input import floors, verify_table
 from init_project import initialize, _inputs
 from project_atlas import _level, _KEYS, _norm
-from cad_dxf import Drawing, first, point
+from cad_dxf import Drawing, first, point, _records
 from project_fields import level_rows
 from project_fields import SOURCES, LABELS, TABLES
 from residential_identity import description
@@ -17,7 +17,7 @@ from wizard_native import role, accepts_floor, position, hit, observe
 VERSION = "residential-survey/1"
 
 
-def preflight(project, *, choice_roles=()):
+def preflight(project, *, choice_roles=(), devices_only=False):
     """Report missing and mistyped *survey* dependencies together."""
     issues=[]
     def mapping(value):
@@ -29,7 +29,7 @@ def preflight(project, *, choice_roles=()):
     settings=mapping(project.get("settings"))
     sources=mapping(project.get("sources"))
     for group,keys in ((settings,("building","floor","project_number","revision")),
-                       (mapping(settings.get("layers")),("frame","device","wire"))):
+                       (mapping(settings.get("layers")),("frame","device") if devices_only else ("frame","device","wire"))):
         for key in keys:
             if not text(group.get(key)):
                 issues.append(LABELS[key]+"缺失、竞争或类型错误")
@@ -52,6 +52,42 @@ def preflight(project, *, choice_roles=()):
     return issues
 
 
+def _table_objects(path, db):
+    """A model definition pair in BLOCKS does not belong to the table in ENTITIES."""
+    section=None
+    pair=[]
+    active=None
+    body=[]
+    for r in _records(path.read_bytes()):
+        kind=first(r,0)
+        if kind=="SECTION":
+            section=first(r,2)
+        elif kind=="ENDSEC":
+            require(active is None,"模型定义未闭合")
+            section=None
+        elif kind in ("BLOCK","ENDBLK"):
+            require(section=="BLOCKS" and len(r.get("330",[]))==1,"模型定义所在节或归属错误")
+            owner=first(r,330)
+            if kind=="BLOCK":
+                require(active is None and db.defs.get(first(r,2).upper())==owner,
+                        "嵌套定义或名称与记录不一致")
+                active=owner
+            else:
+                require(active==owner,"模型定义结束标记不匹配")
+                active=None
+            if owner==db.model:
+                require(r.get("70",["0"])==["0"] and r.get("1",[""])==[""]
+                        and (kind!="BLOCK" or (point(r)==[0,0,0] and
+                             r.get("3",r["2"])==r["2"]==[first(db.raw[owner],2)])),
+                        "模型定义含未支持的属性")
+                pair.append(first(r,5))
+        elif section=="ENTITIES" or first(r,5) in db.entities:
+            require(section=="ENTITIES" and r.get("330")==[db.model],"层表混入其他空间或定义对象")
+            body.append(first(r,5))
+    require(len(pair) in (0,2) and set(pair+body)==set(db.entities),"模型定义或表格对象不完整")
+    return body
+
+
 def bind_table(path,pin,role_name,rows,settings):
     """Accept one explicitly labelled borderless document, never infer a sheet."""
     db=Drawing(path,pin)
@@ -63,7 +99,7 @@ def bind_table(path,pin,role_name,rows,settings):
     require(row["owner"]==db.model and len(row["cells"])==TABLES[role_name]
             and set(row["cells"])<=set(db.entities),"层表不是同一模型空间的显式原始行")
     fields={}
-    for h in db.entities:
+    for h in _table_objects(path,db):
         r=db.raw[h]
         require(r.get("330")==[db.model],"记录所属空间不唯一")
         if first(r,0)=="LINE" or (first(r,0)=="LWPOLYLINE" and first(r,70,"0")=="0"):
@@ -72,11 +108,12 @@ def bind_table(path,pin,role_name,rows,settings):
         if h in row["cells"]:
             continue
         text=first(r,1)
-        m=re.fullmatch(r"([^:：]{1,24})[:：]\s*(.+)",text)
-        key=_KEYS.get(_norm(m[1])) if m else None
-        require(key in ("title","project_number","building","revision","floor","unit","project","sheet")
-                and key not in fields,"无框表含无归属文字、其他行或重复表头")
-        fields[key]=dict(value=m[2].strip(),text=text,native_reference=[db.model,h],location=point(r))
+        for cell in re.split("[；;]",text):
+            m=re.fullmatch(r"([^:：]{1,24})[:：]\s*(.+)",cell.strip())
+            key=_KEYS.get(_norm(m[1])) if m else None
+            require(key in ("title","project_number","building","revision","floor","unit","project","sheet")
+                    and key not in fields,"无框表含无归属文字、其他行或重复表头，需逐项标注工程编号、楼栋、版次、单位、图名")
+            fields[key]=dict(value=m[2].strip(),text=text,native_reference=[db.model,h],location=point(r))
     required={"project_number","building","revision","unit","title"}
     require(required<=fields.keys() and all(fields[k]["value"]==settings[k]
             for k in ("project_number","building","revision"))
@@ -212,21 +249,22 @@ def _questions(d,obs):
                        "保留全部竞争项，不作自动选用")
 
 
-def _compile(root,selection):
+def _compile(root,selection,*,intake=False):
     root=Path(root)
     d=initialize(root,selection)
     p=d["project"]
     choices={k:rows for k,rows in d["tables"].items() if len(rows)>1}
-    issues=preflight(p,choice_roles=choices)+d["issues"]
+    missing_wire=intake and not p["settings"]["layers"].get("wire")
+    issues=preflight(p,choice_roles=choices,devices_only=missing_wire)+d["issues"]
     sheets,tables=_scope(d,issues,root)
     obs=None
     if not issues:
         try:
-            obs=observe(root,d,sheets)
+            obs=observe(root,d,sheets,devices_only=missing_wire)
             if tables:
                 obs["borderless_tables"]=tables
             if not choices:
-                obs["levels"]=_levels(root,p)
+                obs["levels"]=_levels(root,p,devices_only=missing_wire)
         except (ValueError,KeyError,TypeError,ArithmeticError,IndexError) as exc:
             issues.append("原始资料暂不能唯一定位或交叉验证，请核对 "+str(exc))
             obs=None
@@ -238,12 +276,15 @@ def _compile(root,selection):
     result=dict(version=VERSION,selection=selection,questions=questions,display=display,
                 issues=issues,counts=d["status_counts"],quantity_allowed=False,
                 files=d["files"],pending=obs["issues"] if obs else [])
+    if intake:
+        result.update(fields=d["fields"],sheets=d["atlas"]["sheets"],
+                      inventory=d["atlas"]["files"],directory=d["atlas"]["directory"])
     result["token"]=key_of([result,p,obs,choices])
     return result,p,obs,choices
 
 
-def _levels(root,p):
-    require(not preflight(p),"调查配置缺少完整层表")
+def _levels(root,p,*,devices_only=False):
+    require(not preflight(p,devices_only=devices_only),"调查配置缺少完整层表")
     data=floors({k:root/v["file"] for k,v in p["sources"].items()},p["refs"],p["settings"]["floor"])
     verify_table(data["cells"]["structure"],data["cells"]["check"])
     return data
@@ -254,11 +295,16 @@ def preview(root,selection):
 
 
 def survey(root,selection,token,answers,reviewer):
+    return _review(root,token,answers,reviewer,_compile(root,selection))
+
+
+def _review(root,token,answers,reviewer,compiled,*,direct=False):
     require(type(answers) is dict and all(type(k) is str and type(v) is str
             for k,v in answers.items()),"请从本次审核列表选择")
     require(not answers or description(reviewer),"请填写审核人")
     require(type(token) is str and type(reviewer) is str,"请提供本批次和审核人")
-    result,p,obs,choices=_compile(root,selection)
+    result,p,obs,choices=compiled
+    selection=result["selection"]
     require(result["token"]==token,"资料、户型或审核批次变化，请重新核对")
     options={q["id"]:{v["id"] for v in q["options"]} for q in result["questions"]}
     require(all(k in options and v in options[k] for k,v in answers.items()),"存在无效或过期的审核选项")
@@ -274,14 +320,19 @@ def survey(root,selection,token,answers,reviewer):
         review["isolated"]=[v for v in result["display"] if v["title"].startswith("图例待核")]
     if result["issues"] or obs is None:
         return result
+    if direct:
+        require(not answers and not reviewer,"自动识别不得附带代答")
+        if choices or result["pending"] or result["counts"].get("conflict"):
+            result["issues"].append("存在候选竞争或待核项，请先进行中文复核")
+            return result
     for q in result["questions"]:
-        if q["id"] not in answers:
+        if not direct and q["id"] not in answers:
             result["issues"].append("尚未确认 "+q["title"])
     if result["issues"]:
         return result
     if choices:
         try:
-            obs["levels"]=_levels(Path(root),p)
+            obs["levels"]=_levels(Path(root),p,devices_only=not obs["lines"])
         except (ValueError,KeyError,ArithmeticError,IndexError) as exc:
             result["issues"].append("原始三表行不一致，请重新选取 "+str(exc))
             return result

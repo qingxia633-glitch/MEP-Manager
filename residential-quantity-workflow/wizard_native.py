@@ -262,7 +262,7 @@ def _legend(devices,table,issues):
     return selected
 
 
-def observe(root,draft,sheets):
+def observe(root,draft,sheets,*,devices_only=False):
     p=draft["project"]
     source=p["sources"]["electric"]
     db=Drawing(root/source["file"],source["sha256"])
@@ -294,7 +294,11 @@ def observe(root,draft,sheets):
     views={k:_view(db,sheets[k],selection,handles[k]) for k in ("定位","动力","楼层")}
     devices,walls,registration=_align(db,views,draft["axes"])
     issues = ["边界图符未计入 "+v["model"] for v in views["定位"]["devices"] if v["state"]=="boundary"]
-    lines=_lines(db,views["动力"],handles["动力"],p["settings"]["layers"]["wire"],issues)
+    if devices_only:
+        issues.append("线路图层、原始归属或前缀未核实，仅调查独立设备")
+        lines=[]
+    else:
+        lines=_lines(db,views["动力"],handles["动力"],p["settings"]["layers"]["wire"],issues)
     legend=_legend(devices,[r for r in draft["atlas"]["legend"] if
                     r["source"]==source["file"] and r["sheet"]==sheets["图例"]["sheet"]],issues)
     links,rows=_schedule(db,notes,handles,sheets,selection,devices,lines,issues)

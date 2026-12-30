@@ -1,0 +1,629 @@
+"""V1.1 isolated review export. Contract and acceptance in REVIEW-DELIVERY.md."""
+from collections import defaultdict
+from decimal import Decimal as D, localcontext
+from io import BytesIO
+from functools import lru_cache
+from pathlib import Path
+from urllib.parse import quote
+from zipfile import ZIP_DEFLATED, ZipFile
+import json
+import math
+import re
+
+from socket_budget import key_of, require
+
+BOOK = "强电计算书.xlsx"
+MANUAL = "人工对量模板.xlsx"
+MAP = "离线核图.html"
+INDEX = "线路空间索引.json"
+ARCHIVE = "核图包.zip"
+LIMITS = dict(total=None, formal=None, installed=None, procurement=None,
+              actual_panel_allowance=None, formal_coverage=None)
+RATE = '#,##0.000000;[Red](#,##0.000000);0.000000'
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip()) and value == value.strip()
+
+
+def _metres(v):
+    require(isinstance(v,str) and len(v) < 300 and re.fullmatch(r"\d+(\.\d+)?",v)
+            and 0 < D(v) < D("1E+30"), "计量长度须为正十进制米数")
+    return D(v)
+
+
+def _validate(homes):
+    require(type(homes) is list and homes, "请选择需要核对的住户")
+    root = None
+    instances, uids, ids, origins, occupied, equipment = set(),set(),set(),set(),set(),set()
+    units = {}
+    for h in homes:
+        s = h["scope"]
+        require(h["state"] == "隔离条件分量" and h["revision"] == "residential-delivery-v2"
+                and h["aggregatable"] is False and all(h[k] is None for k in LIMITS),
+                "仅可核对当前版隔离条件分量，禁止签量")
+        require(type(h["mirror"]) is bool and _text(h["instance"]) and _text(h["uid"])
+                and h["instance"] not in instances and h["uid"] not in uids, "住户身份重复或缺失")
+        instances.add(h["instance"])
+        uids.add(h["uid"])
+        who = tuple(s[k] for k in ("project","building","floor","revision","snapshot"))
+        require(all(map(_text,who)) and (root is None or root == who) and s["unit"] == "mm"
+                and all(_text(s[k]) for k in ("frame","sheet","dwelling","panel","panel_ref")),
+                "请核对同一工程、图版、楼层、单位和配电箱")
+        root = who
+        if not h["mirror"]:
+            require(s["dwelling"] not in origins, "同一原户不得重复汇总")
+            origins.add(s["dwelling"])
+        drawing = h["drawing"]
+        require(not drawing["views"] or
+                (drawing["snapshot"]==s["snapshot"] and drawing["dxf"]==s["dxf"]),
+                "底图快照与当前图版不一致")
+        sources = {(v["sheet"],l["edge"]):l for v in drawing["views"] for l in v["lines"]}
+        routes, assigned = {}, set()
+        for r in h["routes"]:
+            rid = r["id"]
+            require(_text(rid) and rid not in ids and _text(r["name"])
+                    and _text(r["sheet"]), "线路编号重复或缺失")
+            ids.add(rid)
+            routes[rid] = r
+            edges = [v["edge"] for v in r["segments"]]
+            require(edges and sorted(edges)==sorted(r["edges"]) and len(set(edges))==len(edges),
+                    "线路实画段重复或丢失")
+            gaps = {frozenset([g["a"],g["b"]]) for g in r["gaps"]}
+            require(len(gaps)==len(r["gaps"]) and all(len(p)==2 and p<=set(edges) for p in gaps),
+                    "留白缺少两侧实画段或重复")
+            for seg in r["segments"]:
+                source = r["sheet"],seg["edge"]
+                require(source not in assigned, "同一图线重复分配")
+                assigned.add(source)
+                if drawing["views"]:
+                    line = sources.get(source)
+                    require(line is not None and line["local"]==seg["local"] and line["id"]==seg["id"]
+                            and D(str(line["length"]))==D(seg["m"]), "原图与线路的来源、位置或长度不一致")
+                require(len(seg["local"])>=2 and all(len(p)>=2 and all(math.isfinite(x) for x in p[:2])
+                        for p in seg["local"]), "图线定位缺失")
+            if r["m"] is not None:
+                total = sum(_metres(v["m"]) for v in r["segments"]+r["gaps"])
+                require(total == _metres(r["m"]), "连续水平长度与实画及留白不符")
+        codes={c['code'] for c in h['circuits'] if c['panel']==s['panel']}
+        require(len(codes)==len(h['circuits']) and all(not r['circuit'] or r['circuit'] in codes
+                for r in routes.values()),'空开与线路不一致')
+        events = {e["id"]:e for e in h["events"]}
+        require(events and len(events)==len(h["events"]), "空间事件缺失或重复")
+        require(h["event_instances"]=={eid:key_of([h["uid"],eid]) for eid in events},
+                "材料实例与住户不一致")
+        amounts, rows, seen = defaultdict(D), defaultdict(list), set()
+        for m in h["materials"]:
+            eid, spec, core, unit, rid = (m[k] for k in ("event","spec","core","unit","route"))
+            require(m["circuit"] in codes and eid in events and _text(eid) and _text(spec) and _text(m["rule"])
+                    and _text(m["edge"]) and _text(m["circuit"]) and m["sheet"]==s["sheet"],
+                    "材料缺少事件、来源、回路或规格")
+            require(((unit=="管米" and core is None) or (unit=="单线米" and _text(core)))
+                    and units.setdefault(spec, unit)==unit, "单位或芯号不一致")
+            token = (eid.casefold(),(core or "").casefold())
+            require(token not in seen, "同一事件重复收录导管或导线芯")
+            seen.add(token)
+            e = events[eid]
+            require(all(e[k]==m[k] for k in ("edge","device","circuit"))
+                    and m["kind"] in ("水平","竖向","高差","预留","短接"), "材料与空间事件不对应")
+            require((m['kind']=='水平')==(e['kind'] in ('horizontal','gap')), '水平事件类别不符')
+            if rid is not None:
+                r = routes.get(rid)
+                require(r and m["sheet"]==r["sheet"] and r["circuit"]==m["circuit"], "材料跨图、跨户或跨回路绑定")
+                if e["kind"]=="gap":
+                    sides = e["basis"]["observed"]["parts"]
+                    require(len(sides)==2 and any(set(sides)=={g["a"],g["b"]} for g in r["gaps"]),
+                            "留白材料不属于该线路")
+                    b=e["basis"]
+                    obs=b["observed"]
+                    g=next(g for g in r["gaps"] if set(sides)=={g["a"],g["b"]})
+                    require(b.get("restore",True) is True and b.get("cross_connect",False) is False
+                            and obs.get("sheet",r["sheet"])==r["sheet"]
+                            and not (set(obs.get("crossers",[])) & set(sides))
+                            and (not g.get('cross') or obs.get('crossers')==[g['cross']])
+                            and abs(_metres(m["m"])-_metres(g["m"])) < D("1e-10"),
+                            "留白事件与原图范围或长度不符")
+                else:
+                    require(e["edge"] in r["edges"], "材料未对应本线路实画段")
+                    if e['kind']=='horizontal':
+                        seg=next(v for v in r['segments'] if v['edge']==e['edge'])
+                        require(abs(_metres(m["m"])-_metres(seg["m"])) < D("1e-10"),
+                                "水平事件与实画长度不符")
+            else:
+                require(e["kind"] not in ("horizontal","gap"), "水平材料缺少线路反查关系")
+            if not h["mirror"]:
+                location = (s["frame"], tuple(s["parent"]), m["sheet"], m["edge"],m["kind"],m["device"],core)
+                require(location not in occupied, "原户材料存在重复占用，请先复核共管")
+                occupied.add(location)
+            rows[eid].append({k:v for k,v in m.items() if k!="route"})
+            amounts[spec] += _metres(m["m"])
+        require(set(rows)==set(events), "空间事件与材料数量不符")
+        scope_key = key_of(s)
+        for eid, e in events.items():
+            require(e["scope"]==scope_key and e["material"]==key_of(rows[eid]),
+                    "材料账或空间来源改变，请重算")
+            design = e["design"]
+            if design:
+                require(design["edge"]==e["edge"] and all(design["kind"]==m["kind"] and
+                        _metres(design["m"])==D(m["m"]) for m in rows[eid]), "事件设计长度不符")
+        require(amounts=={k:_metres(v) for k,v in h["totals"].items()}, "分户材料汇总与底账不符")
+        own = set()
+        for d in h["equipment"]:
+            key = d["sheet"], d["id"]
+            boundary = d["area"]=="boundary"
+            require(d['conditional'] is None or d['area']==s['layout'], '已计件设备不属于本户')
+            require(not boundary or (d["conditional"] is None and d["pending"]==1),
+                    "待核户界设备不得计件")
+            require(key not in own and (h["mirror"] or boundary or key not in equipment), "设备图元重复计件")
+            own.add(key)
+            if not h["mirror"] and not boundary:
+                equipment.add(key)
+            approved = ((d["decision"]=="原独立审核" and d["extra"] is None) or
+                        (d["extra"]==1 and d["diagram"]==1 and d["reviewable"] is True))
+            require(d["conditional"] is None or (type(d["conditional"])==int and d["conditional"]==1
+                    and approved and d["pending"] is None), "未审核设备计件")
+
+
+def _json(obj):
+    return json.dumps(obj,ensure_ascii=False,allow_nan=False,separators=(",",":"))
+
+
+def _sheet(book, name, title, tip, headers, widths=None):
+    from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
+    from openpyxl.utils import get_column_letter as letter
+    ws = book.create_sheet(name)
+    ws.sheet_view.showGridLines = False
+    ws.freeze_panes = "D7"
+    ws.column_dimensions["A"].width = 2
+    ws["B2"], ws["B3"], ws["B5"] = title, name, tip
+    for key in ("B2","B3","B5"):
+        ws[key].data_type = "s"
+        ws[key].font = Font(name="Microsoft YaHei",size=14 if key=="B2" else 10,
+                            color="163B52" if key!="B5" else "795019", bold=key=="B2")
+    ws.row_dimensions[2].height = 27
+    ws.row_dimensions[5].height = 21
+    ws.row_dimensions[6].height = 32
+    for i in (1,3,4):
+        ws.row_dimensions[i].height = 16 if i==3 else 6
+    for i,label in enumerate(headers.split(),2):
+        cell = ws.cell(6,i,label)
+        cell.font = Font(name="Microsoft YaHei",size=10,bold=True,color="FFFFFF")
+        cell.fill = PatternFill("solid",fgColor="185C69")
+        cell.alignment = Alignment(horizontal="center",vertical="center",wrap_text=True)
+        ws.cell(2,i).border = Border(bottom=Side(style="thin",color="A2CFCA"))
+        ws.column_dimensions[letter(i)].width = (widths or {}).get(label,max(16,2*len(label)+5))
+    ws.sheet_properties.outlinePr.summaryBelow = False
+    return ws
+
+
+class Formula(str):
+    """Only renderer-owned expressions may be interpreted as Excel formulas."""
+
+
+@lru_cache(maxsize=32)
+def _style(child,editing,linked,numeric,odd):
+    from openpyxl.styles import Font, Alignment, PatternFill
+    font = Font(name="Microsoft YaHei",size=10,underline="single" if linked else None,
+                color="0758BB" if linked or editing else "405B69" if child else "173242")
+    fill = PatternFill("solid",fgColor="FFF0B8" if editing else "F2F5F7"
+                       if child else "EAF6F4" if odd else "FFFFFF")
+    return font,fill,Alignment(horizontal="right" if numeric else "left",vertical="center",wrap_text=True)
+
+
+def _row(ws, values, *, child=False, edit=(), links=()):
+    from openpyxl.worksheet.hyperlink import Hyperlink
+    i = len(ws.row_dimensions)+1
+    require(len(values)==len(ws.column_dimensions)-1,"计算书列数错误")
+    height = 23
+    for col, value in enumerate(values,2):
+        if child and value is None:
+            continue
+        cell = ws.cell(i,col)
+        if isinstance(value,(list,dict)):
+            value = _json(value)
+        if isinstance(value,str):
+            require(len(value)<=32767,"文本过长，请缩短备注")
+        cell.value = value
+        if type(value) is str:
+            cell.data_type = "s"
+            width = ws.column_dimensions[cell.column_letter].width
+            count = sum(2 if ord(c)>127 else 1 for c in value)
+            height = max(height,min(110,16*math.ceil(count/(width-3))+4))
+        numeric = isinstance(value,(D,Formula,float,int)) or (col==6 and col in edit)
+        if isinstance(value,(D,Formula,float)) or (col==6 and col in edit):
+            cell.number_format = RATE
+        link = col in links and value
+        if link:
+            cell.hyperlink = Hyperlink(ref=cell.coordinate,target=MAP,location=quote(value,safe=""))
+        cell.font,cell.fill,cell.alignment = _style(child,col in edit,bool(link),numeric,i%2)
+    ws.row_dimensions[i].height = height
+    if child:
+        ws.row_dimensions[i].outlineLevel = 1
+        ws.row_dimensions[i].hidden = True
+    return i
+
+
+def _save(book):
+    from openpyxl import load_workbook
+    from openpyxl.utils import get_column_letter as letter
+    for ws in book:
+        if ws.title!="逐线路计算书" and ws.max_row>6:
+            ws.auto_filter.ref = f"B6:{letter(ws.max_column)}{ws.max_row}"
+    book.calculation.fullCalcOnLoad = True
+    stream = BytesIO()
+    book.save(stream)
+    stream.seek(0)
+    with ZipFile(stream) as z:
+        require(z.testzip() is None,"计算书写入不完整")
+    reopened = load_workbook(stream,read_only=True)
+    try:
+        require(book.sheetnames==reopened.sheetnames and all(ws.max_row==reopened[ws.title].max_row
+                for ws in book), "计算书重新打开失败")
+    finally:
+        reopened.close()
+    return stream.getvalue()
+
+
+def _material_summary(book, homes, title):
+    from openpyxl import Workbook
+    from openpyxl.worksheet.datavalidation import DataValidation
+    tip = "仅列原户已核条件分量。镜像单列于分户页。空白待核，不作正式工程量或采购量。"
+    widths = {"材料规格":26,"原精度":46,"稳定线路ID":32,"事件ID":38,"依据":40}
+    summary = _sheet(book,"整层算量汇总",title,tip,"材料规格 单位 范围 条件量 事件明细数 原精度",widths)
+    by_home = _sheet(book,"分户对量",title,"镜像推演独立列示。设备件数请见设备计件页。",
+                     "户号 材料规格 单位 条件量 口径 原精度",widths)
+    panel = _sheet(book,"配电箱汇总",title,"每户对应本次核验的配电箱。未测回路与完整回路分开审核。",
+                   "户号 配电箱 材料规格 单位 条件量 口径",widths)
+    circuits = _sheet(book,"逐回路工程量",title,"同一回路按材料与单位分列。空白表示尚无对应数量。",
+                      "户号 配电箱 空开回路 用途 材料规格 单位 条件量 系统图 计量状态 口径",widths|{"用途":30,"计量状态":24})
+    pipe = _sheet(book,"导管材料汇总",title,tip,"材料规格 单位 条件量 事件明细数 原精度",widths)
+    wire = _sheet(book,"导线材料汇总",title,tip,"材料规格 单位 条件量 事件明细数 原精度",widths)
+    events = _sheet(book,"材料事件",title,"可按户号、规格或线路筛选。点击稳定线路ID核图。短接等未绑定事件以原始依据为准。",
+                    "户号 配电箱 空开回路 材料规格 单位 数量 分项 芯号 稳定线路ID 来源编号 图号 设备 事件ID 依据 原精度 层组 户组 回路组 口径 来源事件ID",widths)
+    pages = []
+    standalone = Workbook()
+    standalone.remove(standalone.active)
+    for wb in (book,standalone):
+        pages.append(_sheet(wb,"人工对量模板",title,"黄色栏填写人工实核数量及说明。差异按人工量减条件量计算。空白不作零。",
+                            "户号 材料规格 单位 条件量 人工量 差异 差异说明 口径",widths|{"差异说明":36}))
+    grouped = [defaultdict(list) for _ in range(3)]
+    keys = [{},{},{}]
+    for h in homes:
+        name, box = h["instance"],h["scope"]["panel"]
+        for m in h["materials"]:
+            ids = []
+            for j,key in enumerate([(h["mirror"],m["spec"],m["unit"]),
+                                    (name,m["spec"],m["unit"]),
+                                    (name,m["circuit"],m["spec"],m["unit"])]):
+                grouped[j][key].append(D(m["m"]))
+                ids.append(keys[j].setdefault(key,len(keys[j])+1))
+            _row(events,[name,box,m["circuit"],m["spec"],m["unit"],D(m["m"]),m["kind"],m["core"],
+                         m["route"],m["edge"],m["sheet"],m["device"],h["event_instances"][m["event"]],m["rule"],m["m"],
+                         *ids,_label(h),m["event"]],links=(10,))
+    last = events.max_row
+    def amount(j,key):
+        col = "QRS"[j]
+        return Formula(f"=SUMIF('材料事件'!${col}$7:${col}${last},{keys[j][key]},'材料事件'!$G$7:$G${last})")
+    for key, values in grouped[0].items():
+        mirror, spec, unit = key
+        if not mirror:
+            tail = [amount(0,key),len(values),format(sum(values),"f")]
+            _row(summary,[spec,unit,"原户条件量",*tail])
+            _row(pipe if unit=="管米" else wire,[spec,unit,*tail])
+    if not any(not h["mirror"] for h in homes):
+        summary["B5"] = "本包仅含镜像推演，未汇入原户。查看分户对量及材料事件。"
+    for h in homes:
+        name, box = h["instance"],h["scope"]["panel"]
+        for key, values in grouped[1].items():
+            if key[0]!=name:
+                continue
+            _, spec, unit = key
+            qty = amount(1,key)
+            _row(by_home,[name,spec,unit,qty,_label(h),format(sum(values),"f")])
+            _row(panel,[name,box,spec,unit,qty,_label(h)])
+            for page in pages:
+                i = page.max_row+1
+                diff = Formula(f'=IF(F{i}="","",IF(COUNT(F{i})=1,F{i}-E{i},"请填数值"))')
+                _row(page,[name,spec,unit,qty if page.parent is book else sum(values),None,diff,None,_label(h)],edit=(6,8))
+        system = {c["code"]:c for c in h["circuits"]}
+        codes = list(dict.fromkeys([*system,*(m["circuit"] for m in h["materials"])]))
+        for code in codes:
+            c = system.get(code,{})
+            details = [[k[2],k[3],amount(2,k)] for k in grouped[2] if k[:2]==(name,code)]
+            for line in details or [[None,None,None]]:
+                _row(circuits,[name,box,code,c.get("purpose"),*line,c.get("sheet"),
+                               "已计独立分量" if details else "未计量，待核",_label(h)])
+    for page in pages:
+        dv = DataValidation(type="decimal",operator="greaterThanOrEqual",formula1="0",
+                            allow_blank=True,showErrorMessage=True,error="请输入非负数")
+        page.add_data_validation(dv)
+        dv.add(f"F7:F{page.max_row}")
+    return standalone
+
+
+def _label(home):
+    return "镜像推演" if home["mirror"] else "原户条件量"
+
+
+def _routes(book, homes, title):
+    widths = {"户号":23,"线路名称":42,"稳定线路ID":34,"备注":32,"来源编号":28,"计量状态":24,
+              "依据或算式":46,"原精度":40,"事件ID":34,"起点":26,"终点":26}
+    ws = _sheet(book,"逐线路计算书",title,"左侧加号可展开。主行仅列已核材料，空白待核。按线路排序请用线路索引。点击稳定线路ID核图。",
+        "户号 线路短号 线路名称 层级 空开回路 水平实画长度(m) 避让留白补长(m) 连续水平长度(m) 竖向长度(m) 高差(m) "
+        "端部预留(单线米) 导管规格 导管倍数 导管数量(管米) 导线规格 根数 单线米 敷设方式 计量状态 稳定线路ID "
+        "图号 来源编号 起点 终点 楼栋 楼层 配电箱 备注 依据或算式 明细值 单位 芯号 事件ID 原精度 设备",widths)
+    flat = _sheet(book,"线路索引",title,"本页可独立排序。按稳定线路ID查找原始材料及离线图。每条线路仅占一行。",
+        "户号 空开回路 线路短号 线路名称 稳定线路ID 图号 来源编号 连续水平长度(m) 导管数量(管米) 单线米 计量状态 备注 口径",widths)
+    index = {}
+    for h in homes:
+        s = h["scope"]
+        maps = defaultdict(list)
+        for m in h["materials"]:
+            maps[m["route"]].append(m)
+        for r in h["routes"]:
+            rid = r["id"]
+            legs, gaps = r["segments"], r["gaps"]
+            rows = maps[rid]
+            def subtotal(unit,kind=None):
+                values = [D(m["m"]) for m in rows if m["unit"]==unit and (not kind or m["kind"]==kind)]
+                return sum(values) if values else None
+            def specs(unit):
+                return "、".join(dict.fromkeys(m["spec"] for m in rows if m["unit"]==unit)) or None
+            pipe, wire = subtotal("管米"),subtotal("单线米")
+            bundles = defaultdict(set)
+            for m in rows:
+                if m["unit"]=="单线米" and m["kind"]!="预留":
+                    bundles[m["event"]].add(m["core"])
+            count = sorted({len(v) for v in bundles.values()})
+            cores = count[0] if len(count)==1 else "分段见明细" if count else None
+            horizontal = D(r["m"]) if r["m"] is not None else None
+            drawn = sum(D(v["m"]) for v in legs) if all(v["m"] is not None for v in legs) else None
+            gap = sum((D(v["m"]) for v in gaps),D(0)) if horizontal is not None else None
+            head = [h["instance"],r["number"],r["name"]]
+            origin = "、".join(r["edges"])
+            tail = [rid,r["sheet"],origin,r["start"],r["end"],s["building"],s["floor"],s["panel"] if r["circuit"] else None]
+            ix = _row(ws,[*head,"线路",r["circuit"],drawn,gap,horizontal,subtotal("管米","竖向"),
+                      subtotal("管米","高差"),subtotal("单线米","预留"),specs("管米"),1 if pipe else None,
+                      pipe,specs("单线米"),cores,wire,r["method"],r["state"],*tail,r["remark"],
+                      "实画 + 避让留白。管米和单线米分别取材料事件合计。",None,None,None,None,r["m"],None],links=(21,))
+            ws.row_dimensions[ix].collapsed = True
+            index[rid] = ix
+            _row(flat,[h["instance"],r["circuit"],r["number"],r["name"],rid,r["sheet"],origin,
+                       horizontal,pipe,wire,r["state"],r["remark"],_label(h)],links=(6,))
+            for v in legs+gaps:
+                edge = v["edge"] if "edge" in v else f'{v["a"]} / {v["b"]}'
+                name = "实画" if "edge" in v else "避让留白"
+                _row(ws,[*head,name,r["circuit"],*([None]*12),r["method"],r["state"],rid,r["sheet"],
+                          edge,*tail[3:],None,"水平长度组成，不重复汇总",
+                          D(v["m"]) if v["m"] is not None else None,"m",None,None,v["m"],None],
+                          child=True,links=(21,))
+                if "a" in v and horizontal is not None:
+                    interval = sum(D(x["m"]) for x in legs if x["edge"] in (v["a"],v["b"])) + D(v["m"])
+                    _row(ws,[*head,"区间小计",r["circuit"],*([None]*12),r["method"],r["state"],rid,r["sheet"],
+                             edge,*tail[3:],None,"两侧实画 + 此处留白，不重复汇总",
+                             interval,"m",None,None,format(interval,"f"),None],child=True,links=(21,))
+            for m in rows:
+                tube = m["unit"]=="管米"
+                _row(ws,[*head,m["kind"],m["circuit"],*([None]*6),m["spec"] if tube else None,
+                         1 if tube else None,None,None if tube else m["spec"],None if tube else 1,None,
+                         r["method"],_label(h),rid,m["sheet"],m["edge"],*tail[3:],None,
+                         m["rule"]+"，按本事件逐管或逐芯计一次",D(m["m"]),m["unit"],m["core"],
+                         h["event_instances"][m["event"]],m["m"],m["device"]],child=True,links=(21,))
+    return index
+
+
+def _evidence(book,homes,title):
+    pieces = _sheet(book,"设备计件",title,"按当前版本独立核验的设备列件，未确认或暂缓项留空。跨图别名不另计。",
+                    "户号 设备序号 设备名称 型号 房间 已计(件) 待核(件) 依据 图号 来源编号 口径",
+                    {"设备名称":34,"依据":42})
+    boxes = _sheet(book,"暗盒及其他材料",title,"独立复核配套关系，不按设备或交叉数量推定暗盒。空白待核。",
+                   "户号 设备序号 设备名称 暗盒 接线盒 面板 图号 来源编号 依据 口径",{"设备名称":34,"依据":42})
+    issues = _sheet(book,"待核工程问题",title,"采纳记录与待核问题按状态分列。问题说明不启动计量。",
+                    "户号 回路或类别 对象 问题 状态 影响 图号 依据 其他方案",{"问题":52,"影响":44,"依据":40,"其他方案":36})
+    operations = _sheet(book,"人工调整记录",title,"手工推演单列，未纳入材料事件表。完整决定以工程中保存的版本为准。",
+                        "户号 类型 顺序 操作 名称 原因 回路 导管规格 导线规格 根数 敷设方式 推演长度(m) 推演单线米 对象ID 口径",
+                        {"操作":24,"名称":36,"原因":48,"对象ID":40})
+    dup = _sheet(book,"排重记录",title,"以住户实例、来源、事件和芯号检查材料。设备按本户独立计件对象核对。",
+                 "户号 计入原户汇总 空间事件数 材料明细数 设备记录数 跨图别名数 口径",{"户号":27})
+    source = _sheet(book,"原始依据",title,"原图按版本、图框和来源定位。线路空间索引保留事件与原始路径。",
+                    "户号 工程 楼栋 楼层 版本 配电箱 图号 图框 原始单位 实例ID 快照 资料摘要 口径",{"实例ID":40,"快照":44,"资料摘要":44})
+    changes = _sheet(book,"版本差异",title,"接续前后对照取原报告。当前条件量含后续独立分量。无比较来源时留空。",
+                     "户号 规格 单位 接续前 接续后 接续差额 当前条件量 后续差额 口径 本轮基线 本轮增量",{"规格":30})
+    for h in homes:
+        n, s = h["instance"], h["scope"]
+        _row(source,[n,s["project"],s["building"],s["floor"],s["revision"],s["panel"],s["sheet"],
+                     s["frame"],s["unit"],h["uid"],s["snapshot"],s.get("dxf"),_label(h)])
+        _row(dup,[n,"否" if h["mirror"] else "是",len(h["events"]),len(h["materials"]),
+                  len(h["equipment"]),sum(len(d["aliases"]) for d in h["equipment"]),_label(h)])
+        for d in h["equipment"]:
+            head = [n,d["no"],d.get("name") or d["category"]]
+            _row(pieces,[*head,d["model"],d["room"],d["conditional"],d["pending"],
+                         d["decision"],d["sheet"],d["id"],_label(h)])
+            _row(boxes,[*head,d["box"],d["junction"],d["panel"],d["sheet"],d["id"],d["decision"],_label(h)])
+        for i in h["issues"]:
+            _row(issues,[n,i["code"],i["object"],i["issue"],i["status"],i["effect"],
+                         i.get("location"),i.get("reason"),i.get("alternatives")])
+        for name, key in (("人工调整","adjustments"),("手工推演","simulation")):
+            for num, op in enumerate(h[key],1):
+                label = {"device":"设备修改","note":"线路备注","apply":"应用支路","simulate":"局部试算",
+                         "sketch":"手绘补线","delete":"撤回推演"}.get(op.get("op"),"待核")
+                _row(operations,[n,name,num,op.get("status",label),op.get("name"),op.get("reason"),
+                                 op.get("code"),op.get("pipe"),op.get("wire"),op.get("cores"),op.get("method"),
+                                 D(op["m"]) if "m" in op else None,D(op["wire_m"]) if "wire_m" in op else None,
+                                 op.get("id"),_label(h)])
+        for spec,value in h["totals"].items():
+            prior = h.get("changes") or {}
+            unit = next(m["unit"] for m in h["materials"] if m["spec"]==spec)
+            pre, post = (prior.get(k,{}).get(spec) for k in ("before","after"))
+            base = h["base"].get(spec)
+            i = changes.max_row+1
+            _row(changes,[n,spec,unit,D(pre) if pre else None,D(post) if post else None,
+                          Formula(f"=F{i}-E{i}") if pre and post else None,D(value),
+                          Formula(f"=H{i}-F{i}") if post else None,_label(h),D(base) if base else None,
+                          Formula(f"=H{i}-K{i}") if base else None])
+
+
+def _build(homes):
+    try:
+        from openpyxl import Workbook
+    except ImportError as exc:
+        raise ValueError("缺少 Excel 导出组件 openpyxl，请恢复随程序提供的运行环境") from exc
+    first = homes[0]["scope"]
+    title = f'{first["project"]}  {first["building"]}  {first["floor"]}层  住宅强电条件分量 · 选取 {len(homes)} 户，非全层签量'
+    book = Workbook()
+    book.remove(book.active)
+    standalone = _material_summary(book,homes,title)
+    index = _routes(book,homes,title)
+    _evidence(book,homes,title)
+    info = dict(version="review-map-v1.1",**LIMITS,homes=[])
+    graphics, backgrounds = [], {}
+    for h in homes:
+        record = {k:h[k] for k in ("uid","scope","instance","mirror","routes","materials","events","event_instances")}
+        record.update(simulation=h["simulation"],equipment=h["equipment"],circuits=h["circuits"],
+                      frames=[],source_paths=[],physical_axis=None,physical_z=None,physical_port=None,
+                      bend_radius=None,outer_diameter=None,cross_floor=None)
+        record["excel_rows"] = {r["id"]:index[r["id"]] for r in h["routes"]}
+        info["homes"].append(record)
+        sheets = {r["sheet"] for r in h["routes"]}
+        ids = {s.get("id") for r in h["routes"] for s in r["segments"]}
+        for v in h["drawing"]["views"]:
+            if v["sheet"] in sheets:
+                record["frames"].append({k:v.get(k) for k in ("sheet","frame","origin","scale","mirror")})
+                record["source_paths"].extend(l for l in v["lines"] if l["id"] in ids)
+                content = {k:v.get(k) for k in ("strokes","texts","mirror")}
+                require(backgrounds.setdefault(v["sheet"],content)==content, "同编号底图存在多个版本")
+        graphics.append({k:record[k] for k in ("instance","routes","materials","mirror","excel_rows")})
+    page = HTML.replace("__DATA__",_json([graphics,backgrounds]).replace("<",r"\u003c"))
+    return {BOOK:_save(book), MANUAL:_save(standalone), INDEX:_json(info).encode(), MAP:page.encode()}
+
+
+def export(dest:Path, homes:list[dict]):
+    """Only call inside the publisher's private staging transaction."""
+    require(dest.is_dir() and not dest.is_symlink() and not any(dest.iterdir()), "导出目标必须为新建空目录")
+    with localcontext() as ctx:
+        ctx.prec = 500
+        try:
+            _validate(homes)
+            files = _build(homes)
+        except (KeyError,TypeError,IndexError,AttributeError,ArithmeticError) as exc:
+            raise ValueError("核量视图不完整，请从当前资料重新计算") from exc
+    bundle = BytesIO()
+    with ZipFile(bundle,mode="w",compression=ZIP_DEFLATED) as z:
+        for name,value in files.items():
+            z.writestr(name,value)
+    with ZipFile(bundle) as z:
+        require(all(z.read(k)==v for k,v in files.items()),"核图包校验失败")
+    files[ARCHIVE] = bundle.getvalue()
+    for name,value in files.items():
+        path = dest/name
+        with path.open("xb") as f:
+            f.write(value)
+        require(path.read_bytes()==value,"写入不完整，请检查磁盘空间")
+
+
+HTML = r"""<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>住宅强电离线核图</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#17394c;background:#f5f7f8;font:14px/1.55 "Microsoft YaHei",sans-serif}
+header,.bar{display:flex;align-items:center;gap:12px;padding:12px 18px;flex-wrap:wrap}
+header{background:#15374a;color:#fff}header strong{font-size:19px}header a{color:#adf1ed;margin-left:auto}
+input,select,button{font:inherit;border:1px solid #bccfd6;padding:7px 10px;border-radius:5px;background:white;color:inherit;min-width:0}
+button{cursor:pointer}button:hover,.on{background:#ddf3ed;color:#084c4b}input{flex:1;min-width:170px}
+main{display:grid;grid-template-columns:minmax(185px,20vw) 1fr minmax(285px,29vw);height:calc(100vh - 136px);gap:8px;margin:0 10px}
+aside,article,section{overflow:auto;background:white;border:1px solid #d2dfe3;border-radius:8px}
+aside,article{padding:13px}aside button{display:block;width:100%;margin:5px 0;text-align:left;overflow-wrap:anywhere}
+section{position:relative;overflow:hidden}svg{width:100%;height:100%;touch-action:none;user-select:none}
+article{overflow-wrap:anywhere}h2{margin:2px 0 8px;font-size:18px}h3{margin:16px 0 4px;font-size:15px}
+p{margin:7px 0}small{color:#58727d}code{display:block;padding:7px;background:#ecf5f4;user-select:all}
+strong{font-variant-numeric:tabular-nums}#hint{position:absolute;bottom:10px;left:10px;background:#fffdf5db;padding:6px;pointer-events:none}
+.entry{border-top:1px solid #d6e5e7;padding:7px 0}.entry b{color:#09665c}
+article strong{display:block;font-size:17px;margin:8px 0;color:#005957}article button{margin:2px}
+@media(max-width:880px){main{grid-template-columns:1fr;height:auto}aside{max-height:170px}section{height:56vh}}
+</style>
+<header><strong>住宅强电离线核图</strong>仅供条件分量复核<a href="强电计算书.xlsx">打开计算书</a></header>
+<div class="bar"><select aria-label="住户" id="home"></select><input id="search" placeholder="粘贴稳定线路ID，或输入回路、图号、名称、来源编号">
+<button id="find">定位</button><button id="fit">本图全览</button><button id="focusLine">放大所选</button>
+<label><input type="checkbox" id="background" style="min-width:auto" checked>底图</label></div>
+<main><aside id="list"></aside><section><svg id="map"></svg><div id="hint"></div></section><article id="details"></article></main>
+<script type="application/json" id="source">__DATA__</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), [homes,backgrounds]=JSON.parse($("source").textContent), map=$("map");
+let h=homes[0], chosen=null, view, box, drag=null;
+const fmt=x=>x==null?"待核":Number(x).toFixed(6);
+function add(parent,tag,value,cls=""){const e=document.createElement(tag);e.className=cls;e.textContent=value;parent.append(e);return e}
+function svg(kind,attrs,text){const e=document.createElementNS("http://www.w3.org/2000/svg",kind);
+for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);if(text!=null)e.textContent=text;map.append(e);return e}
+const px=x=>h.mirror?(view?.mirror?.offset??0)-x:+x;
+function paint(points,stroke,width,r){
+const node=svg("polyline",{points:points.map(p=>px(p[0])+","+(-p[1])).join(" "),fill:"none",stroke,
+"stroke-width":width,"vector-effect":"non-scaling-stroke","stroke-linecap":"butt","pointer-events":r?"stroke":"none"});
+if(r){node.style.cursor="pointer";node.onclick=()=>choose(r);}}
+function camera(){map.setAttribute("viewBox",box.join(" "))}
+function fit(routes){
+const points=routes.flatMap(r=>r.segments.flatMap(s=>s.local));
+if(!points.length)return;
+const xs=points.map(p=>px(p[0])),ys=points.map(p=>-p[1]), x=Math.min(...xs), y=Math.min(...ys);
+const w=Math.max(...xs)-x,ht=Math.max(...ys)-y,m=Math.max(w,ht,100)*.17;
+box=[x-m,y-m,w+2*m,ht+2*m];camera()}
+function redraw(focus){
+map.replaceChildren();
+if(!chosen)return;
+const routes=h.routes.filter(r=>r.sheet===chosen.sheet);
+view=backgrounds[chosen.sheet];
+if(view && $("background").checked){
+for(const p of view.strokes||[])paint(p,"#c8d3d7",.8);
+for(const [x,y,t,size,rotation] of view.texts||[])svg("text",{x:px(x),y:-y,fill:"#74858b","font-size":size||90,
+transform:"rotate("+(h.mirror?rotation:-rotation)+" "+px(x)+" "+(-y)+")","pointer-events":"none"},t)}
+for(const r of routes)for(const s of r.segments)paint(s.local,r===chosen?"#d14616":"#1c8281",r===chosen?4:2,r);
+for(const r of routes)for(const s of r.segments)paint(s.local,"transparent",9,r);
+$("hint").textContent=chosen.sheet+"  "+(h.mirror?"镜像推演  ":"")+
+(view?.strokes?.length?"采集图形":"局部线路示意")+"  滚轮缩放，拖动平移";
+if(focus)fit([chosen])}
+function choose(r){
+chosen=r;redraw(true);const d=$("details");d.replaceChildren();if(!r)return;
+for(const b of $("list").querySelectorAll("button")){b.classList.toggle("on",b.dataset.id===r.id);
+if(b.dataset.id===r.id)b.scrollIntoView({block:"nearest"})}
+d.scrollTop=0;
+add(d,"h2",r.name);add(d,"p",h.instance+"  "+(r.circuit||"回路待核")+"  "+r.state);
+add(d,"code",r.id);add(d,"small","逐线路计算书  原导出第 "+h.excel_rows[r.id]+" 行");
+add(d,"p",(r.start||"待核")+" 至 "+(r.end||"待核"));
+add(d,"strong","连续水平 "+fmt(r.m)+" m");if(r.remark)add(d,"p",r.remark);
+for(const s of r.segments){const b=add(d,"button","实画 "+s.edge+"  "+fmt(s.m)+" m");b.onclick=()=>fit([{segments:[s]}]);}
+for(const g of r.gaps){
+const legs=r.segments.filter(s=>s.edge===g.a||s.edge===g.b);
+const m=r.m==null?null:legs.reduce((n,s)=>n+Number(s.m),Number(g.m));
+add(d,"p","留白 "+g.a+" / "+g.b+"  "+fmt(g.m)+" m");
+const b=add(d,"button","查看两侧实画含留白 "+fmt(m)+" m");b.onclick=()=>fit([{segments:legs}])}
+const rows=h.materials.filter(m=>m.route===r.id);
+add(d,"h3","材料明细（"+rows.length+"）");
+if(!rows.length)add(d,"p","本线路尚无已核材料分量。");
+for(const m of rows){const line=add(d,"div","","entry");add(line,"b",m.spec+" "+(m.core||"")+"  "+fmt(m.m)+" "+m.unit);
+add(line,"div",m.kind+"  "+m.edge+"  "+m.rule);
+const b=add(line,"button","定位本线路");b.onclick=()=>fit([r]);
+const extra=add(line,"details","");add(extra,"summary","事件与原精度");add(extra,"small",m.event+"  /  "+m.m)}
+history.replaceState(null,"","#"+encodeURIComponent(r.id))}
+function list(){
+const q=$("search").value.trim().toLowerCase(),l=$("list");l.replaceChildren();
+const rows=h.routes.filter(r=>[r.id,r.name,r.number,r.sheet,r.circuit,...r.edges].join(" ").toLowerCase().includes(q));
+add(l,"strong","线路  "+rows.length+" / "+h.routes.length);
+for(const r of rows){const b=add(l,"button",r.name);b.dataset.id=r.id;b.onclick=()=>choose(r)}
+if(!rows.length)add(l,"p","本户无匹配线路。可粘贴完整ID后点击定位。");return rows}
+function locate(){
+const q=$("search").value.trim();
+for(const [i,home] of homes.entries()){const r=home.routes.find(r=>r.id===q);if(r){$("home").selectedIndex=i;h=home;list();choose(r);return}}
+const rows=list();choose(rows[0]);if(!rows.length)$("details").textContent="未找到线路，请核对住户或编号。"}
+for(const home of homes)add($("home"),"option",home.instance);
+$("home").onchange=()=>{h=homes[$("home").selectedIndex];$("search").value="";locate()};
+$("search").oninput=list;$("search").onkeydown=e=>{if(e.key==="Enter")locate()};$("find").onclick=locate;
+$("background").onchange=()=>redraw(false);$("fit").onclick=()=>chosen&&fit(h.routes.filter(r=>r.sheet===chosen.sheet));
+$("focusLine").onclick=()=>chosen&&fit([chosen]);
+map.onwheel=e=>{e.preventDefault();if(!box)return;const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(map.getScreenCTM().inverse());
+const k=e.deltaY>0?1.22:1/1.22;if(box[2]*k<1||box[2]*k>1e7)return;box=[p.x+(box[0]-p.x)*k,p.y+(box[1]-p.y)*k,box[2]*k,box[3]*k];camera()};
+map.onpointerdown=e=>{if(box)drag=[e.clientX,e.clientY,...box]};
+map.onpointermove=e=>{if(drag && e.buttons){const scale=map.getScreenCTM().a;box[0]=drag[2]+(drag[0]-e.clientX)/scale;box[1]=drag[3]+(drag[1]-e.clientY)/scale;camera()}};
+map.onpointerup=()=>drag=null;
+function fromHash(){const id=decodeURIComponent(location.hash.slice(1));$("search").value=id;locate();if(id && chosen){$("search").value="";list();choose(chosen)}}
+window.onhashchange=fromHash;fromHash();
+</script></html>"""
