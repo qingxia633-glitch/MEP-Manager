@@ -162,14 +162,21 @@ def trial(what, route, others):
 def make(report, drawing, mirror, decision, actions):
     with localcontext() as ctx:
         ctx.prec = 500
-        return build(deepcopy(report), drawing, mirror, decision, actions)
+        from manual_quantity import journal,replay
+        entries=list(journal(actions))
+        included=set(map(id,entries))
+        reg=[a for a in actions if id(a) not in included]
+        h=build(deepcopy(report),drawing,mirror,decision,reg)
+        h['adjustments']=actions
+        replay(h,entries)
+        return h
 
 
 def build(h, drawing, mirror, decision, actions):
     scope = h['scope']
     uid = identity(scope,mirror)
     layout = scope['layout']
-    h.update(uid=uid,mirror=mirror,instance=layout+(' · 镜像推演' if mirror else ' · 原户'),
+    h.update(uid=uid,mirror=mirror,instance=layout+(' · 镜像·未计入整层' if mirror else ' · 原户'),
              routes=[],adjustments=actions,simulation=[],drawing=drawing,base=h['totals'])
     rows = h['materials']
     events = h['events']
@@ -259,7 +266,16 @@ def build(h, drawing, mirror, decision, actions):
                 d['trial_height'] = a['height']
             continue
         r = routes.get(a['id'])
-        if op in ('sketch','simulate'):
+        if op=='draft':
+            from cad_capture import wire_area
+            ps=a['points']
+            require(set(a)=={'op','sheet','id','points','reason'} and a['sheet']==scope['sheet']
+                    and re.fullmatch('[a-f0-9]{32}',a['id']) and type(ps)is list and 1<=len(ps)<=128
+                    and all(type(p)is list and len(p)==2 and all(type(x)in(float,int)and abs(x)<1e8 for x in p)for p in ps)
+                    and wire_area(ps if len(ps)>1 else ps+ps,drawing['plans'])==layout
+                    and not any(p['id']==a['id']for p in h['simulation']),'草稿坐标或所属图纸有误')
+            h['simulation'].append(a)
+        elif op in ('sketch','simulate'):
             sheet = a['sheet']
             require((op=='sketch')==('points' in a) and a['code'] in circuits
                     and ((r and r['sheet']==sheet and op=='simulate') or

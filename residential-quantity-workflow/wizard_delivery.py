@@ -189,7 +189,7 @@ def deliver(out,root,spec,run,stable):
     require(saved['version']==VERSION,'需先重新调查')
     rev=saved['review']
     r=_build(root,spec,dict(token=rev['token'],answers=rev['answers'],reviewer=rev['reviewer'] or '',
-                            omit=saved['omit']))
+                            omit=saved['omit'],policy=saved.get('policy')))
     require(key_of(saved)==key_of(r),'交付重放不一致')
     stable()
     with publish(out) as stage:

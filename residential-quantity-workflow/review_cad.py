@@ -20,6 +20,7 @@ def _drawing(path, pin):
     require(path.is_file() and not path.is_symlink() and digest(pin), "原图未锁定")
     db = Drawing(path, pin)
     db.pin = pin
+    db.model_paths = {}
     db.layers = {first(r, 2): r for r in db.raw.values() if first(r, 0) == "LAYER"}
     # Grouped codes alone cannot locate a sparse bulge. Recover original vertex order.
     sparse = {h for h,r in db.raw.items() if first(r,0) == "LWPOLYLINE" and
@@ -208,7 +209,15 @@ def _collect(db, v, box, plans, xrefs):
                 issues["未展开 "+kind] += 1
             return
 
-        native, display, bulge, lengths, closed = _path(src,h,steps)
+        # Model-space geometry does not depend on the crop. Never share transformed insert paths.
+        cache = getattr(src,'model_paths',None) if not steps else None
+        if cache is None:
+            shape = _path(src,h,steps)
+        else:
+            if h not in cache:
+                cache[h] = _path(src,h,steps)
+            shape = cache[h]
+        native, display, bulge, lengths, closed = shape
         if not _intersects(display,box):
             return
         if inactive:

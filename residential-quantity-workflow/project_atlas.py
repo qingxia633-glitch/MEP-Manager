@@ -381,7 +381,8 @@ def _observations(db,atlas,sheets,selection):
                 atlas["spatial_notes"].append(dict(obs,applicability=None))
             if re.search("详见|参见|见图",text):
                 atlas["references"].append(dict(obs,target=None,status="unresolved"))
-        if "图例" in s["types"] and s["unit"] and _norm(s["unit"]) in ("MM","毫米"):
+        if ("图例" in s["types"] and s["unit"] and _norm(s["unit"]) in
+                (("CM","厘米") if hasattr(db,"native_cm") else ("MM","毫米"))):
             atlas["legend"].extend(legend_rows(db,s,cells,inserts))
         if s["role"]=="定位":
             atlas["symbols"].extend(symbols(db,s,inserts))
@@ -419,6 +420,8 @@ def _observations(db,atlas,sheets,selection):
                     atlas["room_markers"].append(entry)
             if witnesses and selection["layout"] in layouts and _level(s,selection["floor"])=="candidate":
                 frame={k:s[k] for k in ("source","sheet","sha256","revision","project","project_number","discipline","building","unit")}
+                if hasattr(db,"native_cm"):
+                    frame.update(source_unit=s["unit"],unit="mm")
                 candidates.append((dict(frame,**tr,instance=h,floor=selection["floor"],
                                         layout=selection["layout"]),witnesses))
         if candidates:
@@ -436,7 +439,7 @@ def _observations(db,atlas,sheets,selection):
             atlas["registration"].append(register(source,[target],common))
 
 
-def _inventory(path,atlas,selection):
+def _inventory(path,atlas,selection,normalize_cm=None):
     data=path.read_bytes()
     suffix=path.suffix.lower()
     record=dict(name=path.name,sha256=hashlib.sha256(data).hexdigest(),kind="unsupported",
@@ -467,6 +470,9 @@ def _inventory(path,atlas,selection):
         record.update(kind="dxf",version=version,units=var(b"INSUNITS",b"70"),codepage=codepage)
         if version=="AC1021" or (version=="AC1018" and codepage=="ANSI_936"):
             db=_Index(data,version,"utf8" if version=="AC1021" else "gb18030")
+            if normalize_cm and record["units"]=="5":
+                normalize_cm(db)
+                record["geometry_unit"]="mm"
             _index_file(db,record,atlas,selection)
             record.update(status="partial")
     return record
@@ -520,7 +526,7 @@ def _summarize(atlas,selection):
     return atlas
 
 
-def scan(input_path,building,floor,layout):
+def scan(input_path,building,floor,layout,*,normalize_cm=None):
     """Only explicit local files. No recursive lookup, dependencies or Xref opens."""
     require(isinstance(input_path,(list,tuple)) and input_path and
             all(type(x) is str and x.strip() for x in (building,floor,layout)),"invalid atlas selection")
@@ -532,5 +538,5 @@ def scan(input_path,building,floor,layout):
                                "symbols materials rules spatial_notes missing conflicts").split()}
     atlas.update(version=1,fields={},selection=selection)
     for p in paths:
-        atlas["files"].append(_inventory(p,atlas,selection))
+        atlas["files"].append(_inventory(p,atlas,selection,normalize_cm))
     return _summarize(atlas,selection)

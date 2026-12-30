@@ -331,6 +331,34 @@ def prepare(keys,progress,cancel):
     return {}
 
 
+def review_step(records,edit,decision,mirror):
+    actions=list(records[-1]['actions']) if records else []
+    future=list(records[-1]['future']) if records else []
+    if edit['op']=='jump':
+        target=edit['target']
+        require(type(target)is int and 0<=target<=len(records),'指定版本不存在')
+        actions=list(records[target-1]['actions']) if target else []
+        future=[]
+    elif edit['op']=='undo':
+        require(actions,'没有可撤销的操作')
+        future.append(actions.pop())
+    elif edit['op']=='redo':
+        require(future,'没有可恢复的操作')
+        actions.append(future.pop())
+    else:
+        if edit['op']=='apply':
+            require(decision and not mirror,'无本户补充裁定')
+            edit=dict(edit,digest=key_of(decision))
+        actions.append(edit)
+        future=[]
+    return edit,actions,future
+
+
+def review_preview(h,updated,count):
+    return dict(before=h['totals'],after=updated['totals'],delta=changes(updated['totals'],h['totals']),
+                simulation=updated['simulation'],previous=h['simulation'],count=count)
+
+
 def review_home(d,progress,cancel):
     from review_routes import make
     root = folder(DATA,d['key'])
@@ -340,7 +368,8 @@ def review_home(d,progress,cancel):
     spec = checked(root)
     if not history(root) and d['action']=='workspace':
         calculate(root,spec,[],progress,cancel)
-    version = history(root)[0]['id']
+    versions = {r['id']:i for i,r in enumerate(history(root))}
+    version = next(iter(versions))
     book,rec,_ = restored(root,version)
     require(spec['ready'] is True,'仅已审核项目可进入')
     report = view(book)
@@ -352,6 +381,7 @@ def review_home(d,progress,cancel):
                 '补充依据与住户或原图不一致')
     rev = safe_child(root/('镜像记录' if mirror else '核量记录'))
     records = []
+    prior_version = None
     if rev.exists():
         for i,p in enumerate(sorted(rev.glob('[0-9]*'))):
             require(p.name==f'{i+1:08d}','核量历史缺号')
@@ -360,36 +390,45 @@ def review_home(d,progress,cancel):
             require(raw['scope']==key_of(spec) and raw['mirror'] is mirror and
                     raw['parent']==(records[-1]['digest'] if records else None) and key_of(raw)==digest,
                     '手工调整链断裂，未覆盖数据。请恢复核量记录副本')
+            # Rebuild the transition from the previous record, not this record's saved stacks.
+            v=raw['version']
+            require(v in versions and (prior_version is None or versions[v]<=versions[prior_version]),
+                    '核量历史引用了未知或倒退的计算版本')
+            edit,actions,future=review_step(records,raw['edit'],decision,mirror)
+            require(key_of([edit,actions,future])==key_of([raw['edit'],raw['actions'],raw['future']]),
+                    '手工调整与撤销、重做记录不一致')
+            if prior_version!=v:
+                if v==version:
+                    old_report,old_rec=report,rec
+                else:
+                    old_book,old_rec,_=restored(root,v)
+                    old_report=view(old_book)
+                h=make(old_report,drawing,mirror,decision,records[-1]['actions'] if records else [])
+            updated=make(old_report,drawing,mirror,decision,actions)
+            preview=review_preview(h,updated,old_rec['counted'])
+            previous_token=key_of([mirror,key_of(spec),v,raw['parent']])
+            # V1.1 stored the preview digest but no separate delta.
+            require(raw['preview']==key_of([previous_token,actions,future,preview])
+                    and ('delta' not in raw or raw['delta']==preview['delta']),
+                    '核量历史与计算版本、预览或材料差量不一致')
             records.append(dict(raw,digest=digest))
+            h,prior_version=updated,v
     active = records[-1] if records else dict(actions=[],future=[],digest=None)
     token = key_of([mirror,key_of(spec),version,active['digest']])
-    h = make(report,drawing,mirror,decision,active['actions'])
+    if prior_version!=version:
+        h = make(report,drawing,mirror,decision,active['actions'])
     if d['action']!='workspace':
         require(d['revision']==token,'已有新版，请重新打开后核对')
     if d['action'] in ('preview_change','apply_change'):
-        actions,future = list(active['actions']),list(active['future'])
-        edit = d['edit']
-        if edit['op']=='undo':
-            require(actions,'没有可撤销的操作')
-            future.append(actions.pop())
-        elif edit['op']=='redo':
-            require(future,'没有可恢复的操作')
-            actions.append(future.pop())
-        else:
-            if edit['op']=='apply':
-                require(decision and not mirror,'无本户补充裁定')
-                edit = dict(edit,digest=key_of(decision))
-            actions.append(edit)
-            future = []
+        edit,actions,future = review_step(records,d['edit'],decision,mirror)
         updated = make(report,drawing,mirror,decision,actions)
-        preview = dict(before=h['totals'],after=updated['totals'],delta=changes(updated['totals'],h['totals']),
-                       simulation=updated['simulation'],previous=h['simulation'],count=rec['counted'])
+        preview = review_preview(h,updated,rec['counted'])
         proof = key_of([token,actions,future,preview])
         if d['action']=='preview_change':
             return dict(preview,proof=proof)
         require(d['proof']==proof,'请先预览本次调整')
         entry = dict(actions=actions,future=future,parent=active['digest'],scope=key_of(spec),mirror=mirror,
-                     version=version,time=time.time(),preview=proof,edit=edit)
+                     version=version,time=time.time(),preview=proof,edit=edit,delta=preview['delta'])
         active = dict(entry,digest=key_of(entry))
         with publish(rev/f'{len(records)+1:08d}') as stage:
             write(stage/'change.json',active)
@@ -399,7 +438,7 @@ def review_home(d,progress,cancel):
         h = updated
         token = key_of([mirror,key_of(spec),version,active['digest']])
     h.update(key=root.name,version=version,revision_id=token,count=rec['counted'],
-             canRedo=bool(active['future']),log=[dict(time=r['time'],edit=r['edit']) for r in records])
+             canRedo=bool(active['future']),log=[dict(time=r['time'],edit=r['edit'],delta=r.get('delta',{})) for r in records])
     return h
 
 
@@ -411,7 +450,7 @@ def desk(d,progress,cancel):
         for ref in d['homes']:
             h=review_home(dict(ref,action='rescan'),progress,cancel)
             v=next(v for v in h['drawing']['views'] if v['sheet']==ref['sheet'])
-            routes=[r for r in h['routes'] if r['sheet']==v['sheet']]
+            routes=[r for r in h['routes'] if r['sheet']==v['sheet'] and not r.get('drawn')]
             expected={l['id'] for l in v['lines'] if l['branch_area']==h['scope']['layout']}
             mapped=[l['id'] for r in routes for l in r['segments']]
             visible=ref['visible']
@@ -442,6 +481,9 @@ def desk(d,progress,cancel):
             reviewed_export(stage,homes)
         except ImportError as e:
             raise ValueError('缺少 Excel 依赖，请核对随附环境') from e
+        progress('重新核对本次导出的原件和保存版本')
+        for i in d['homes']:
+            review_home(dict(i,action='review_export'),lambda _:None,cancel)
         write(stage/'版本.json',dict(homes=d['homes'],formal=None))
         require(not cancel.is_set(),'导出已取消')
     return dict(destination=target.name,path=str(target))
@@ -458,6 +500,21 @@ def inspect_card(root,ready):
     except Exception as exc:
         cause = ('记录不是有效 JSON' if isinstance(exc,json.JSONDecodeError) else
                  '项目字段缺失或旧版格式' if isinstance(exc,(KeyError,TypeError)) else message(exc))
+        # Show only independently readable receipts as recovery hints, never
+        # treat them as a valid chain after a broken project card or history.
+        readable=[]
+        versions=root/'history'
+        if ready and versions.is_dir() and not versions.is_symlink() and not versions.is_junction():
+            for p in versions.iterdir():
+                if not re.fullmatch('[a-f0-9]{16}',p.name): continue
+                try:
+                    index=load(safe_child(p)/'index.json')
+                    reviewed_package(safe_child(p/'book'),index['receipt'])
+                    readable.append((float(index['time']),p.name))
+                except Exception:
+                    continue
+        if readable:
+            cause+='。最近可读计算包 '+max(readable)[1]+'，未重放，请从备份恢复'
         return dict(key=root.name,name='需修复 · '+root.name[:6],selection={},ready=False,
                     versions=0,time=0,problem=cause,source=ready)
 
@@ -526,6 +583,24 @@ def project(d):
 
 def dispatch(d,progress,cancel):
     action=d['action']
+    if action in ('backup_list','backup','practice','restore_backup'):
+        from trial_backup import dispatch as manage
+        return manage(BUNDLE,d,progress,cancel)
+    if action=='open_floor':
+        keys=d['keys']
+        prepare(keys,progress,cancel)
+        homes=[]
+        image=None
+        for key in keys:
+            for mirror in (False,True):
+                h=review_home(dict(action='workspace',key=key,mirror=mirror),progress,cancel)
+                drawing=h.pop('drawing')
+                if image is not None:
+                    require(image is drawing,'图版或范围不一致，请分开核量')
+                image=drawing
+                homes.append(h)
+                require(not cancel.is_set(),'已取消打开')
+        return dict(homes=homes,drawing=image)
     if action=='prepare':return prepare(d['keys'],progress,cancel)
     if action=='list':return dict(rows=catalog(),excel=excel_ready(),path=str(BUNDLE))
     if action=='create':return create(d)
@@ -634,7 +709,7 @@ def message(e):
 
 def page_bytes():
     doc=PAGE.read_bytes()
-    for key,file in [('INTAKE','intake.html'),('REVIEW','review.js')]:
+    for key,file in [('INTAKE','intake.html'),('REVIEW','review.js'),('BENCH','workbench.js')]:
         doc=doc.replace(('<!--'+key+'-->').encode(),(HERE/file).read_bytes())
     return doc
 

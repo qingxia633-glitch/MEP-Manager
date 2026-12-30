@@ -1,4 +1,4 @@
-"""V1.1 isolated review export. Contract and acceptance in REVIEW-DELIVERY.md."""
+"""V1.2 isolated review export. Contract and acceptance in REVIEW-DELIVERY.md."""
 from collections import defaultdict
 from decimal import Decimal as D, localcontext
 from io import BytesIO
@@ -27,7 +27,7 @@ def _text(value):
 
 
 def _metres(v):
-    require(isinstance(v,str) and len(v) < 300 and re.fullmatch(r"\d+(\.\d+)?",v)
+    require(isinstance(v,str) and len(v) < 520 and re.fullmatch(r"\d+(\.\d+)?",v)
             and 0 < D(v) < D("1E+30"), "计量长度须为正十进制米数")
     return D(v)
 
@@ -38,6 +38,16 @@ def _validate(homes):
     instances, uids, ids, origins, occupied, equipment = set(),set(),set(),set(),set(),set()
     units = {}
     for h in homes:
+        from manual_quantity import OPS,recheck
+        changes=[a for a in h.get('adjustments',[]) if a.get('op') in OPS]
+        if changes:
+            original={**h,**h["prior"],"adjustments":[a for a in h['adjustments'] if a not in changes]}
+            original.pop('prior')
+            _validate([original])
+            recheck(h)
+        else:
+            require(not any(m.get('manual') for m in h['materials']) and not any(r.get('drawn') for r in h['routes']),
+                    '人工数量无来源')
         s = h["scope"]
         require(h["state"] == "隔离条件分量" and h["revision"] == "residential-delivery-v2"
                 and h["aggregatable"] is False and all(h[k] is None for k in LIMITS),
@@ -76,7 +86,7 @@ def _validate(homes):
                 source = r["sheet"],seg["edge"]
                 require(source not in assigned, "同一图线重复分配")
                 assigned.add(source)
-                if drawing["views"]:
+                if drawing["views"] and not r.get("drawn"):
                     line = sources.get(source)
                     require(line is not None and line["local"]==seg["local"] and line["id"]==seg["id"]
                             and D(str(line["length"]))==D(seg["m"]), "原图与线路的来源、位置或长度不一致")
@@ -89,7 +99,7 @@ def _validate(homes):
         require(len(codes)==len(h['circuits']) and all(not r['circuit'] or r['circuit'] in codes
                 for r in routes.values()),'空开与线路不一致')
         events = {e["id"]:e for e in h["events"]}
-        require(events and len(events)==len(h["events"]), "空间事件缺失或重复")
+        require((events or changes) and len(events)==len(h["events"]), "空间事件缺失或重复")
         require(h["event_instances"]=={eid:key_of([h["uid"],eid]) for eid in events},
                 "材料实例与住户不一致")
         amounts, rows, seen = defaultdict(D), defaultdict(list), set()
@@ -100,7 +110,7 @@ def _validate(homes):
                     "材料缺少事件、来源、回路或规格")
             require(((unit=="管米" and core is None) or (unit=="单线米" and _text(core)))
                     and units.setdefault(spec, unit)==unit, "单位或芯号不一致")
-            token = (eid.casefold(),(core or "").casefold())
+            token = (eid.casefold(),(core or "").casefold(),m.get("pipe_index") if changes and m.get("manual") else None)
             require(token not in seen, "同一事件重复收录导管或导线芯")
             seen.add(token)
             e = events[eid]
@@ -132,7 +142,7 @@ def _validate(homes):
             else:
                 require(e["kind"] not in ("horizontal","gap"), "水平材料缺少线路反查关系")
             if not h["mirror"]:
-                location = (s["frame"], tuple(s["parent"]), m["sheet"], m["edge"],m["kind"],m["device"],core)
+                location = (s["frame"], tuple(s["parent"]), m["sheet"], m["edge"],m["kind"],m["device"],core, (eid,m.get("pipe_index")) if changes and m.get("manual") else None)
                 require(location not in occupied, "原户材料存在重复占用，请先复核共管")
                 occupied.add(location)
             rows[eid].append({k:v for k,v in m.items() if k!="route"})
@@ -247,6 +257,13 @@ def _save(book):
     from openpyxl import load_workbook
     from openpyxl.utils import get_column_letter as letter
     for ws in book:
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.orientation = "landscape"
+        ws.page_setup.paperSize = ws.PAPERSIZE_A3 if ws.max_column>10 else ws.PAPERSIZE_A4
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+        ws.print_title_rows = "1:6"
+        ws.print_area = f"B2:{letter(ws.max_column)}{ws.max_row}"
         if ws.title!="逐线路计算书" and ws.max_row>6:
             ws.auto_filter.ref = f"B6:{letter(ws.max_column)}{ws.max_row}"
     book.calculation.fullCalcOnLoad = True
@@ -270,7 +287,7 @@ def _material_summary(book, homes, title):
     tip = "仅列原户已核条件分量。镜像单列于分户页。空白待核，不作正式工程量或采购量。"
     widths = {"材料规格":26,"原精度":46,"稳定线路ID":32,"事件ID":38,"依据":40}
     summary = _sheet(book,"整层算量汇总",title,tip,"材料规格 单位 范围 条件量 事件明细数 原精度",widths)
-    by_home = _sheet(book,"分户对量",title,"镜像推演独立列示。设备件数请见设备计件页。",
+    by_home = _sheet(book,"分户对量",title,"镜像参考独立列示。设备件数请见设备计件页。",
                      "户号 材料规格 单位 条件量 口径 原精度",widths)
     panel = _sheet(book,"配电箱汇总",title,"每户对应本次核验的配电箱。未测回路与完整回路分开审核。",
                    "户号 配电箱 材料规格 单位 条件量 口径",widths)
@@ -311,7 +328,7 @@ def _material_summary(book, homes, title):
             _row(summary,[spec,unit,"原户条件量",*tail])
             _row(pipe if unit=="管米" else wire,[spec,unit,*tail])
     if not any(not h["mirror"] for h in homes):
-        summary["B5"] = "本包仅含镜像推演，未汇入原户。查看分户对量及材料事件。"
+        summary["B5"] = "本包仅含镜像参考，未汇入原户。查看分户对量及材料事件。"
     for h in homes:
         name, box = h["instance"],h["scope"]["panel"]
         for key, values in grouped[1].items():
@@ -337,12 +354,19 @@ def _material_summary(book, homes, title):
         dv = DataValidation(type="decimal",operator="greaterThanOrEqual",formula1="0",
                             allow_blank=True,showErrorMessage=True,error="请输入非负数")
         page.add_data_validation(dv)
-        dv.add(f"F7:F{page.max_row}")
+        if page.max_row>=7:dv.add(f"F7:F{page.max_row}")
     return standalone
 
 
 def _label(home):
-    return "镜像推演" if home["mirror"] else "原户条件量"
+    return "镜像参考" if home["mirror"] else "原户条件量"
+
+
+def multiplicity(rows):
+    counts=defaultdict(int)
+    for m in rows:
+        if m['unit']=='管米':counts[m['event']]+=1
+    return next(iter(counts.values())) if len(set(counts.values()))==1 else '分段见明细'
 
 
 def _routes(book, homes, title):
@@ -365,7 +389,10 @@ def _routes(book, homes, title):
             legs, gaps = r["segments"], r["gaps"]
             rows = maps[rid]
             def subtotal(unit,kind=None):
-                values = [D(m["m"]) for m in rows if m["unit"]==unit and (not kind or m["kind"]==kind)]
+                group = [m for m in rows if m["unit"]==unit and (not kind or m["kind"]==kind)]
+                if kind in ("竖向","高差"):
+                    group = list({m["event"]:m for m in group}.values())
+                values = [D(m["m"]) for m in group]
                 return sum(values) if values else None
             def specs(unit):
                 return "、".join(dict.fromkeys(m["spec"] for m in rows if m["unit"]==unit)) or None
@@ -383,7 +410,7 @@ def _routes(book, homes, title):
             origin = "、".join(r["edges"])
             tail = [rid,r["sheet"],origin,r["start"],r["end"],s["building"],s["floor"],s["panel"] if r["circuit"] else None]
             ix = _row(ws,[*head,"线路",r["circuit"],drawn,gap,horizontal,subtotal("管米","竖向"),
-                      subtotal("管米","高差"),subtotal("单线米","预留"),specs("管米"),1 if pipe else None,
+                      subtotal("管米","高差"),subtotal("单线米","预留"),specs("管米"),multiplicity(rows) if pipe else None,
                       pipe,specs("单线米"),cores,wire,r["method"],r["state"],*tail,r["remark"],
                       "实画 + 避让留白。管米和单线米分别取材料事件合计。",None,None,None,None,r["m"],None],links=(21,))
             ws.row_dimensions[ix].collapsed = True
@@ -420,7 +447,7 @@ def _evidence(book,homes,title):
                    "户号 设备序号 设备名称 暗盒 接线盒 面板 图号 来源编号 依据 口径",{"设备名称":34,"依据":42})
     issues = _sheet(book,"待核工程问题",title,"采纳记录与待核问题按状态分列。问题说明不启动计量。",
                     "户号 回路或类别 对象 问题 状态 影响 图号 依据 其他方案",{"问题":52,"影响":44,"依据":40,"其他方案":36})
-    operations = _sheet(book,"人工调整记录",title,"手工推演单列，未纳入材料事件表。完整决定以工程中保存的版本为准。",
+    operations = _sheet(book,"人工调整记录",title,"比较草稿不计量。已确认人工量进入材料事件，完整决定见保存版本。",
                         "户号 类型 顺序 操作 名称 原因 回路 导管规格 导线规格 根数 敷设方式 推演长度(m) 推演单线米 对象ID 口径",
                         {"操作":24,"名称":36,"原因":48,"对象ID":40})
     dup = _sheet(book,"排重记录",title,"以住户实例、来源、事件和芯号检查材料。设备按本户独立计件对象核对。",
@@ -443,17 +470,18 @@ def _evidence(book,homes,title):
         for i in h["issues"]:
             _row(issues,[n,i["code"],i["object"],i["issue"],i["status"],i["effect"],
                          i.get("location"),i.get("reason"),i.get("alternatives")])
-        for name, key in (("人工调整","adjustments"),("手工推演","simulation")):
+        for name, key in (("人工调整","adjustments"),("比较草稿","simulation")):
             for num, op in enumerate(h[key],1):
                 label = {"device":"设备修改","note":"线路备注","apply":"应用支路","simulate":"局部试算",
-                         "sketch":"手绘补线","delete":"撤回推演"}.get(op.get("op"),"待核")
+                         "draft":"未定价草稿","sketch":"手绘草案","delete":"撤回草案","manual":"人工补画" if "points" in op else "人工修改","batch_material":"水平批改","remove_quantity":"不计工程量","restore_line":"恢复原值"}.get(op.get("op"),"待核")
                 _row(operations,[n,name,num,op.get("status",label),op.get("name"),op.get("reason"),
                                  op.get("code"),op.get("pipe"),op.get("wire"),op.get("cores"),op.get("method"),
                                  D(op["m"]) if "m" in op else None,D(op["wire_m"]) if "wire_m" in op else None,
                                  op.get("id"),_label(h)])
-        for spec,value in h["totals"].items():
+        for spec in sorted(h['base'].keys()|h['totals'].keys()|h.get('difference',{}).keys()):
+            value=h['totals'].get(spec,'0')
             prior = h.get("changes") or {}
-            unit = next(m["unit"] for m in h["materials"] if m["spec"]==spec)
+            unit = next((m["unit"] for m in h["materials"]+h.get("prior",{}).get("materials",[]) if m["spec"]==spec),None)
             pre, post = (prior.get(k,{}).get(spec) for k in ("before","after"))
             base = h["base"].get(spec)
             i = changes.max_row+1
@@ -475,11 +503,22 @@ def _build(homes):
     standalone = _material_summary(book,homes,title)
     index = _routes(book,homes,title)
     _evidence(book,homes,title)
-    info = dict(version="review-map-v1.1",**LIMITS,homes=[])
+    if any('prior' in h for h in homes):
+        delta=_sheet(book,'人工修改差量',title,'同户人工修改相对已核底账的变化。洗衣机补入单看版本差异，镜像不计原户。','户号 规格 原条件米 修改后米 增减米 口径')
+        for h in homes:
+            for spec,diff in h.get('difference',{}).items():
+                _row(delta,[h['instance'],spec,D(h['prior']['totals'].get(spec,0)),D(h['totals'].get(spec,0)),D(diff),_label(h)])
+    info = dict(version="review-map-v1.2" if any('prior' in h for h in homes) else "review-map-v1.1",**LIMITS,homes=[])
     graphics, backgrounds = [], {}
     for h in homes:
         record = {k:h[k] for k in ("uid","scope","instance","mirror","routes","materials","events","event_instances")}
-        record.update(simulation=h["simulation"],equipment=h["equipment"],circuits=h["circuits"],
+        if 'prior' in h:
+            from manual_quantity import spatial
+            record.update(manual_paths=list(spatial(h)),decisions=h['adjustments'],delta=h['difference'],
+                          baseline=h['prior']['materials'],basis_version=h.get('version'))
+        record.update(revision=h.get("revision_id"),basis_version=h.get("version"),
+                      log=h.get("log",[]),edits=h.get("adjustments",[]),
+                      fidelity="图示与条件路径 · 非实测管轴",simulation=h["simulation"],equipment=h["equipment"],circuits=h["circuits"],
                       frames=[],source_paths=[],physical_axis=None,physical_z=None,physical_port=None,
                       bend_radius=None,outer_diameter=None,cross_floor=None)
         record["excel_rows"] = {r["id"]:index[r["id"]] for r in h["routes"]}
@@ -578,7 +617,7 @@ for(const [x,y,t,size,rotation] of view.texts||[])svg("text",{x:px(x),y:-y,fill:
 transform:"rotate("+(h.mirror?rotation:-rotation)+" "+px(x)+" "+(-y)+")","pointer-events":"none"},t)}
 for(const r of routes)for(const s of r.segments)paint(s.local,r===chosen?"#d14616":"#1c8281",r===chosen?4:2,r);
 for(const r of routes)for(const s of r.segments)paint(s.local,"transparent",9,r);
-$("hint").textContent=chosen.sheet+"  "+(h.mirror?"镜像推演  ":"")+
+$("hint").textContent=chosen.sheet+"  "+(h.mirror?"镜像参考  ":"")+
 (view?.strokes?.length?"采集图形":"局部线路示意")+"  滚轮缩放，拖动平移";
 if(focus)fit([chosen])}
 function choose(r){

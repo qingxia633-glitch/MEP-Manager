@@ -11,13 +11,14 @@ from project_fields import level_rows
 from project_fields import SOURCES, LABELS, TABLES
 from residential_identity import description
 from socket_budget import digest, key_of, require
+from wizard_units import to_mm,drawing
 from wizard_native import role, accepts_floor, position, hit, observe
 
 
 VERSION = "residential-survey/1"
 
 
-def preflight(project, *, choice_roles=(), devices_only=False):
+def preflight(project, *, choice_roles=(), devices_only=False, planar=False):
     """Report missing and mistyped *survey* dependencies together."""
     issues=[]
     def mapping(value):
@@ -34,6 +35,8 @@ def preflight(project, *, choice_roles=(), devices_only=False):
             if not text(group.get(key)):
                 issues.append(LABELS[key]+"缺失、竞争或类型错误")
     for name,label in SOURCES.items():
+        if planar and name in TABLES:
+            continue
         src=mapping(sources.get(name))
         if not text(src.get("file")) or not digest(src.get("sha256")):
             issues.append("请补核"+label+"文件及采集摘要")
@@ -41,7 +44,7 @@ def preflight(project, *, choice_roles=(), devices_only=False):
             sources.get("electric")).get("sha256"):
         issues.append("电气文件与图册摘要不一致")
     for k,n in TABLES.items():
-        if k in choice_roles:
+        if planar or k in choice_roles:
             continue
         refs=mapping(mapping(project.get("refs")).get(k))
         cells=refs.get("cells")
@@ -88,7 +91,7 @@ def _table_objects(path, db):
     return body
 
 
-def bind_table(path,pin,role_name,rows,settings):
+def bind_table(path,pin,role_name,rows,settings,*,diagram=False):
     """Accept one explicitly labelled borderless document, never infer a sheet."""
     db=Drawing(path,pin)
     require(db.header["$INSUNITS"]=="4" and not db.issues and not db.omitted,
@@ -99,7 +102,20 @@ def bind_table(path,pin,role_name,rows,settings):
     require(row["owner"]==db.model and len(row["cells"])==TABLES[role_name]
             and set(row["cells"])<=set(db.entities),"层表不是同一模型空间的显式原始行")
     fields={}
-    for h in _table_objects(path,db):
+    body=_table_objects(path,db)
+    if diagram and settings.get("project") and len(body)==len(row["cells"])+1:
+        rest=set(body)-set(row["cells"])
+        if len(rest)==1:
+            h,=rest
+            header=db.raw[h]
+            expected=" ".join(settings[k] for k in ("project","building","revision"))
+            if (first(header,0)=="TEXT" and header.get("1")==[expected] and
+                    all(db.raw[k].get("60",["0"])==["0"] and db.raw[k].get("330")==[db.model] and
+                        first(db.raw[k],8)==first(header,8) for k in body)):
+                fields["header"]=dict(text=expected,native_reference=[db.model,h],location=point(header))
+                return dict(file=path.name,sha256=pin,identity=fields,frame=None,role=role_name,
+                            review_role=True,unit_source="$INSUNITS",**row)
+    for h in body:
         r=db.raw[h]
         require(r.get("330")==[db.model],"记录所属空间不唯一")
         if first(r,0)=="LINE" or (first(r,0)=="LWPOLYLINE" and first(r,70,"0")=="0"):
@@ -131,17 +147,21 @@ def bind_table(path,pin,role_name,rows,settings):
     return dict(file=path.name,sha256=pin,identity=fields,frame=None,role=role_name,**row)
 
 
-def _scope(d,issues,root):
+def _scope(d,issues,root,*,planar=False,diagram=False):
     selection=d["selection"]
     p=d["project"]
     a=d["atlas"]
     if any(f["kind"]=="dwg" for f in d["files"]):
         issues.append("DWG 已登记，请另行提供采集后的六份资料")
-    if len(d["files"])!=6 or len({f["sha256"] for f in d["files"]})!=6:
+    count=3 if planar else 6
+    if len(d["files"])!=count or len({f["sha256"] for f in d["files"]})!=count:
         issues.append("此调查需要六份相互独立的原始采集")
-    if any(f["kind"]=="dxf" and (f["units"]!="4" or f["version"]!="AC1018"
+    electric=p["sources"]["electric"]["file"]
+    cm=diagram and any(f["name"]==electric and f["units"]=="5" and
+                       f.get("geometry_unit")=="mm" for f in a["files"])
+    if any(f["kind"]=="dxf" and (f["units"]!=("5" if cm and f["name"]==electric else "4") or f["version"]!="AC1018"
             or f["codepage"]!="ANSI_936" or f.get("refs")) for f in a["files"]):
-        issues.append("需无外参的 AC1018 中文 DXF 及明确毫米单位")
+        issues.append("需无外参的 AC1018 中文 DXF，电图单位须与图签一致，层表须明确毫米")
     for f in a["files"]:
         if f["kind"]=="walls" and (not f.get("role") or not digest(f.get("snapshot"))):
             issues.append(f["name"]+" 需先核墙图角色、版本及适用层")
@@ -153,15 +173,14 @@ def _scope(d,issues,root):
     all_sheets=a["sheets"]
     if not all(s["building"]==selection["building"] and s["project"] and
                s["project_number"]==p["settings"]["project_number"] and
-               s["revision"]==p["settings"]["revision"] and s["unit"] in ("mm","MM","毫米")
+               s["revision"]==p["settings"]["revision"] and s["unit"] in (("cm","CM","厘米") if cm and s["source"]==electric else ("mm","MM","毫米"))
                and _level(s,selection["floor"])=="candidate" and s["frame"]
                and s["frame_status"]=="candidate" for s in all_sheets):
-        issues.append("请核对图签、楼栋楼层、图框和毫米单位的适用范围")
+        issues.append("请核对图签、楼栋楼层、图框和原图单位的适用范围")
     for row in a["directory"]:
         for note in row.get("remarks",[]):
             if re.search(r"层|[0-9]F",note) and not accepts_floor(note,selection["floor"]):
                 issues.append("目录适用层冲突 "+row["sheet"])
-    electric=p["sources"]["electric"]["file"]
     for name in ("定位","动力","楼层","图例","系统"):
         options=[s for s in all_sheets if s["source"]==electric and role(s)==name]
         if len(options)==1:
@@ -169,17 +188,20 @@ def _scope(d,issues,root):
         else:
             issues.append(f"{name}图需唯一，当前 {len(options)} 个候选")
     tables={}
-    for key in TABLES:
+    for key in (() if planar else TABLES):
         src=p["sources"][key]
         matches=[s for s in all_sheets if s["source"]==src["file"]]
         if not matches and src["file"] and d["tables"][key]:
             try:
                 settings=dict(p["settings"],project=a["fields"]["project"]["value"])
-                tables[key]=bind_table(root/src["file"],src["sha256"],key,d["tables"][key],settings)
+                tables[key]=bind_table(root/src["file"],src["sha256"],key,d["tables"][key],settings,diagram=diagram)
             except (ValueError,KeyError,TypeError,ArithmeticError,IndexError) as exc:
                 issues.append(SOURCES[key]+"无框层表待核 "+str(exc))
         elif len(matches)!=1:
             issues.append(SOURCES[key]+"的图签范围不唯一")
+    if any(v.get("review_role") for v in tables.values()) and not all(
+            tables.get(k,{}).get("review_role") for k in TABLES):
+        issues.append("无框表头不一致，须同组复核三表角色")
     return sheets,tables
 
 
@@ -209,14 +231,14 @@ def _display(obs):
                    detail=row["sheet"]+"  "+"  ".join(c["text"] for c in row["cells"]))
 
 
-def _questions(d,obs):
+def _questions(d,obs,*,planar=False):
     def question(key,title,detail,label):
         return dict(id=key,title=title,detail=detail,options=[dict(id="confirm",label=label)])
     s=d["selection"]
-    if all(v["file"] for v in d["project"]["sources"].values()):
-        files="、".join(SOURCES[k]+" "+v["file"] for k,v in d["project"]["sources"].items())
+    if planar or all(v["file"] for v in d["project"]["sources"].values()):
+        files="、".join(SOURCES[k]+" "+v["file"] for k,v in d["project"]["sources"].items() if v["file"])
         yield question("sources","核对资料范围",files,
-                       f'确认 {s["building"]} {s["floor"]} 层 {s["layout"]} 户型的六份资料')
+                       f'确认 {s["building"]} {s["floor"]} 层 {s["layout"]} 户型的'+("三份" if planar else "六份")+"资料")
     for k,rows in d["tables"].items():
         if len(rows)>1:
             yield dict(id="table/"+k,title="选取"+SOURCES[k],detail="请核对原图位置，同值不代表同一来源",
@@ -228,16 +250,20 @@ def _questions(d,obs):
         titles="、".join(s["sheet"]+" "+s["title"] for s in obs["sheets"].values())
         for k,proof in obs.get("borderless_tables",{}).items():
             titles+="；无框"+SOURCES[k]+" "+" ".join(v["text"] for v in proof["identity"].values())
+        if obs.get("conversion"):
+            titles+="。电图以厘米绘制，按 1 厘米等于 10 毫米换算，图签比例不参与"
+        if obs.get("wall_review"):
+            titles+="。三表仅有工程名、楼栋、版本，缺明确表名和工程编号。按原行和单位核对角色，标高不参与计量"
         yield question("placement","核对图幅和层表",titles+
-                       "。"+levels,
-                       "确认图幅和三表用于本层调查")
+                       "。"+("未选三表，标高未知" if planar else levels),
+                       "仅按平面图示调查" if planar else "确认图幅和三表用于本层调查")
         poly=obs["views"]["定位"]["polygon"]
         paired=obs["registration"]["动力"]
         yield question("views","核对户界与设备同位关系",
                        f'户界 {poly} mm，{len(obs["walls"])} 段共同直墙。动力图'
                        +("有镜像" if paired["mirror"] else "无镜像")+
                        f'。户箱 {obs["panel"]["panel"]}，户内 {len(obs["devices"])} 个图符。',
-                       "确认同户同组图示，临界点除外")
+                       ("核对闭墙和户型标记，按定位与动力图同位图符计件，楼层图只核户箱" if obs.get("wall_review") else "确认同户同组图示，临界点除外"))
         entries=[v["model"]+" → "+r["text"]+" "+r["parsed"]["design_note"]
                  +("，子块属性 "+v["child"] if v["child"] else "")
                  for v in obs["devices"] for r in v["legend_candidates"]]
@@ -249,27 +275,55 @@ def _questions(d,obs):
                        "保留全部竞争项，不作自动选用")
 
 
-def _compile(root,selection,*,intake=False):
+def _drawing_layers(root,d):
+    """Only offer an observed layer. Cross-view and leader checks still apply."""
+    p=d["project"]
+    src=p["sources"]["electric"]
+    layers=p["settings"]["layers"]
+    if not src["file"] or d["issues"]:
+        return
+    if not layers.get("device"):
+        values={r["layer"] for r in d["atlas"]["symbols"] if r["source"]==src["file"]}
+        if len(values)==1:
+            layers["device"],=values
+    if not layers.get("wire"):
+        db=drawing(root/src["file"],src["sha256"])
+        paths=[db.raw[h] for h in db.entities if first(db.raw[h],0) in ("LINE","LWPOLYLINE")]
+        values={first(r,8).split("$")[-1] for r in paths}
+        if len(values)==1 and all(r.get("330")==[db.model] and len(r.get("8",[]))==1 for r in paths):
+            layers["wire"],=values
+
+
+def _compile(root,selection,*,intake=False,diagram=False):
     root=Path(root)
-    d=initialize(root,selection)
+    d=initialize(root,selection,normalize_cm=to_mm if diagram else None)
     p=d["project"]
     choices={k:rows for k,rows in d["tables"].items() if len(rows)>1}
+    if diagram:
+        _drawing_layers(root,d)
     missing_wire=intake and not p["settings"]["layers"].get("wire")
-    issues=preflight(p,choice_roles=choices,devices_only=missing_wire)+d["issues"]
-    sheets,tables=_scope(d,issues,root)
+    planar=(diagram and len(d["files"])==3 and
+            {f["name"] for f in d["files"]}=={p["sources"][k]["file"] for k in ("plan","detail","electric")}
+            and not any(p["sources"][k]["file"] for k in TABLES))
+    issues=preflight(p,choice_roles=choices,devices_only=missing_wire,planar=planar)+d["issues"]
+    sheets,tables=_scope(d,issues,root,planar=planar,diagram=diagram)
     obs=None
     if not issues:
         try:
-            obs=observe(root,d,sheets,devices_only=missing_wire)
+            obs=observe(root,d,sheets,devices_only=missing_wire,wall_review=any(t.get("review_role") for t in tables.values()))
             if tables:
                 obs["borderless_tables"]=tables
             if not choices:
-                obs["levels"]=_levels(root,p,devices_only=missing_wire)
+                obs["levels"]=None if planar else _levels(root,p,devices_only=missing_wire)
+            if sheets["动力"]["unit"] in ("cm","CM","厘米"):
+                obs["conversion"]=dict(source_unit="cm",to_mm="10",source=p["sources"]["electric"],
+                    authority="INSUNITS=5 + all electrical title units + matching wall captures")
+
         except (ValueError,KeyError,TypeError,ArithmeticError,IndexError) as exc:
             issues.append("原始资料暂不能唯一定位或交叉验证，请核对 "+str(exc))
             obs=None
     require(_inputs(root)[1]==d["files"],"资料已变化，请重新生成审核选项")
-    questions=list(_questions(d,obs)) if p["sources"]["electric"]["file"] else []
+    questions=list(_questions(d,obs,planar=planar)) if p["sources"]["electric"]["file"] else []
     display=_conflicts(d)
     if obs:
         display.extend(_display(obs))
@@ -322,7 +376,8 @@ def _review(root,token,answers,reviewer,compiled,*,direct=False):
         return result
     if direct:
         require(not answers and not reviewer,"自动识别不得附带代答")
-        if choices or result["pending"] or result["counts"].get("conflict"):
+        if (obs.get("wall_review") or choices or (result.get("policy")!="diagram-v2" and
+                (result["pending"] or result["counts"].get("conflict")))):
             result["issues"].append("存在候选竞争或待核项，请先进行中文复核")
             return result
     for q in result["questions"]:

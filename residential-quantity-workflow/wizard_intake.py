@@ -7,7 +7,8 @@ import re
 import secrets
 import time
 
-from cad_dxf import Drawing, first
+from wizard_units import drawing
+from cad_dxf import first, vertices
 from contacts import CONTACT_EPSILON, residual
 from delivery_integrity import publish,check
 from dwelling_input import load
@@ -41,7 +42,7 @@ def detect(root):
                     for k in ('building','floor'):
                         values[k].add(doc.get(k))
             else:
-                db=Drawing(path,f['sha256'])
+                db=drawing(path,f['sha256'])
                 markers.update(first(r,1) for r in db.raw.values()
                                if first(r,0)=='ATTRIB' and first(r,2)=='DPT.TYP.' and first(r,70)=='0')
                 for h in db.entities:
@@ -65,9 +66,13 @@ def detect(root):
     return dict({k:v[0] if len(v)==1 else '' for k,v in options.items()},options=options,issues=issues)
 
 
-def _prepare(source,spec,project):
+POLICY='diagram-v2'
+
+
+def _prepare(source,spec,project,policy=None):
+    require(policy in (None,POLICY),'不支持的调查策略')
     try:
-        data=wizard._compile(source,spec['selection'],intake=True)
+        data=wizard._compile(source,spec['selection'],intake=True,diagram=policy==POLICY)
     except ERRORS as e:
         raw=_inputs(source)[1]
         reason='图元编号重复' if 'duplicate DXF handle' in str(e) else '采集结构、编码或原生标识不完整'
@@ -81,13 +86,29 @@ def _prepare(source,spec,project):
             detail='仅按三图同位且图例唯一的图符计件。逐条复核独立原线和系统行，按一管和明示根数试算图示水平净段。'
                    '不推断实际端口、垂直段、留白、预留、共管或完整回路。'+details,
             options=[dict(id='confirm',label='确认上述范围，冲突和无依据部分暂缓')]))
+    if policy:
+        result['policy']=policy
+        if obs:
+            if obs.get('wall_review'):
+                result['questions'][-1].update(detail='仅按复核闭墙内定位、动力同位图符计件。楼层图只核户箱，图例冲突暂缓。缺少系统正反索引，不计管线。')
+            questions={q['id']:q for q in result['questions']}
+            # Bind each group to all original statements, without synthesising answers.
+            grouped=[]
+            for name,title,keys in [('scope','资料、图幅及层表',('sources','placement')),
+                                    ('objects','户界、同位与图例',('views','legend'))]:
+                members=[questions.pop(k) for k in keys if k in questions]
+                grouped.append(dict(id=name,title=title,detail='。'.join(q['detail'] for q in members),
+                    options=[dict(id='confirm',label='、'.join(q['options'][0]['label'] for q in members))]))
+            result['questions']=grouped+list(questions.values())
+        if not obs and result['issues']:
+            result['issues'].append('本户各回路暂缓。请重新选择同版电气五图及两份独立墙图，层表需三表齐全或整组不选。')
     result['token']=key_of([VERSION,project,spec,result])
     return data
 
 
 def _device(d,obs,db):
     if (d['state']!='inside' or not d['category'] or len(d['legend_candidates'])!=1
-            or d['nested_count']>1 or not d['axes'] or not d['attributes']):
+            or d['nested_count']>1 or not (d['axes'] or obs.get('wall_review') and d.get('perimeter')) or not d['attributes']):
         return None
     row=d['legend_candidates'][0]
     text=row['text']+' '+row['parsed']['design_note']
@@ -242,6 +263,9 @@ def _verify_instances(obs,db):
 
 def _restrictions(obs,db):
     """Only full, independently recognised cells can be exempt from note review."""
+    if obs.get('wall_review'):
+        yield '无明确系统图正反索引，仅核图示件'
+        return
     _verify_instances(obs,db)
     known={c['native_reference'][-1] for row in obs['rows'] for c in row['cells']
            if c['text']==row['label'] or re.fullmatch(
@@ -291,9 +315,14 @@ def _restrictions(obs,db):
             continue
         if re.fullmatch(re.escape(sheet['title'])+r'(?:\s+(?:标准层|非标准层)\s+\d+F(?:-\d+F)?)?',text):
             continue
-        units=r'图纸单位\s+mm\s+标高单位\s+m\s+'+r'\s+'.join(re.escape(sheet[k]) for k in ('project','building','revision'))
-        if re.fullmatch(units,text):
-            continue
+        if text.startswith('图纸单位'):
+            allowed={'4':('mm','MM','毫米'),'5':('cm','CM','厘米')}[db.header['$INSUNITS']]
+            note=re.match(r'图纸单位\s*(?:为|[:：])?\s*([^\s，,；;。]+)',text)
+            require(note and note[1] in allowed and sheet['unit'] in allowed,
+                    '图纸单位说明与文件头、图签或项目范围不一致 '+h+' '+text)
+            identity=r'\s+'.join(re.escape(sheet[k]) for k in ('project','building','revision'))
+            if re.fullmatch(r'图纸单位\s+\S+\s+标高单位\s+m\s+'+identity,text):
+                continue
         if name=='图例' and (text=='符号及安装说明，均以本层建筑完成面为基准。' or h in legend and re.fullmatch(
                 r'(?:住户)?配电箱|接线盒，室外机候选|通风接线盒|普通(?:五孔)?(?:暗装)?插座|带保护接点(?:二三极电源)?插座|备用插座|(?:厨房|厨用)(?:五孔|带接地)?插座|'
                 r'双速排风控制接线盒|距完成面 \d+ mm（下缘）|\d+V\s+\d+A|暗装|底边距地[\d.]+m安装',text)):
@@ -305,11 +334,32 @@ def _restrictions(obs,db):
         yield '原文范围待核 '+text
 
 
+def _other_geometry(obs,db):
+    """Only exclude a straight path if its whole extent misses the power frame."""
+    known={line['native_reference'][-1] for line in obs['lines']}
+    frame=obs['sheets']['动力']['frame']['boundary']
+    for h in db.entities:
+        r=db.raw[h]
+        if h in known:
+            continue
+        if first(r,0) in ('ARC','SPLINE','POLYLINE','ELLIPSE'):
+            return True
+        if first(r,0) in ('LINE','LWPOLYLINE'):
+            try:
+                if any(map(float,r.get('42',[]))) or not any(
+                    max(a)<min(b) or min(a)>max(b) for a,b in
+                    list(zip(zip(*vertices(r)),zip(*frame)))[:2]):
+                    return True
+            except ERRORS:
+                return True
+    return False
+
+
 def _components(source,result,scope,omit,direct):
     p=result['project']
     obs=dict(p['evidence'],devices=result['devices'],lines=result['lines'],rows=result['rows'])
     src=p['sources']['electric']
-    db=Drawing(source/src['file'],src['sha256'])
+    db=drawing(source/src['file'],src['sha256'])
     pending=list(result['pending'])
     events=[]
     accepted=set()
@@ -340,9 +390,12 @@ def _components(source,result,scope,omit,direct):
             continue
         accepted.add(dev['native_reference'][-1])
         spec=' '.join([row['text'],*[r['text'] for r in row['ratings']]])
-        add(dev,'device',spec,dict(legend=row,aliases=dev['aliases'],axes=dev['axes']))
+        add(dev,'device',spec,dict(legend=row,aliases=dev['aliases'],axes=dev['axes'],**({'perimeter':dev['perimeter']} if 'perimeter' in dev else {})))
 
-    hold=direct or limits or any(re.search('共用|共管|共享|待确认|断口|留白|另详|预留|临界或户外|未支持|无唯一落点|改为|改用|不穿|不得|严禁',t)
+    if result.get('policy')==POLICY and obs['lines'] and _other_geometry(obs,db):
+        limits.append('未支持原线或异层几何，需核对共管和重合')
+        pending.append(limits[-1])
+    hold=(direct and result.get('policy')!=POLICY) or limits or any(re.search('共用|共管|共享|待确认|断口|留白|另详|预留|临界或户外|未支持|无唯一落点|改为|改用|不穿|不得|严禁',t)
                        for t in notes+pending)
     paths={}
     if not hold:
@@ -359,6 +412,12 @@ def _components(source,result,scope,omit,direct):
             pending.append(line['sheet']+' · '+(line['circuit'] or '未归属')+' · '+line['native_reference'][-1]+
                            (' 水平段需人工核对' if direct else ' 端点、系统行、几何或共管范围待核'))
             continue
+        if hasattr(db,'native_cm'):
+            native=db.native_cm[line['native_reference'][-1]]
+            require(obs['conversion']['source']==src and
+                    [[Decimal(v)*10 for v in point] for point in native]==
+                    [[Decimal(v) for v in point] for point in proof['raw_mm']],'厘米图坐标换算不一致')
+            proof['conversion']=dict(obs['conversion'],native=native)
         t=proof['terms']
         # The survey described an unstructured row. Preserve it in evidence, and
         # distinguish it from the individually validated, reviewed application.
@@ -378,7 +437,7 @@ def _ledger(events,omit):
             if e['id'] in omit:
                 continue
             if e['kind']=='device':
-                formula='三图同位 · 仅计定位图 1 件'
+                formula=('闭墙复核 · 定位与动力同位 1 件' if 'perimeter' in e['evidence'] else '三图同位 · 仅计定位图 1 件')
                 v=1
             else:
                 pts=[tuple(map(Decimal,p)) for p in e['evidence']['raw_mm']]
@@ -391,7 +450,7 @@ def _ledger(events,omit):
 
 def _build(root,spec,d):
     source=root/'inputs'
-    compiled=_prepare(source,spec,root.name)
+    compiled=_prepare(source,spec,root.name,d.get('policy'))
     answers=d['answers']
     reviewer=d['reviewer']
     direct=answers=={} and reviewer==''
@@ -413,6 +472,8 @@ def _build(root,spec,d):
         r['pending']=list(dict.fromkeys(pending))
         r['space']=dict(scope=scope,views=obs['views'],registration=obs['registration'],levels=obs['levels'],
                         devices=r['devices'],lines=r['lines'],physical_ports=None,vertical=None)
+        if obs.get('conversion'):
+            r['space']['conversion']=obs['conversion']
         if events:
             r['request']=dict(version=VERSION,scope=scope,sources=p['sources'],review=r['review'],
                               basis='direct_graphics' if direct else 'reviewed_graphics',
@@ -431,7 +492,7 @@ def dispatch(root,s,d,progress,cancel):
     stable()
     progress('核对范围、原图、三表和墙体')
     if action=='preview':
-        result=_prepare(root/'inputs',s,root.name)[0]
+        result=_prepare(root/'inputs',s,root.name,d.get('policy'))[0]
         stable()
         return result
     require(action in ('survey','read','intake_export','open_export'),'此项目请先识别和调查')
@@ -469,7 +530,7 @@ def dispatch(root,s,d,progress,cancel):
         require(saved['version']==VERSION,'项目版本不兼容')
         rev=saved['review']
         result=_build(root,s,dict(token=rev['token'],answers=rev['answers'],reviewer=rev['reviewer'] or '',
-                                  omit=saved['omit']))
+                                  omit=saved['omit'],policy=saved.get('policy')))
     require(key_of(result)==key_of(saved),'原件重放不一致，未导出')
     stable()
     if action=='read':

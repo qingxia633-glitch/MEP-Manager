@@ -1,8 +1,8 @@
 // Six-source intake, injected into the local trial page.
 let intakeResult
 function create(){
- show('<h1>新建算量项目</h1><article><p>只复制本次选择的文件。请选电气图册、建筑剖面、结构层表、独立复核层表四份中文毫米 DXF，以及建筑平面和户型详图两份墙体采集 JSON。</p>'+
- '<p class=muted>支持 AC1018 与明确的模型空间图签。DWG 可登记文件头，请在授权 CAD 环境先行转换。外参需一并处理。</p>'+
+ show('<h1>新建算量项目</h1><article><p>只复制本次选择的文件。请选择电气图册 DXF、建筑平面与户型详图两份墙体采集 JSON。可同时提供建筑剖面、结构层表、独立复核层表三份 DXF。缺少整组层表时仅核平面图示，标高未知。</p>'+
+ '<p class=muted>支持 AC1018 中文 DXF，电图须统一毫米或厘米，图签和图纸单位一致，层表与墙图按毫米。DWG 可登记文件头，请在授权 CAD 环境先行转换。外参需一并处理。</p>'+
  '<label>项目名称 <input id=i0 maxlength=100 placeholder="可留空，按首份文件命名"></label>'+
  '<label>选择文件 <input type=file multiple id=files accept=".dxf,.json,.dwg"></label>'+
  '<label>或选择同层目录 <input type=file webkitdirectory multiple id=dir></label>'+
@@ -30,12 +30,12 @@ async function intakeSave(){
  await preview()
 }
 async function preview(){
- answers=await api('preview')
+ answers=await api('preview',{policy:'diagram-v2'})
  const a=answers
  $('wiz').innerHTML='<article><h2>图纸调查 · '+a.sheets.length+' 个图幅</h2>'+
  a.files.map(x=>esc(x.name)).join('　')+display(a.issues)+display(a.pending)+
  '<p>原始记录　自动确定 '+(a.counts.determined||0)+'　候选 '+(a.counts.candidate||0)+'　冲突 '+(a.counts.conflict||0)+'　缺件 '+(a.counts.missing||0)+'</p>'+
- '<button onclick="review(true)">'+(a.issues.length?'保存调查及待核清册':'仅自动识别 · 试算无竞争图示件')+'</button>'+
+ '<button onclick="review(true)">'+(a.issues.length?'保存调查及待核清册':'自动核量 · 图示件及独立水平原线')+'</button>'+
  (a.questions.length?'<h2>中文复核</h2><p>仅确认本户本批图纸。冲突对象单独暂缓，不自动采纳。</p>'+
  a.questions.map((q,i)=>'<label class=row><b>'+esc(q.title)+'</b> <select id=q'+i+'><option value="">待核</option>'+
  q.options.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.label)+'</option>').join('')+'</select><p>'+esc(q.detail)+'</p></label>').join('')+
@@ -46,7 +46,7 @@ async function preview(){
 async function review(auto=false){
  const choice={}
  if(!auto)answers.questions.forEach((q,i)=>{if($('q'+i).value)choice[q.id]=$('q'+i).value})
- const z=await api('survey',{token:answers.token,answers:choice,reviewer:auto?'':$('reviewer').value.trim()})
+ const z=await api('survey',{policy:answers.policy,token:answers.token,answers:choice,reviewer:auto?'':$('reviewer').value.trim()})
  surveyed(z)
 }
 function intakeMap(z){
@@ -75,7 +75,7 @@ function surveyed(z){
  const entries=z.request?.components||[],canChange=z.request?.basis==='reviewed_graphics'
  $('wiz').innerHTML='<article><h2>'+(z.ledger?.length?'已生成条件分量':'仅调查 · 未取得材料量')+'</h2>'+
  '图示设备 '+z.devices.length+'　原线 '+z.lines.length+'　系统行 '+z.rows.length+'　材料分量 '+(z.ledger?.length||0)+
- '<p>仅供图示核量。竖向、留白补线、共管及预留不计。完整回路 0，正式量和采购量未签发。</p>'+
+ '<p>仅供图示核量。独立原线按一管及系统行明示根数试算，未经人工核对的量仅供参考。竖向、留白补线、共管及预留不计。完整回路 0，正式量和采购量未签发。</p>'+
  (z.ledger?'<button class=pri onclick="intakeExport()">导出 Excel 及核图包</button> ':'')+
  '<button onclick="preview()">重新审核</button> <button onclick="openP(key)">返回版本列表</button><div id=intakeOut></div></article>'+
  intakeMap(z)+(entries.length?'<article><h2>条件材料分量</h2>'+entries.map((e,i)=>{
@@ -90,7 +90,7 @@ async function intakeToggle(i){
  const z=intakeResult,id=z.request.components[i].id
  if(!confirm('以当前查看的版本为基础，另存一版。历史记录保持不变，继续吗？'))return
  const omit=z.omit.includes(id)?z.omit.filter(k=>k!==id):[...z.omit,id]
- surveyed(await api('survey',{token:z.review.token,answers:z.review.answers,reviewer:z.review.reviewer,omit}))
+ surveyed(await api('survey',{policy:z.policy,token:z.review.token,answers:z.review.answers,reviewer:z.review.reviewer,omit}))
 }
 async function intakeExport(){
  const out=await api('intake_export',{version:intakeResult.id})
