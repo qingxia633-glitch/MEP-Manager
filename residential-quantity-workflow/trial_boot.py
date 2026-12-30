@@ -1,4 +1,4 @@
-"""V1.4.1 desktop entry. Install a *copy* in the caller's profile, never change the ACL."""
+"""V1.5.1 desktop entry. Install a *copy* in the caller's profile, never change the ACL."""
 from pathlib import Path
 import hashlib
 import os
@@ -46,13 +46,15 @@ def bootstrap(package, pin, parent, fresh=False):
         if plain(dest/'发行版本.txt').read_text('ascii')!=pin:
             raise ValueError('版本不兼容，请另建样例副本')
         hashes=json.loads(z.read('发行校验.json')) if '发行校验.json' in z.namelist() else {}
-        for i in items:
-            if i.filename.startswith('工作资料/'):
-                continue
+        def verify(i):
             p=plain(dest/i.filename)
             expected=hashes.get(i.filename) or hashlib.sha256(z.read(i)).hexdigest()
             if expected!=sha(p):
                 raise ValueError('配套程序或样例原件已变化，请另建副本。个人历史仍保留')
+        # Verify every immutable member. Do not share the mutable project tree.
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            list(workers.map(verify, (i for i in items if not i.filename.startswith('工作资料/'))))
         import tempfile
         with tempfile.NamedTemporaryFile(dir=dest) as probe:
             probe.write(b'V1.4.1')
@@ -76,11 +78,11 @@ def main():
     import ctypes
     ask=ctypes.windll.user32.MessageBoxW
     package=Path(__file__).resolve().with_name('核量台.zip')
-    base=Path(os.environ['LOCALAPPDATA'])/'MEP-Manager'/'住宅强电V1.4.1'
+    base=Path(os.environ['LOCALAPPDATA'])/'MEP-Manager'/'住宅强电V1.5.1'
     if os.getenv('CAD4_AUTOTEST')=='1' and os.getenv('CAD4_TEST_HOME'):
         base=Path(os.environ['CAD4_TEST_HOME']).absolute()
     fresh='--fresh' in sys.argv
-    print('住宅强电核量台  V1.4.1\n正在自检  ·  本机组件、样例原件、个人目录…',flush=True)
+    print('住宅强电核量台  V1.5.1\n正在自检  ·  本机组件、样例原件、个人目录…',flush=True)
     while True:
         try:
             dest=bootstrap(package,sys.argv[1],base,fresh)

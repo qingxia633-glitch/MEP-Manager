@@ -40,9 +40,16 @@ def filename(name):
 def inputs(folder):
     require(folder.is_dir() and not folder.is_symlink() and not folder.is_junction(),'资料目录不正确')
     rows={}
-    for f in sorted(folder.iterdir()):
+    files=sorted(folder.iterdir())
+    for f in files:
         require(f.is_file() and not f.is_symlink() and f.stat().st_nlink==1,'资料必须为独立文件')
-        rows[filename(f.name)]=digest_file(f)
+        filename(f.name)
+    if len(files)>1 and sum(f.stat().st_size for f in files)>8*1024**2:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            rows=dict(zip((f.name for f in files),pool.map(digest_file,files)))
+    else:
+        rows={f.name:digest_file(f) for f in files}
     require(rows and len({n.casefold()for n in rows})==len(rows),'资料为空或有重名')
     return rows
 
@@ -474,7 +481,11 @@ def review_home(d,progress,cancel,opened=None,data_root=None):
         require(d['revision']==token,'已有新版，请重新打开后核对')
     if d['action'] in ('preview_change','apply_change') and not retry:
         edit,actions,future = review_step(records,d['edit'],decision,mirror)
-        updated = make(report,drawing,mirror,decision,actions)
+        if edit['op']=='device_move':
+            from manual_quantity import _next_move
+            updated = _next_move(h, edit)
+        else:
+            updated = make(report,drawing,mirror,decision,actions)
         preview = review_preview(h,updated,rec['counted'])
         proof = key_of([token,actions,future,preview])
         if d['action']=='preview_change':
@@ -679,7 +690,7 @@ def dispatch(d,progress,cancel):
         return dict(homes=homes,drawing=image)
     if action=='prepare':return prepare(d['keys'],progress,cancel)
     if action=='list':
-        return dict(rows=catalog(),excel=excel_ready(),path=str(BUNDLE),seed=bool(SEED),version='1.4.1')
+        return dict(rows=catalog(),excel=excel_ready(),path=str(BUNDLE),seed=bool(SEED),version='1.5.1')
     if action=='create':return create(d)
     if action in ('workspace','preview_change','apply_change','review_export','locate_export','rescan'):
         return desk(d,progress,cancel)
@@ -692,8 +703,17 @@ def dispatch(d,progress,cancel):
         from wizard_intake import detect
         draft=folder(RUNS,d['key'])
         require((draft/'draft.json').is_file() and not (draft/'project-card.json').exists(),'请先新建调查副本')
-        return detect(draft/'inputs')
+        from evidence_knowledge import entry_status
+        from init_project import _inputs
+        return dict(detect(draft/'inputs'),entry_status=entry_status(*_inputs(draft/'inputs')))
+    if action=='trace_circuit':
+        from circuit_graph import analyze
+        member=review_home(dict(d,action='review_export'),progress,cancel)
+        return analyze(member)
     root,s=project(d)
+    if action.startswith('estimate_'):
+        from intake_quantity import dispatch as estimate
+        return estimate(root,s,d,progress,cancel)
     if action in ('open','save'):
         linked=[]
         if not s['ready']:
@@ -750,7 +770,8 @@ def dispatch(d,progress,cancel):
         db.confirm([rows[i] for i in wanted],d['content'],d['reviewer'])
     elif action=='revoke':db.revoke(d['id'],d['reviewer'])
     else:require(action=='notes','操作不支持')
-    return dict(rows=rows,hints=[db.suggest(x)for x in rows],history=db.history())
+    from evidence_knowledge import explain_rows
+    return dict(rows=rows,hints=[db.suggest(x)for x in rows],history=db.history(),knowledge=explain_rows(rows))
 
 
 def upload(key,name,stream,size):
@@ -790,7 +811,7 @@ def message(e):
 
 def page_bytes():
     doc=PAGE.read_bytes()
-    for key,file in [('INTAKE','intake.html'),('REVIEW','review.js'),('BENCH','workbench.js'),('STUDIO','studio.js'),('NIGHT','night.js'),('MOVING','moving141.js'),('VERTICAL','vertical141.js'),('CSS14','night.css')]:
+    for key,file in [('INTAKE','intake.html'),('REVIEW','review.js'),('BENCH','workbench.js'),('STUDIO','studio.js'),('NIGHT','night.js'),('MOVING','moving141.js'),('VERTICAL','vertical141.js'),('CSS14','night.css'),('TRACE15','trace15.js'),('INTAKE15','intake15.js')]:
         doc=doc.replace(('<!--'+key+'-->').encode(),(HERE/file).read_bytes())
     return doc
 

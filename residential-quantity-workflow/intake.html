@@ -55,7 +55,7 @@ async function preview(){
  (a.groups?display(a.pending.slice(0,2))+'<details><summary>展开整册待核事项及未解析对象</summary>'+
   display(a.pending.slice(2).map(s=>s.replace('unparsed_proxy','未解析代理对象').replace('unresolved_underlay_transform','底图变换未解析').replace('encoding_loss','文字解码缺失')))+'</details>':display(a.pending))+
  '<p>原始记录　自动确定 '+(a.counts.determined||0)+'　候选 '+(a.counts.candidate||0)+'　冲突 '+(a.counts.conflict||0)+'　缺件 '+(a.counts.missing||0)+'</p>'+
- discovery14(a)+(a.groups?instanceReview(a):'')+
+ discovery14(a)+offer15(a)+(a.groups?instanceReview(a):'')+
  '<button onclick="review(true)">'+(a.issues.length||a.groups?'保存调查及待核清册':'自动核量 · 图示件及独立水平原线')+'</button>'+
  (a.questions.length?'<h2>中文复核</h2><p>仅确认本户本批图纸。冲突对象单独暂缓，不自动采纳。</p>'+
  a.questions.map((q,i)=>'<label class=row><b>'+esc(q.title)+'</b> <select id=q'+i+' data-question="'+esc(q.id)+'"><option value="">待核</option>'+
@@ -149,6 +149,7 @@ async function intakeExport(){
 function drawingFiles14(a){
  const names={'0':'未声明单位','4':'毫米','5':'厘米'}
  return '<h2>原图初查</h2><p>外参不会自动打开。请核对缺字与块定义，样式已登记也可能缺少字体文件。</p>'+
+ (a.entry_status||[]).map(x=>'<p>'+esc(x.file)+' · '+esc(x.channel)+' · '+esc(x.state)+'　'+esc(x.reason)+'</p>').join('')+
  (a.diagnostics||[]).map(f=>'<div class=row><b>'+esc(f.file)+'</b>　'+esc(f.version||'版本待核')+'　'+esc(names[f.units]||'单位待核')+
   '　'+esc(f.state)+(f.proxies?'　代理可读 '+f.decoded+' / '+f.proxies:'')+'</div>').join('')
 }
