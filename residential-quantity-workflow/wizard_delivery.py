@@ -49,6 +49,8 @@ def _sheets(r):
            ['审核人',r['review']['reviewer'] or '未人工审核'],['批次',r['review']['token']],
            ['适用范围','图示件与获核原线的水平净段，排除竖向、留白、预留、共管及完整回路'],
            ['用法','展开材料明细，点击核图编号跳转同目录核图计算书。无法跳转时按编号查找。']]
+    if r.get('space') and r['space']['views']['定位'].get('extent_only'):
+        cover.append(['局部核对','仅按人工核对的独立图示件计数，显示框为图符范围，户界待核。'])
     sources=[['原件','类型','字节数','原件 SHA-256']]
     sources.extend([[f['name'],f['kind'],f['bytes'],f['sha256']] for f in r['files']])
     issues=[['状态','说明']]
@@ -165,7 +167,7 @@ def _page(r,sheets):
           '<style>body{font:15px/1.7 "Microsoft YaHei",sans-serif;max-width:1200px;margin:auto;padding:2em;color:#16424f}'
           'svg{width:100%;max-height:65vh}table{border-collapse:collapse;width:100%;overflow-wrap:anywhere;table-layout:fixed}'
           'td,th{border:1px solid #c1d6db;padding:8px}th{background:#16424f;color:white}:target{background:#ffe599}</style>',
-          '<h1>本户离线核图 · 条件分量</h1><p>三图配准后的户界与图符投影，非施工定位。绿色已计，橙色待核。点击图元查阅材料。</p>',
+          '<h1>本户离线核图 · 条件分量</h1><p>图符投影仅供核对，局部调查的显示范围不代表户界。绿色已计，橙色待核。点击图元查阅材料。</p>',
           _graphic(r)]
     anchors=set()
     for title,rows,_,links,_ in sheets:

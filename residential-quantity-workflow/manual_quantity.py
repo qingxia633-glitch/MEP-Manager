@@ -1,14 +1,16 @@
 """Replay confirmed, household-scoped conditional changes. No physical/production grant."""
 from copy import deepcopy
-from decimal import Decimal as D
+from decimal import Decimal as D, localcontext
 from collections import defaultdict
+from editor_levels import bundles, change_height, describe, batch_height, terminal, check_ends
 from itertools import pairwise
 import re
+import editor_topology
 
 from socket_budget import require, key_of
 from review_routes import distance, overlapping, text, fmt, sum_by_spec, identity
 
-OPS={'manual','restore_line','remove_quantity','batch_material'}
+OPS={'manual','restore_line','remove_quantity','batch_material','height','terminal','batch_height'} | editor_topology.OPS
 FIELDS=('routes','events','materials','totals','event_instances')
 
 
@@ -27,14 +29,16 @@ def qualify(a,h):
     require(re.fullmatch(r'(FC|CC|WC|SC|CE|CT|BC)([/、](FC|CC|WC|SC|CE|CT|BC))*',a['method']),
             '请明确敷设方式，如 FC/WC')
     require(type(a['steps']) is list and len(a['steps'])<=64,'请逐次填写板顶高差')
-    return [('竖向',metres(a['rise'])),*[('高差',abs(metres(v,True))) for v in a['steps']],
+    return [('竖向',metres(a['rise']) if a['rise'] is not None else None),*[('高差',abs(metres(v,True))) for v in a['steps']],
             ('预留',metres(a['allowance']))]
 
 
 def add_path(h,a):
     from cad_capture import wire_area
     k=a['id']
-    require(re.fullmatch('[a-f0-9]{32}',k) and not any(r['id']==k for r in h['routes']),'补画编号重复')
+    require(re.fullmatch('[a-f0-9]{32}',k) and not any(
+            r['id']==k or k in r.get('members',[]) or r.get('drawn') and
+            any(s['group']==k for s in r['segments']) for r in h['routes']),'补画编号已在原线、合并或拆分区间中使用')
     d=h['drawing']
     view=[v for v in d['views'] if v['sheet']==a['sheet'] and v['kind']=='平面']
     require(len(view)==1 and a['sheet']==h['scope']['sheet'] and (not h['mirror'] or view[0].get('mirror')),
@@ -54,12 +58,17 @@ def add_path(h,a):
     for j,(p,q)in enumerate(pairwise(path)):
         require(distance(p,q)>0 and not any(overlapping(p,q,z)for z in occupied),'重合已画区间或恢复留白，不能重复计量')
         occupied.append([p,q])
+        # Match native supplemental geometry precision, leaving headroom for subsequent
+        # interval products and independent per-core sums under the 500-digit ledger.
+        with localcontext() as geometry:
+            geometry.prec=240
+            length=fmt(distance(p,q))
         segs.append(dict(id=identity(h['uid'],k,j),edge='手绘-'+k+'-'+str(j+1),local=[p,q],
-                         m=fmt(distance(p,q)),group=k,contacts=[[],[]]))
+                         m=length,group=k,contacts=[[],[]]))
     name=text(a['name'])
     r=dict(id=k,number=k[:6].upper(),name=name,original=name,start='人工起点',end='人工终点',
            sheet=a['sheet'],drawn=True,segments=segs,edges=[s['edge']for s in segs],
-           m=fmt(sum(D(s['m'])for s in segs)),gaps=[],contacts=[],missing=False,offer=None,remark='',tags=[],circuit='')
+           m=fmt(sum(D(s['m'])for s in segs)),gaps=[],contacts=[],state='待核',missing=False,offer=None,remark='',tags=[],circuit='')
     h['routes'].append(r)
     return r
 
@@ -77,12 +86,17 @@ def write_part(h,a,r,edge,kind,m,i,gap=None):
                          unit=unit,m=fmt(m),manual=True,pipe_index=index+1 if unit=='管米' else None))
     basis=dict(edit=a,source=h['scope']['dxf'],route=r['id'])
     if gap:
+        view=editor_topology.view_of(h)
+        sources={s['edge']:s.get('source_edge',s['edge']) for s in r['segments']}
+        editor_topology.check_gap(view,dict(gap,a=sources[gap['a']],b=sources[gap['b']]))
         basis.update(restore=True,cross_connect=False,observed=dict(sheet=r['sheet'],parts=[gap['a'],gap['b']],
                      crossers=[gap['cross']] if gap.get('cross') else []))
     h['events'].append(dict(id=event,manual=True,kind='gap' if gap else 'horizontal' if kind=='水平' else 'manual',
         edge=edge,circuit=a['code'],device=None,native=None,design=dict(kind=kind,edge=edge,m=fmt(m),
         start_m=None,stop_m=None,end=None),scope=key_of(h['scope']),physical=None,outer_diameter=None,
         port=None,pipe_identity=None,material=key_of(batch),decision=key_of(a),basis=basis))
+    if kind=='高差':
+        h['events'][-1]['design']['signed_m']=a['steps'][i-1]
     h['materials'].extend(dict(m,route=r['id'])for m in batch)
 
 
@@ -92,7 +106,7 @@ def journal(actions):
         if a['op'] in OPS:
             changed.update(a['ids'] if a['op']=='batch_material' else [a['id']])
             yield a
-        elif a['op']=='note' and a['id'] in changed:
+        elif a['op']=='note' and changed:
             yield a
 
 
@@ -101,8 +115,15 @@ def update(h,base,a):
     text(a['reason'])
     if op=='note':
         r=next((r for r in h['routes'] if r['id']==a['id']),None)
-        require(r and a['status'] in ('备注','暂缓','拆分核对','确认避让','改接待核')
+        require(r and a['status'] in ('备注','暂缓','拆分核对','确认避让','改接待核','确认排除','重新打开')
                 and (not a.get('code') or a['code'] in {c['code'] for c in h['circuits']}),'请通过不计工程量或恢复原值处理')
+        if a['status']=='确认排除':
+            require(not any(m['route']==r['id'] for m in h['materials']) and not r.get('offer'),
+                    '请先核对已计分量或批准依据')
+            r['state']='人工排除'
+        if a['status']=='重新打开' and r['state']=='人工排除':
+            require('确认排除' in r['tags'],'请使用恢复原值或撤销本次排除')
+            r['state']='漏收' if r['missing'] else '待核'
         r.update(name=text(a['name']),remark=a['status']+' · '+a['reason'],proposed=a.get('code'))
         r['tags'].append(a['status'])
         return
@@ -112,27 +133,72 @@ def update(h,base,a):
                 set(ids)=={r['id']for r in h['routes'] if r['circuit']==a['code'] and
                     any(m['route']==r['id'] and m['kind']=='水平' for m in h['materials'])},'整路修改成员有变，请重新预览')
         require(not any(v in a for v in ('points','edge')) and not any(m for _,m in qualify(a,h)),'整路仅允许调整水平材料')
-        for k in ids:
+        items=[m for m in h['materials'] if m['route'] in ids]
+        require(len(bundles(items,{e['id']:e for e in h['events']}))<=1 or a.get('replace_specs') is True,
+                '回路内有多种规格或配法，请明确统一调整')
+        for k in sorted(ids):
             update(h,base,dict(a,op='manual',id=k,horizontal_only=True))
         return
     k=a['id']
     r=next((r for r in h['routes']if r['id']==k),None)
-    if 'points'in a:
+    if 'points'in a and op!='reshape':
         require(op=='manual' and not r,'不能以补画替换原始位置')
         r=add_path(h,a)
     require(r and op in OPS,'找不到本户线路')
+    if op in editor_topology.OPS:
+        return editor_topology.apply(h,r,a)
+    if op=='batch_height':
+        return batch_height(h,r,a)
+    if op=='terminal':
+        return terminal(h,r,a)
+    if op=='height':
+        return change_height(h,r,a)
     edge=a.get('edge')
     require(edge is None or (edge in r['edges'] and op=='manual'),'请核对修改区间')
     require(op=='manual' or 'horizontal_only' not in a,'排除与恢复必须覆盖整条线路')
-    partial=edge is not None or a.get('horizontal_only') is True
+    require(type(a.get('horizontal_only',False)) is bool and type(a.get('add_edge',False)) is bool,
+            '请明确是否仅改水平或补计单段')
+    addition=a.get('add_edge') is True
+    pair=a.get('gap')
+    require(not addition or edge and not a.get('horizontal_only'),'请选择未计量区间')
+    require(pair is None or op=='manual' and edge is None and type(pair) is list and len(pair)==2,
+            '恢复留白请指定两侧原图线')
+    partial=edge is not None or a.get('horizontal_only') is True or pair is not None
+    rows=[x for x in h['materials'] if x['route']==k]
+    horizontals=[x for x in rows if x['kind']=='水平']
+    events={e['id']:e for e in h['events']}
+    if op=='manual':
+        require(not r['missing'] and r['state']!='人工排除','请先核对漏收或恢复排除项')
+        require(not r['circuit'] or r['circuit']==a['code'],'请单独确认回路归属调整')
+        require(edge or pair is not None or len(bundles(rows,events))<=1 or a.get('replace_specs') is True,
+                '含多种材料、根数或敷设方式，请按段核对或明确统一修改')
+        require(not addition or not any(x['edge']==edge for x in rows),'本段已有材料，请选择修改')
+        require(not r.get('members') or horizontals or addition or pair is not None,
+                '合并线路不能整条补计，请只选未计段')
+    preserve=op=='manual' and a.get('rise') is None
+    if preserve and any(x['kind']!='水平' for x in rows):
+        require(not a['steps'] and not metres(a['allowance']),'保留端部时请勿重复指定附加量')
+        partial=True
     def affected(x):
-        return x['route']==k and (not partial or x['kind']=='水平' and (not edge or x['edge']==edge))
+        return pair is None and x['route']==k and (not partial or x['kind']=='水平' and (not edge or x['edge']==edge))
     old=[x for x in h['materials']if affected(x)]
+    if partial and not addition and pair is None:
+        selected={x['edge'] for x in old}
+        for x in rows:
+            if x['edge'] not in selected or x['kind']!='竖向':continue
+            event=events[x['event']]
+            if event.get('terminal_binding'):
+                require(event['terminal_binding']==[a[k] for k in ('code','pipe','pipes','wire','cores','method')],
+                        '此段已确认沿地有效端，请先撤销该端再改回路、敷设和配法')
+            elif event['kind']=='vertical' and event.get('device'):
+                require(a['method'] in ('FC','FC/WC'),'此段已有沿地有效端，改变敷设前请重新核对竖向')
     drop={x['event'] for x in old}
     existing=[e for e in h['events'] if e['id'] in drop]
     h['materials']=[x for x in h['materials']if not affected(x)]
     h['events']=[e for e in h['events']if e['id'] not in drop]
     if op=='restore_line':
+        require(not r.get('members') and not r.get('parent_route') and not r.get('links'),
+                '请先取消合并、接续或撤销拆分')
         h['routes'].remove(r)
         h['routes'].extend(deepcopy(v)for v in base['routes']if v['id']==k)
         orig=[v for v in base['materials']if v['route']==k]
@@ -143,51 +209,108 @@ def update(h,base,a):
         r.update(state='人工排除',remark=a['reason'],missing=False)
         return
     parts=qualify(a,h)
+    require(not parts[-1][1] or not any(m['kind']=='预留' and m['circuit']==a['code']
+            for m in h['materials']),'本回路已有预留，不能重复计入，请核实原预留')
+    require(not r.get('members') or not any(m for _,m in parts),'请在原分段确认独立端部与升降')
     require(r['sheet']==h['scope']['sheet'] and r['sheet']==a['sheet'] and not any(v['missing'] for v in base['routes'] if v['id']==k),
             '仅支持本户动力平面，请先处理漏收')
     if partial:
-        require(r['circuit']==a['code'] and any(x['kind']=='水平'for x in old)
+        require((addition or pair is not None or any(x['kind']=='水平'for x in old))
                 and not any(m for _,m in parts),'局部只替换已计水平段的规格，不能改接或增加端部')
     if not r.get('drawn'):
         byid={l['id']:l for v in h['drawing']['views']if v['sheet']==r['sheet'] for l in v['lines']}
         for s in r['segments']:
+            if edge and edge!=s['edge']:continue
             line=byid[s['id']]
+            editor_topology.check_native(line,editor_topology.view_of(h))
+            require(line['edge']==s.get('source_edge',s['edge']) and
+                    (s.get('interval_id') or line['local']==s['local'] and D(s['m'])==D(str(line['length']))),
+                    '核量段与图元范围不符')
             require(line['usable'] and not line['curved'] and not line.get('bulge')
                     and (line['area']==h['scope']['layout'] or bool(r['offer'] and old)),
                     '原始区间为曲线、跨界或未确定')
+            require(abs(sum(distance(p,q) for p,q in pairwise(s['local']))-D(s['m']))<D('1e-8'),
+                    '图元几何与毫米换算结果不符')
             require(not any(overlapping(p,q,v['local'])for p,q in pairwise(s['local'])
                         for v in byid.values() if v['id']!=s['id']),'存在重合区间，请核实管线占用')
-    if partial:
-        # A material edit may change multiplicity, never the admitted length or the
-        # set of occupied intervals. In particular don't expand a partial branch.
+    if addition:
+        segment=next(s for s in r['segments'] if s['edge']==edge)
+        write_part(h,a,r,edge,'水平',D(segment['m']),0)
+    elif pair is not None:
+        gap=next((g for g in r['gaps'] if set(pair)=={g['a'],g['b']}),None)
+        require(gap and gap['status']=='confirmed' and all({x['unit'] for x in horizontals
+                if x['edge']==side}=={'管米','单线米'} for side in pair),
+                '缺少本户可恢复留白，或两侧尚未计量')
+        require(not any(events[m['event']]['kind']=='gap' and
+                set(events[m['event']]['basis']['observed']['parts'])==set(pair) for m in horizontals),
+                '留白已计入，不能再次补长')
+        write_part(h,a,r,gap['a']+' / '+gap['b'],'水平',D(gap['m']),0,gap)
+    elif horizontals:
+        # Replace only admitted intervals, including the original precision of a restored gap.
         for i,event in enumerate(existing):
+            if event['kind'] not in ('gap','horizontal'):
+                continue
             items=[x for x in old if x['event']==event['id']]
-            require(event['kind'] in ('gap','horizontal') and
-                    {x['unit'] for x in items}=={'管米','单线米'} and
+            require((not partial or {x['unit'] for x in items}=={'管米','单线米'}) and
                     len({(x['edge'],D(x['m'])) for x in items})==1,'请逐笔核实独立线束或管段')
             part=items[0]
             gap=None
             if event['kind']=='gap':
-                pair=event['basis']['observed']['parts']
-                gap=next((g for g in r['gaps'] if {g['a'],g['b']}==set(pair)),None)
+                sides=event['basis']['observed']['parts']
+                gap=next((g for g in r['gaps'] if {g['a'],g['b']}==set(sides)),None)
                 require(gap is not None,'恢复区间无原始依据')
             write_part(h,a,r,part['edge'],'水平',D(part['m']),i,gap)
-        r.update(remark=a['reason'],method='分段见明细' if edge else a['method'])
-        return
-    r.update(circuit=a['code'],remark=a['reason'],state='人工计入',method=a['method']if not edge else '分段见明细')
-    for s in r['segments']:
-        if not edge or edge==s['edge']:write_part(h,a,r,s['edge'],'水平',D(s['m']),0)
-    if not edge:
-        for g in r['gaps']:write_part(h,a,r,g['a']+' / '+g['b'],'水平',D(g['m']),0,g)
+    else:
+        require(not rows,'本线仅有端部，请逐段补计水平')
+        for s in r['segments']:
+            write_part(h,a,r,s['edge'],'水平',D(s['m']),0)
+        for g in r['gaps']:
+            write_part(h,a,r,g['a']+' / '+g['b'],'水平',D(g['m']),0,g)
     if not partial:
-        for i,(kind,m)in enumerate(parts):write_part(h,a,r,r['edges'][0],kind,m,i)
+        require(not r.get('members') or not any(x['kind']!='水平' for x in rows),
+                '合并线路应按原区间核实端部，请仅修改水平')
+        for i,(kind,m) in enumerate(parts):
+            write_part(h,a,r,r['edges'][0],kind,m,i)
+    r.update(circuit=a['code'],remark=a['reason'],method='分段见明细' if edge or pair else a['method'])
+    refresh(h,r)
+
+
+def refresh(h,r):
+    rows=[m for m in h['materials'] if m['route']==r['id']]
+    if r['missing'] or r['state']=='人工排除':
+        return
+    covered={edge for edge in r['edges'] if {m['unit'] for m in rows
+             if m['edge']==edge and m['kind']=='水平'}=={'管米','单线米'}}
+    events={m['event'] for m in rows}
+    restored=sum(e['kind']=='gap' and e['id'] in events for e in h['events'])
+    full=set(r['edges'])<=covered and restored==len(r['gaps'])
+    r['state']=('人工计入' if any(m.get('manual') for m in rows) else '已计水平') if full else (
+        '部分计量' if rows else '待核')
 
 
 def replay(h,edits):
+    if h.get('revision')=='residential-delivery-v2':
+        editor_topology.check_event_native(h)
+        h['editing_sources']=editor_topology.source_stamp(h)
+        check_ends(h)
     if not edits:return
+    scope=h['scope']
+    require(scope['unit']=='mm' and h['uid']==identity(scope,h['mirror'])
+            and (('snapshot' not in scope and 'revision' not in h and 'snapshot' not in h['drawing'])
+                 or scope.get('snapshot') and h['drawing'].get('snapshot')==scope['snapshot']
+                 and h['drawing'].get('dxf')==scope['dxf'])
+            and all(e['scope']==key_of(scope) for e in h['events']),'工程图版、原始来源、事件或毫米单位不符')
+    rows=defaultdict(list)
+    for m in h['materials']:
+        rows[m['event']].append({k:v for k,v in m.items() if k!='route'})
+    require(len(rows)==len(h['events']) and all(e['id'] in rows and e['material']==key_of(rows[e['id']])
+            for e in h['events']),'原始材料明细与核量事件不符')
     base=deepcopy({k:h[k]for k in FIELDS})
     h['prior']=base
-    for a in edits:update(h,base,a)
+    for a in edits:
+        update(h,base,a)
+        editor_topology.connected_codes(h)
+        check_ends(h)
     h['totals']=sum_by_spec(h['materials'])
     h['event_instances']={e['id']:identity(h['uid'],e['id']) for e in h['events']}
     require(len(h['event_instances'])==len(h['events']),'重复事件')
@@ -216,6 +339,6 @@ def spatial(h):
         x,y=view['origin']
         for seg in r['segments']:
             coords=[[view['mirror']['offset']-a if h['mirror'] else a,b]for a,b in seg['local']]
-            yield dict(id=seg['id'],sheet=r['sheet'],route=r['id'],frame=view.get('frame'),local=seg['local'],
+            yield dict(id=seg.get('interval_id',seg['id']),parent_id=seg['id'],sheet=r['sheet'],route=r['id'],frame=view.get('frame'),local=seg['local'],
                        world_mm=[[x+a,y+b,None]for a,b in coords],native=None,physical_axis=None,
                        installation=None,port=None,outer_diameter=None,mirror=h['mirror'],source='人工补画')

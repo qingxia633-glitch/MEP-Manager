@@ -280,6 +280,9 @@ def observe(root,draft,sheets,*,devices_only=False,wall_review=False):
     p=draft["project"]
     source=p["sources"]["electric"]
     db=drawing(root/source["file"],source["sha256"])
+    from wizard_evidence import survey_fields,wall_identities
+    survey_fields(db)
+    wall_identities(root,p["sources"])
     require(not db.issues,"存在未解代理、编码或布局问题")
     handles={}
     notes={}

@@ -1,8 +1,8 @@
 // Six-source intake, injected into the local trial page.
 let intakeResult
 function create(){
- show('<h1>新建算量项目</h1><article><p>只复制本次选择的文件。请选择电气图册 DXF、建筑平面与户型详图两份墙体采集 JSON。可同时提供建筑剖面、结构层表、独立复核层表三份 DXF。缺少整组层表时仅核平面图示，标高未知。</p>'+
- '<p class=muted>支持 AC1018 中文 DXF，电图须统一毫米或厘米，图签和图纸单位一致，层表与墙图按毫米。DWG 可登记文件头，请在授权 CAD 环境先行转换。外参需一并处理。</p>'+
+ show('<h1>新建算量项目</h1><article><p>只复制本次选择的文件。选择电气图册 DXF 和建筑平面、户型详图两份墙图采集文件。已提供的练习资料可直接选整个目录，无需编辑文件。可同时提供建筑剖面、结构层表、独立复核层表三份 DXF。缺少整组层表时仅核平面图示，标高未知。</p>'+
+ '<p class=muted>支持 AC1018 中文 DXF，电图须统一毫米或厘米，图签和图纸单位一致，层表与墙图按毫米。DWG 可检查版本，选定可信文件后可尝试使用本机已授权 AutoCAD 转换副本。核对转换件后请以 DXF 新建项目。外参需一并处理。</p>'+
  '<label>项目名称 <input id=i0 maxlength=100 placeholder="可留空，按首份文件命名"></label>'+
  '<label>选择文件 <input type=file multiple id=files accept=".dxf,.json,.dwg"></label>'+
  '<label>或选择同层目录 <input type=file webkitdirectory multiple id=dir></label>'+
@@ -12,14 +12,32 @@ async function save(){
  const files=[...$('files').files,...$('dir').files]
  if(!files.length||files.some(f=>f.webkitRelativePath.split('/').length>2||!/[.](dwg|dxf|json)$/i.test(f.name)))return alert('请只选择同层的 DXF、DWG 或采集 JSON')
  key=(await api('create',{name:$('i0').value.trim()||files[0].name,building:'待选',floor:'待选',layout:'待选'})).key
+ await intakeUpload(files)
+}
+async function intakeAppend(){
+ const files=[...$('extraFiles').files]
+ if(!files.length||files.some(f=>!/[.](dwg|dxf|json)$/i.test(f.name)))return alert('请补充未导入的 DXF、DWG 或采集 JSON')
+ await intakeUpload(files)
+}
+let dwgOptions=[]
+async function makeCopy(index){
+ const f=dwgOptions[index]
+ if(!confirm('仅转换自己信任的图纸。确认本机 AutoCAD 已获授权，允许使用本地离线核心转换此文件的独立副本？代理对象、外参及颜色需人工核对。'))return
+ const a=await api('convert_copy',{file:f.file,sha256:f.sha256,consent:true})
+ $('converted'+index).textContent='DXF 初查 · 图层记录 '+a.layer+'，块参照 '+a.blocks+'，文字 '+a.texts+'，几何 '+a.geometry+'，颜色字段 '+a.colour_fields+'，代理 '+a.proxy+'。未证明与 DWG 等效。请核对副本及来源对照，再选择分析副本新建。路径 '+a.path
+}
+async function intakeUpload(files){
  abort=new AbortController()
  try{for(const f of files){waiting('正在复制 '+f.name,true);await send({},f)}}finally{abort=null}
  const a=await api('detect')
- show('<h1>确认新项目范围</h1><article>'+display(a.issues)+'<p>识别到唯一选项时已填入。请对照原图确认楼栋、楼层和户型。</p>'+
+ dwgOptions=a.drawing_files||[]
+ show('<h1>确认新项目范围</h1><article>'+display(a.issues)+dwgOptions.map((f,i)=>'<p>'+esc(f.file)+' '+esc(f.header)+' <button onclick="makeCopy('+i+')">尝试本机转换副本</button></p><p id=converted'+i+' style="overflow-wrap:anywhere"></p>').join('')+'<p>识别到唯一选项时已填入。请对照原图确认楼栋、楼层和户型。</p>'+
  [['building','楼栋'],['floor','楼层'],['layout','户型']].map(([n,t],i)=>
  '<label>'+t+' <input id=i'+(i+1)+' value="'+esc(a[n])+'" list=pick'+i+'><datalist id=pick'+i+'>'+
  a.options[n].map(x=>'<option value="'+esc(x)+'">').join('')+'</datalist></label>').join('')+
  '<p class=muted>本次调查一个住户。多户请分别导入。缺少技术资料时可先看待核清册。</p>'+
+ '<label>发现缺件可在保存前补选 <input type=file multiple id=extraFiles accept=".dxf,.json,.dwg"></label>'+
+ '<button onclick="intakeAppend()">补充并重新识别</button> 补件后请重新核对范围。同名替换请重新选择全部资料。<p></p>'+
  '<button class=pri onclick="intakeSave()">保存并调查</button> <button onclick="create()">重新选择资料</button></article>')
 }
 async function intakeSave(){
@@ -33,9 +51,12 @@ async function preview(){
  answers=await api('preview',{policy:'diagram-v2'})
  const a=answers
  $('wiz').innerHTML='<article><h2>图纸调查 · '+a.sheets.length+' 个图幅</h2>'+
- a.files.map(x=>esc(x.name)).join('　')+display(a.issues)+display(a.pending)+
+ a.files.map(x=>esc(x.name)).join('　')+display(a.issues)+
+ (a.groups?display(a.pending.slice(0,2))+'<details><summary>展开整册待核事项及未解析对象</summary>'+
+  display(a.pending.slice(2).map(s=>s.replace('unparsed_proxy','未解析代理对象').replace('unresolved_underlay_transform','底图变换未解析').replace('encoding_loss','文字解码缺失')))+'</details>':display(a.pending))+
  '<p>原始记录　自动确定 '+(a.counts.determined||0)+'　候选 '+(a.counts.candidate||0)+'　冲突 '+(a.counts.conflict||0)+'　缺件 '+(a.counts.missing||0)+'</p>'+
- '<button onclick="review(true)">'+(a.issues.length?'保存调查及待核清册':'自动核量 · 图示件及独立水平原线')+'</button>'+
+ (a.groups?instanceReview(a):'')+
+ '<button onclick="review(true)">'+(a.issues.length||a.groups?'保存调查及待核清册':'自动核量 · 图示件及独立水平原线')+'</button>'+
  (a.questions.length?'<h2>中文复核</h2><p>仅确认本户本批图纸。冲突对象单独暂缓，不自动采纳。</p>'+
  a.questions.map((q,i)=>'<label class=row><b>'+esc(q.title)+'</b> <select id=q'+i+'><option value="">待核</option>'+
  q.options.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.label)+'</option>').join('')+'</select><p>'+esc(q.detail)+'</p></label>').join('')+
@@ -45,23 +66,49 @@ async function preview(){
 }
 async function review(auto=false){
  const choice={}
- if(!auto)answers.questions.forEach((q,i)=>{if($('q'+i).value)choice[q.id]=$('q'+i).value})
+ if(!auto){
+  answers.questions.forEach((q,i)=>{if($('q'+i).value)choice[q.id]=$('q'+i).value})
+  if(answers.questions.some(q=>!choice[q.id])||!$('reviewer').value.trim())return alert('请核对每组问题并填写审核人。也可只保存调查。')
+ }
  const z=await api('survey',{policy:answers.policy,token:answers.token,answers:choice,reviewer:auto?'':$('reviewer').value.trim()})
  surveyed(z)
 }
+function instanceReview(a){
+ return a.groups.map(g=>{
+  const pts=g.devices.map(v=>v.local).concat([g.marker.location])
+  const xx=pts.map(v=>v[0]),yy=pts.map(v=>v[1])
+  const width=Math.max(...xx)-Math.min(...xx)+3400,height=Math.max(...yy)-Math.min(...yy)+2200
+  const box=[Math.min(...xx)-1500,-Math.max(...yy)-1100,width,height]
+  const point=p=>p[0]+','+(-p[1])
+  const walls=a.context.walls.map(w=>'<polyline stroke="#a2b1bd" stroke-width="30" points="'+w.location.slice(2).map(point).join(' ')+'"/>').join('')
+  const icons=g.devices.map((v,i)=>'<g transform="translate('+point(v.local)+')"><circle r="135" fill="#08796e"/><text y="60" font-size="170" text-anchor="middle" fill="white">'+(i+1)+'</text></g>').join('')
+  return '<h3>'+esc(g.name)+'</h3><p>蓝色方框是住户标记，绿色编号是待核图示件。灰线为两份墙图共同线段，仅供参照，不作为已确认户界。</p>'+
+  '<svg style="width:100%;height:35vh;background:#f6f9fb" viewBox="'+box.join(' ')+'">'+walls+icons+
+  '<g transform="translate('+point(g.marker.location)+')"><rect x="-340" y="-135" width="680" height="270" fill="#244d8a"/><text text-anchor="middle" y="60" fill="white" font-size="170">'+esc(g.marker.value)+'</text></g></svg>'+
+  g.devices.map((v,i)=>'<div class=row><b>'+(i+1)+' · '+esc(v.legend_candidates[0].text)+'</b> '+esc(v.legend_candidates[0].parsed.design_note)+'　'+esc(v.sheet)+' 与 '+esc(Object.values(v.aliases)[0].sheet)+' 对应</div>').join('')
+ }).join('')
+}
 function intakeMap(z){
  if(!z.space)return ''
- const poly=z.space.views['定位'].polygon,x=poly.map(p=>p[0]),y=poly.map(p=>p[1])
+ const frame=z.space.views['定位']
+ const points=frame.extent_only?z.devices.map(v=>v.local).concat([z.project.evidence.instance.location]):frame.polygon
+ const xx=points.map(p=>p[0]),yy=points.map(p=>p[1])
+ const [u,v,w0,h0]=[Math.min(...xx)-1500,Math.min(...yy)-1000,Math.max(...xx)+1500,Math.max(...yy)+1000]
+ const poly=frame.extent_only?[[u,v],[w0,v],[w0,h0],[u,h0]]:frame.polygon
+ const x=poly.map(p=>p[0]),y=poly.map(p=>p[1])
  const w=Math.max(...x)-Math.min(...x),h=Math.max(...y)-Math.min(...y),m=Math.max(w,h)*.08
  function coords(p){return p.map(([a,b])=>a+','+(-b)).join(' ')}
- return '<article><h2>户内核图</h2><p>三图配准后的图符和动力原线。绿色已计，橙色待核。点击图元看明细。</p>'+
+ return '<article><h2>户内核图</h2><p>图中框架仅用于定位，局部调查未确认户界。绿色已计，橙色待核。点击图元看明细。</p>'+
  '<svg style="display:block;width:100%;height:42vh;background:#eef5f7" viewBox="'+[Math.min(...x)-m,-Math.max(...y)-m,w+2*m,h+2*m].join(' ')+'">'+
  '<polygon fill="#fff" stroke="#77969b" stroke-width="15" points="'+coords(poly)+'"/>'+
+ (z.project.evidence.wall_context||[]).map(w=>'<polyline stroke="#a2b1bd" stroke-width="25" points="'+coords(w.location.slice(2))+'"/>').join('')+
  [...z.lines,...z.devices].map((p,i)=>{
   let h=p.native_reference.at(-1),color=z.ledger.some(e=>e.native_reference.at(-1)==h)?'#0b7169':'#b95019'
   let [a,b]=p.world?p.local[0]:p.local
-  return '<g style="cursor:pointer" onclick="intakeFocus('+i+')">'+(p.world?'<polyline fill="none" stroke="'+color+'" stroke-width="68" points="'+coords(p.local)+'"/>':
-  '<circle cx="'+a+'" cy="'+(-b)+'" r="120" fill="'+color+'"/><text x="'+(a+150)+'" y="'+(-b-140)+'" font-size="180">'+esc(p.model)+'</text>')+'</g>'
+  const caption=p.legend_candidates?.[0]?.text||p.category||p.model
+  const size=Math.max(w,h)/33
+  return '<g style="cursor:pointer" onclick="intakeFocus('+i+')"><title>'+esc(caption||p.circuit||'待核')+'</title>'+(p.world?'<polyline fill="none" stroke="'+color+'" stroke-width="68" points="'+coords(p.local)+'"/>':
+  '<circle cx="'+a+'" cy="'+(-b)+'" r="'+size*.64+'" fill="'+color+'"/><text x="'+(a+size*.7)+'" y="'+(-b-size*.8)+'" font-size="'+size+'">'+esc(p.category||p.model)+'</text>')+'</g>'
  }).join('')+'</svg><div id=intakeFocus></div></article>'
 }
 function intakeFocus(i){
@@ -74,16 +121,17 @@ function surveyed(z){
  version=z.id
  const entries=z.request?.components||[],canChange=z.request?.basis==='reviewed_graphics'
  $('wiz').innerHTML='<article><h2>'+(z.ledger?.length?'已生成条件分量':'仅调查 · 未取得材料量')+'</h2>'+
+ (z.project?.evidence?.manual_pieces?'<p>本次为人工核对的局部图示件，未核准整户范围。</p>':'')+
  '图示设备 '+z.devices.length+'　原线 '+z.lines.length+'　系统行 '+z.rows.length+'　材料分量 '+(z.ledger?.length||0)+
  '<p>仅供图示核量。独立原线按一管及系统行明示根数试算，未经人工核对的量仅供参考。竖向、留白补线、共管及预留不计。完整回路 0，正式量和采购量未签发。</p>'+
  (z.ledger?'<button class=pri onclick="intakeExport()">导出 Excel 及核图包</button> ':'')+
  '<button onclick="preview()">重新审核</button> <button onclick="openP(key)">返回版本列表</button><div id=intakeOut></div></article>'+
  intakeMap(z)+(entries.length?'<article><h2>条件材料分量</h2>'+entries.map((e,i)=>{
  const r=z.ledger.find(v=>v.id==e.id)
- return '<div class=row><b>'+esc(e.spec)+'</b>　'+esc([e.sheet,e.circuit,e.native_reference.at(-1)].filter(Boolean).join(' · '))+'　'+
+ return '<div class=row><b>'+esc(e.spec)+'</b>　'+esc([e.sheet,e.circuit].filter(Boolean).join(' · '))+'　'+
  (r?esc(r.quantity+' '+r.unit+'　'+r.formula):'已暂缓')+(canChange?' <button onclick="intakeToggle('+i+')">'+(r?'暂缓':'恢复')+'</button>':'')+'</div>'
  }).join('')+'</article>':'')+
- '<article><h2>待核及缺项</h2>'+display(z.issues)+display(z.pending)+'</article><details><summary>查看图纸调查原文</summary>'+display(z.display)+'</details>'
+ '<article><h2>待核及缺项</h2>'+(z.issues.length+z.pending.length?display(z.issues)+display(z.pending):'当前调查范围内没有待核提示。')+'</article><details><summary>查看图纸调查原文</summary>'+display(z.display)+'</details>'
  $('wiz').scrollIntoView()
 }
 async function intakeToggle(i){

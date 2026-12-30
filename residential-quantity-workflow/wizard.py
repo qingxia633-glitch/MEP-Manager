@@ -101,8 +101,15 @@ def bind_table(path,pin,role_name,rows,settings,*,diagram=False):
     row=rows[0]
     require(row["owner"]==db.model and len(row["cells"])==TABLES[role_name]
             and set(row["cells"])<=set(db.entities),"层表不是同一模型空间的显式原始行")
+    from wizard_evidence import survey_fields,other_rows
+    survey_fields(db)
     fields={}
     body=_table_objects(path,db)
+    siblings=other_rows(db,body,row,role_name,settings["floor"]) if diagram else {}
+    if siblings:
+        fields["other_rows"]=dict(text="其他楼层 "+ "、".join(siblings),references=siblings)
+        excluded={h for group in siblings.values() for h in group}
+        body=[h for h in body if h not in excluded]
     if diagram and settings.get("project") and len(body)==len(row["cells"])+1:
         rest=set(body)-set(row["cells"])
         if len(rest)==1:
@@ -314,7 +321,8 @@ def _compile(root,selection,*,intake=False,diagram=False):
             if tables:
                 obs["borderless_tables"]=tables
             if not choices:
-                obs["levels"]=None if planar else _levels(root,p,devices_only=missing_wire)
+                verified=None if planar else _levels(root,p,devices_only=missing_wire)
+                obs["levels"]=None if obs.get("wall_review") else verified
             if sheets["动力"]["unit"] in ("cm","CM","厘米"):
                 obs["conversion"]=dict(source_unit="cm",to_mm="10",source=p["sources"]["electric"],
                     authority="INSUNITS=5 + all electrical title units + matching wall captures")
@@ -322,14 +330,29 @@ def _compile(root,selection,*,intake=False,diagram=False):
         except (ValueError,KeyError,TypeError,ArithmeticError,IndexError) as exc:
             issues.append("原始资料暂不能唯一定位或交叉验证，请核对 "+str(exc))
             obs=None
+    if issues and diagram and p["sources"]["electric"]["file"] and len(d["atlas"]["markers"])>=3:
+        from wizard_instances import observe_instances
+        try:
+            independent=observe_instances(root,d)
+            independent["issues"].extend("整册待核 · "+v for v in issues)
+            obs,issues,choices=independent,[],{}
+        except (ValueError,KeyError,TypeError,ArithmeticError,IndexError) as exc:
+            issues.append("独立图示件未取得完整对应 "+str(exc))
     require(_inputs(root)[1]==d["files"],"资料已变化，请重新生成审核选项")
-    questions=list(_questions(d,obs,planar=planar)) if p["sources"]["electric"]["file"] else []
+    if obs and obs.get("manual_pieces"):
+        from wizard_instances import preview as instance_preview
+        questions=instance_preview(obs,selection)
+    else:
+        questions=list(_questions(d,obs,planar=planar)) if p["sources"]["electric"]["file"] else []
     display=_conflicts(d)
     if obs:
         display.extend(_display(obs))
     result=dict(version=VERSION,selection=selection,questions=questions,display=display,
                 issues=issues,counts=d["status_counts"],quantity_allowed=False,
                 files=d["files"],pending=obs["issues"] if obs else [])
+    if obs and obs.get("manual_pieces"):
+        result["groups"]=obs["instance_choices"]
+        result["context"]=dict(markers=obs["views"]["定位"]["markers"],walls=obs["wall_context"])
     if intake:
         result.update(fields=d["fields"],sheets=d["atlas"]["sheets"],
                       inventory=d["atlas"]["files"],directory=d["atlas"]["directory"])
@@ -376,7 +399,7 @@ def _review(root,token,answers,reviewer,compiled,*,direct=False):
         return result
     if direct:
         require(not answers and not reviewer,"自动识别不得附带代答")
-        if (obs.get("wall_review") or choices or (result.get("policy")!="diagram-v2" and
+        if (obs.get("manual_pieces") or choices or (result.get("policy")!="diagram-v2" and
                 (result["pending"] or result["counts"].get("conflict")))):
             result["issues"].append("存在候选竞争或待核项，请先进行中文复核")
             return result
@@ -392,6 +415,12 @@ def _review(root,token,answers,reviewer,compiled,*,direct=False):
             result["issues"].append("原始三表行不一致，请重新选取 "+str(exc))
             return result
         require(_inputs(Path(root))[1]==result["files"],"层表来源发生变化")
+    if obs.get("manual_pieces"):
+        from wizard_instances import select
+        select(obs,answers)
+        result["display"].extend(_display(obs))
+        result.pop("groups")
+        result.pop("context")
     for key in ("devices","lines","rows"):
         result[key]=obs.pop(key)
     project=dict(version=VERSION,selection=selection,sources=p["sources"],refs=p["refs"],

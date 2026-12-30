@@ -43,6 +43,28 @@ def _validate(s):
              all(type(k) is str and (v is None or _label(v)) for k,v in s["scope"].items()))
 
 
+def _dimensions(raw):
+    """Describe the literal axes of one observed cell. Do not apply neighbouring cells."""
+    from installation_evidence import _AXES, instructions, foreign_system
+    from project_atlas import _floors
+    value=instructions(raw)
+    names=(('surface',('顶面','墙面','地面')),('fixing',('吸顶','吊装','嵌入')),
+           ('finish',('明装','暗装')),('edge',('底边','中心','顶边')),
+           ('datum',('地面或完成面','板底或顶棚','结构面')),('cabinet',('箱内','箱外')))
+    axes={key:[label for label,pattern in zip(labels,patterns,strict=True) if re.search(pattern,value)]
+          for (key,labels),patterns in zip(names,_AXES,strict=True)}
+    conflicts=['安装依据不一致 · '+'、'.join(items) for items in axes.values() if len(items)>1]
+    disciplines=list(dict.fromkeys(re.findall('强电|弱电(?!箱)|消防|暖通|给排水|火灾报警|通信系统',value)))
+    if foreign_system(value):
+        conflicts.append('需核对专业及图纸范围')
+    scope=dict(_floors(value),rooms=list(dict.fromkeys(re.findall(
+        '厨房|卫生间|卧室|客厅|餐厅|走道|阳台|设备间|机房|书房|卧房|次卧|主卧',value))),
+        disciplines=disciplines,exceptions=re.findall('除[^,。]{1,24}外|另有注明除外|其余同|同上|余同|均按',value))
+    if len(scope['rooms'])>1 or '共用' in value:
+        conflicts.append('多处共用，逐项核对范围')
+    return dict(installation=axes,observed_scope=scope,conflicts=conflicts)
+
+
 def _rules(source):
     raw=source["text"]
     d=device(raw)
@@ -53,7 +75,8 @@ def _rules(source):
         ("negation","不|未|非|无须|严禁|禁止"),("cancel","取消|作废|废止|拆除"),
         ("reserve","预留|备用|后期"),("change","变更|改为|改用|更改|调整"),
         ("construction","本期|本次|甲供|范围外|合同外|利旧|甲方|乙方"))}
-    reasons=[]
+    dimensions=_dimensions(raw)
+    reasons=list(dimensions['conflicts'])
     if any(flags.values()) or m["reservation"]["observed"]:
         reasons.append("核对例外、施工范围和原说明")
     if m["uncertain"] or m["multiple"] or len(m["circuits"])>1:
@@ -74,7 +97,7 @@ def _rules(source):
         height=format(Decimal(n)*(1 if u in ("MM","毫米") else 1000),"f")
         if "." in height:
             height=height.rstrip("0").rstrip(".")
-    return dict(version=1,source=source,device=d,material=m,height_mm=height,
+    return dict(version=1,source=source,device=d,material=m,height_mm=height,**dimensions,
                 coordinate_space="原生父对象局部" if len(source["native_reference"])>2 else "原生对象空间",
                 mounting_surface=re.findall("墙面|墙上|墙内|天花|顶板|地面|柱面",s),
                 room=d["semantic"]["space"],floor=source["scope"].get("floor"),

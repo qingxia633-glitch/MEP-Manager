@@ -244,6 +244,8 @@ def calculate(root,spec,omit,progress,cancel):
 
 
 VERIFIED=set()
+SEED={}
+
 
 
 def assert_scope(report,selection):
@@ -273,7 +275,8 @@ def restored(root,version):
             and type(record['counted'])is int
             and record['counted']==sum(r['conditional'] or 0 for r in report['equipment']),'重开版本的审核与实际计量记录不符')
     key=str(run),key_of(record)
-    if key not in VERIFIED:
+    from trial_seed import matches
+    if key not in VERIFIED and not matches(SEED,root.name,spec,record):
         with tempfile.TemporaryDirectory()as tmp:
             cmd=command(root,spec,record['omit'],Path(tmp))
             check=subprocess.run(cmd+['--verify',str(book),'--receipt',record['receipt']],
@@ -301,7 +304,7 @@ def get_drawing(root,spec,book,progress):
                   {k:v for k,v in idx.items() if k not in ('panel_link','scope','dwelling')}])
     if pin not in DRAWINGS:
         progress('展开图块、图框、设备和原始区间')
-        drawing = scan(root/'inputs',book)
+        drawing = (SEED['drawing'] if SEED and pin == SEED['pin'] else scan(root/'inputs',book))
         require(checked(root)==spec,'原始资料已变')
         DRAWINGS[pin] = drawing
     drawing = DRAWINGS[pin]
@@ -359,18 +362,22 @@ def review_preview(h,updated,count):
                 simulation=updated['simulation'],previous=h['simulation'],count=count)
 
 
+# Process-local proof of a checked history prefix. Quantities are always rebuilt.
+# Export and workspace open force full independent replay, including older versions.
+REPLAYED=set()
+
+
 def review_home(d,progress,cancel):
     from review_routes import make
     root = folder(DATA,d['key'])
     mirror = d['mirror']
     require(type(mirror)is bool,'请指定原户或镜像')
     progress('核对最近版本与独立原图底账')
-    spec = checked(root)
     if not history(root) and d['action']=='workspace':
-        calculate(root,spec,[],progress,cancel)
+        calculate(root,checked(root),[],progress,cancel)
     versions = {r['id']:i for i,r in enumerate(history(root))}
     version = next(iter(versions))
-    book,rec,_ = restored(root,version)
+    book,rec,spec = restored(root,version)
     require(spec['ready'] is True,'仅已审核项目可进入')
     report = view(book)
     drawing = get_drawing(root,spec,book,progress)
@@ -382,6 +389,9 @@ def review_home(d,progress,cancel):
     rev = safe_child(root/('镜像记录' if mirror else '核量记录'))
     records = []
     prior_version = None
+    fast = d['action'] in ('preview_change','apply_change')
+    pin = key_of([str(rev),spec,version,rec,decision])
+    previous_checked=False
     if rev.exists():
         for i,p in enumerate(sorted(rev.glob('[0-9]*'))):
             require(p.name==f'{i+1:08d}','核量历史缺号')
@@ -397,7 +407,13 @@ def review_home(d,progress,cancel):
             edit,actions,future=review_step(records,raw['edit'],decision,mirror)
             require(key_of([edit,actions,future])==key_of([raw['edit'],raw['actions'],raw['future']]),
                     '手工调整与撤销、重做记录不一致')
-            if prior_version!=v:
+            if fast and v==version and (pin,digest) in REPLAYED:
+                records.append(dict(raw,digest=digest))
+                prior_version=v
+                previous_checked=True
+                continue
+            if prior_version!=v or previous_checked:
+                previous_checked=False
                 if v==version:
                     old_report,old_rec=report,rec
                 else:
@@ -413,9 +429,11 @@ def review_home(d,progress,cancel):
                     '核量历史与计算版本、预览或材料差量不一致')
             records.append(dict(raw,digest=digest))
             h,prior_version=updated,v
+            if v==version:
+                REPLAYED.add((pin,digest))
     active = records[-1] if records else dict(actions=[],future=[],digest=None)
     token = key_of([mirror,key_of(spec),version,active['digest']])
-    if prior_version!=version:
+    if prior_version!=version or previous_checked:
         h = make(report,drawing,mirror,decision,active['actions'])
     if d['action']!='workspace':
         require(d['revision']==token,'已有新版，请重新打开后核对')
@@ -437,6 +455,8 @@ def review_home(d,progress,cancel):
         records.append(active)
         h = updated
         token = key_of([mirror,key_of(spec),version,active['digest']])
+    from manual_quantity import describe
+    h['guidance']=describe(h)
     h.update(key=root.name,version=version,revision_id=token,count=rec['counted'],
              canRedo=bool(active['future']),log=[dict(time=r['time'],edit=r['edit'],delta=r.get('delta',{})) for r in records])
     return h
@@ -505,7 +525,9 @@ def inspect_card(root,ready):
         readable=[]
         versions=root/'history'
         if ready and versions.is_dir() and not versions.is_symlink() and not versions.is_junction():
-            for p in versions.iterdir():
+            try:available=list(versions.iterdir())
+            except OSError:available=[]
+            for p in available:
                 if not re.fullmatch('[a-f0-9]{16}',p.name): continue
                 try:
                     index=load(safe_child(p)/'index.json')
@@ -550,7 +572,7 @@ def catalog():
         for p in base.iterdir():
             if not re.fullmatch('[0-9a-f]{16}',p.name):continue
             if p.is_symlink() or p.is_junction(): continue
-            if not (p/'project-card.json').exists() and (p/'draft.json').is_file():continue
+            if base==RUNS and not (p/'project-card.json').exists() and (p/'draft.json').is_file():continue
             rows.append(inspect_card(p,base==DATA))
     return sorted(rows,key=lambda r:-r['time'])
 
@@ -602,12 +624,16 @@ def dispatch(d,progress,cancel):
                 require(not cancel.is_set(),'已取消打开')
         return dict(homes=homes,drawing=image)
     if action=='prepare':return prepare(d['keys'],progress,cancel)
-    if action=='list':return dict(rows=catalog(),excel=excel_ready(),path=str(BUNDLE))
+    if action=='list':
+        return dict(rows=catalog(),excel=excel_ready(),path=str(BUNDLE),seed=bool(SEED),version='1.3')
     if action=='create':return create(d)
     if action in ('workspace','preview_change','apply_change','review_export','locate_export','rescan'):
         return desk(d,progress,cancel)
     if action in ('show_root','inspect_copy','copy_project'):
         return recover(d)
+    if action=='convert_copy':
+        from trial_convert import convert
+        return convert(folder(RUNS,d['key']),d['file'],d['sha256'],d['consent'],progress,cancel)
     if action=='detect':
         from wizard_intake import detect
         draft=folder(RUNS,d['key'])
@@ -700,7 +726,8 @@ def excel_ready():
 
 
 def message(e):
-    if isinstance(e,PermissionError):return '无法读写目录，请检查文件是否正在使用及保存位置'
+    if isinstance(e,json.JSONDecodeError):return '项目记录格式损坏。原目录保留，可从备份恢复至新副本'
+    if isinstance(e,PermissionError):return '当前用户读写受限，或文件正在使用。请关闭占用文件，或在个人目录另建副本'
     if isinstance(e,FileNotFoundError):return '资料或交付文件缺失，请核对项目目录及历史版本'
     if isinstance(e,FileExistsError):return '文件同名，请新建项目后重试'
     if isinstance(e,ValueError) and re.search('[一-龥]',str(e)):return str(e)[:300]
@@ -709,7 +736,7 @@ def message(e):
 
 def page_bytes():
     doc=PAGE.read_bytes()
-    for key,file in [('INTAKE','intake.html'),('REVIEW','review.js'),('BENCH','workbench.js')]:
+    for key,file in [('INTAKE','intake.html'),('REVIEW','review.js'),('BENCH','workbench.js'),('STUDIO','studio.js')]:
         doc=doc.replace(('<!--'+key+'-->').encode(),(HERE/file).read_bytes())
     return doc
 
@@ -719,7 +746,12 @@ class Window(BaseHTTPRequestHandler):
 
     def send(self,value,html=False):
         data=value if html else json.dumps(value,ensure_ascii=False,allow_nan=False,default=str).encode()
+        compressed = len(data)>100000 and 'gzip' in self.headers.get('Accept-Encoding','')
+        if compressed:
+            import gzip
+            data=gzip.compress(data,compresslevel=1)
         self.send_response(200)
+        if compressed:self.send_header('Content-Encoding','gzip')
         self.send_header('Cache-Control','no-store')
         self.send_header('Content-Type',('text/html' if html else 'application/json')+'; charset=utf-8')
         self.send_header('Content-Length',str(len(data)))
@@ -774,8 +806,24 @@ class Window(BaseHTTPRequestHandler):
 
 
 def main():
+    global SEED
+    from trial_seed import read as read_seed
+    if len(sys.argv)==2:
+        SEED=read_seed(BUNDLE,sys.argv[1])
     if not excel_ready() or not PAGE.is_file():
         sys.exit('缺少本机 Excel 或页面组件，请检查交付目录')
+    # One writer per personal workspace. Kernel lock releases even after abnormal exit.
+    if os.name=='nt':
+        import msvcrt
+        lock=safe_child(BUNDLE/'会话锁').open('a+b')
+        try:
+            msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+        except OSError:
+            print('该项目已在运行。请返回原来的浏览器标签或启动窗口，同一份工作不能重复打开。',flush=True)
+            if os.getenv('CAD4_AUTOTEST')!='1':
+                import ctypes
+                ctypes.windll.user32.MessageBoxW(None,'请返回原浏览器标签。已关闭标签时，可从原启动窗口复制本机地址。','项目已打开',64)
+            return
     with ThreadingHTTPServer(('127.0.0.1',0),Window)as server:
         server.host='127.0.0.1:'+str(server.server_port)
         server.state={}

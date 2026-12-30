@@ -28,6 +28,7 @@ def detect(root):
     values={k:set() for k in ('building','floor','layout')}
     markers=set()
     issues=[]
+    drawing_files=[]
     paths,files=_inputs(root)
     for path,f in zip(paths,files):
         try:
@@ -35,7 +36,17 @@ def detect(root):
                 with path.open('rb') as stream:
                     code=stream.read(6)
                 ver=code.decode() if re.fullmatch(rb'AC\d{4}',code) else '文件头无法识别'
-                issues.append(path.name+' · '+ver+' · 请另行在授权 CAD 环境导出中文 AC1018 毫米 DXF，当前仅能登记 DWG')
+                from pathlib import Path
+                import shutil
+                core=any((Path(r'C:\Program Files\Autodesk')/f'AutoCAD {yr}'/'accoreconsole.exe').is_file()
+                         for yr in range(2018,2028)) or bool(shutil.which('accoreconsole.exe'))
+                oda=bool(shutil.which('ODAFileConverter.exe')) or Path(
+                    r'C:\Program Files\ODA\ODAFileConverter\ODAFileConverter.exe').is_file()
+                drawing_files.append(dict(file=path.name,header=ver,sha256=f['sha256'],converted=False,
+                                          core_detected=core,oda_detected=oda,proxy_support=None))
+                detected='、'.join(x for x,ok in [('AutoCAD 核心控制台',core),('ODA 工具',oda)] if ok)
+                issues.append(path.name+' · '+ver+' · '+('检测到 '+detected if detected else '未检测到本机转换工具')+
+                    '。未自动转换，天正代理完整性未知。请用授权 CAD 将副本另存为中文 AC1018 毫米 DXF，核对图层、颜色、文字、图块及几何后重新导入。')
             elif f['kind']=='json':
                 doc=load(path)
                 if doc.get('role') in ('plan','detail'):
@@ -63,7 +74,8 @@ def detect(root):
     if not values['layout']:
         values['layout']=markers
     options={k:sorted(v for v in items if description(v)) for k,items in values.items()}
-    return dict({k:v[0] if len(v)==1 else '' for k,v in options.items()},options=options,issues=issues)
+    return dict({k:v[0] if len(v)==1 else '' for k,v in options.items()},options=options,issues=issues,
+                drawing_files=drawing_files)
 
 
 POLICY='diagram-v2'
@@ -80,7 +92,7 @@ def _prepare(source,spec,project,policy=None):
                     pending=[],counts={},sheets=[],fields={},inventory=[],directory=[],quantity_allowed=False)
         data=result,None,None,{}
     result,_,obs,_=data
-    if obs:
+    if obs and not obs.get('manual_pieces'):
         details='；'.join(row['material']['raw'] for row in obs['rows'])
         result['questions'].append(dict(id='components',title='本户条件分量范围',
             detail='仅按三图同位且图例唯一的图符计件。逐条复核独立原线和系统行，按一管和明示根数试算图示水平净段。'
@@ -88,9 +100,9 @@ def _prepare(source,spec,project,policy=None):
             options=[dict(id='confirm',label='确认上述范围，冲突和无依据部分暂缓')]))
     if policy:
         result['policy']=policy
-        if obs:
+        if obs and not obs.get('manual_pieces'):
             if obs.get('wall_review'):
-                result['questions'][-1].update(detail='仅按复核闭墙内定位、动力同位图符计件。楼层图只核户箱，图例冲突暂缓。缺少系统正反索引，不计管线。')
+                result['questions'][-1].update(detail='仅按双墙图逐边吻合的闭墙内定位、动力同位图符计件。楼层图只核户箱，图例冲突暂缓。缺少系统正反索引，不计管线。')
             questions={q['id']:q for q in result['questions']}
             # Bind each group to all original statements, without synthesising answers.
             grouped=[]
@@ -107,6 +119,7 @@ def _prepare(source,spec,project,policy=None):
 
 
 def _device(d,obs,db):
+    from wizard_evidence import compatible
     if (d['state']!='inside' or not d['category'] or len(d['legend_candidates'])!=1
             or d['nested_count']>1 or not (d['axes'] or obs.get('wall_review') and d.get('perimeter')) or not d['attributes']):
         return None
@@ -128,7 +141,13 @@ def _device(d,obs,db):
         if (tr['insertion'][2]!=0 or tr['normal']!=[0,0,1]
                 or any(abs(k)!=1 for k in tr['scale'])):
             return None
-    return row
+    def bound_feed():
+        hits=[line for line in obs['lines'] for p in (line['world'][0],line['world'][-1])
+              if _endpoint(db,obs['devices'],p)[0] is d]
+        if len(hits)==1:
+            return hits[0]['circuit']  # set only for one leader and a bound schedule row
+    if compatible(db,d,row,obs['views']['定位']['frame']['floor'],bound_feed):
+        return row
 
 
 def _terms(row):
@@ -158,7 +177,9 @@ def _terms(row):
 
 
 def _path(db,line):
+    from wizard_evidence import native_fields
     r=db.raw[line['native_reference'][-1]]
+    native_fields(r,line['native_reference'][-1])
     require(r.get('330')==[db.model] and len(r.get('8',[]))==1 and
             all(len(r.get(k,[]))<=1 for k in ('38','70','90','210','220','230')),
             '线路原生归属或几何字段竞争')
@@ -261,6 +282,20 @@ def _verify_instances(obs,db):
     require(seen==boundaries,'未核实的户界来源')
 
 
+def _scope_conflict(db):
+    """An attribute's owner identifies its carrier, not necessarily its scope."""
+    for h,r in db.raw.items():
+        if first(r,0)!='ATTRIB':
+            continue
+        text=re.sub(r'\s+','',''.join(r.get('1',[])))
+        if re.fullmatch(r'(?:本设备|本件)?(?:不属于|不在|不纳入)(?:本工程|本项目|本户|本层)[。.;；]?',text):
+            continue  # Object locally excluded from this scope.
+        if (re.search('整层|全层|本户|全户|整户|本层|全部|所有|一律|均|本图|统一|全楼|本项目|本栋|本工程|另有注明|其余|余同',text)
+                and re.search('施工|范围|取消|不|另行|例外|排除|作废|甲方|变更|其他专业|改用|另包|预留|利旧|停用|仅限',text)):
+            return h
+    return None
+
+
 def _restrictions(obs,db):
     """Only full, independently recognised cells can be exempt from note review."""
     if obs.get('wall_review'):
@@ -274,10 +309,15 @@ def _restrictions(obs,db):
                r'(?:PC|PVC|RPE|JDG|SC)\d+ [A-Z/]+|FC|CC|WC',c['text'])}
     known.update(v['native_reference'][-1] for v in obs['panel'].values() if type(v) is dict)
     legend=set()
+    device_owners=set()
     for d in obs['devices']:
+        device_owners.update(v['native_reference'][-1] for v in (d,*d['aliases'].values()))
         for row in d['legend_candidates']:
+            device_owners.update(s['h'] for s in row['samples'])
             for c in [row,*row['ratings'],*row['mounting_cells']]:
                 legend.add(c['native_reference'][-1])
+    for h in list(device_owners):
+        device_owners.update(db.members(db.definition(h),'INSERT'))
     owners={n['native_reference'][-1]:name for name,group in obs['notes'].items() for n in group}
     levels=r'(?:标准层|非标准层)\s+\d+F(?:-\d+F)?'
     labels=[re.escape(x['sheet'])+r'\s+'+re.escape(x['title']) for x in obs['sheets'].values()]
@@ -286,6 +326,11 @@ def _restrictions(obs,db):
     for h,r in db.raw.items():
         kind=first(r,0)
         if kind=='ATTRIB':
+            if db.owner(h) in device_owners and first(r,2) in ('A','$TEXT$'):
+                value=re.sub(r"\s+","",first(r,1))
+                if (not re.search('整层|本户|本层|全部|均按|本图|统一|全楼|本项目|另有注明|范围|其余|余同',value)
+                        or re.fullmatch(r'(?:本设备|本件)?(?:不在|不属于|不纳入)本(?:次|期)(?:施工|计量)范围内?(?:[，,、;；。]另行施工)?[。.;；]?',value)):
+                    continue  # The independent per-device gate checks every owned value.
             require(first(r,2) in ('图号','图名','工程编号','专业','工程名称','项目名称','楼层','比例',
                     '版本','版次','子项名称','楼栋','单位','A','$TEXT$','DPT.TYP.') and len(r.get('1',[]))==1
                     and not re.search('取消|不计|不装|变更|本段|穿线|管|作废|不在|改用|改为',first(r,1)),
@@ -370,6 +415,23 @@ def _components(source,result,scope,omit,direct):
                            sheet=obj['sheet'],native_reference=ref,spec=spec,
                            circuit=obj.get('circuit'),multiplier=n,evidence=proof))
 
+    conflict=_scope_conflict(db)
+    if conflict is not None:
+        return [],pending+['属性声明可能影响多件或多支路，请核实施工范围 '+conflict]
+    if obs.get('manual_pieces'):
+        from wizard_evidence import compatible
+        require(not direct and result['policy']==POLICY and not obs['lines'] and not obs['rows']
+                and obs['levels'] is None and result['review']['answers'].get('instance')==key_of(obs['instance'])
+                and scope['instance']==obs['instance']['native_reference'],'未完成住户独立核对')
+        for dev in obs['devices']:
+            row,=dev['legend_candidates']
+            require(dev['shape'] and row['status']=='candidate' and len(dev['aliases'])==1
+                    and compatible(db,dev,row,scope['floor']),'图例、属性或住户身份不一致')
+            spec=' '.join([row['text'],*[r['text'] for r in row['ratings']]])
+            add(dev,'device',spec,dict(instance=obs['instance'],legend=row,aliases=dev['aliases'],
+                shape=dev['shape'],display_adjustment=dev['display_adjustment']))
+        require(len(set(omit))==len(omit) and set(omit)<={e['id'] for e in events},'暂缓项与本版不符')
+        return events,pending
     notes=[n['text'] for group in obs['notes'].values() for n in group]
     deny=any(scope_restricted(t) or re.search('取消|不计|不装|停用|移位|作废|变更|替换',t) for t in notes)
     if deny or db.omitted:
@@ -438,6 +500,8 @@ def _ledger(events,omit):
                 continue
             if e['kind']=='device':
                 formula=('闭墙复核 · 定位与动力同位 1 件' if 'perimeter' in e['evidence'] else '三图同位 · 仅计定位图 1 件')
+                if 'instance' in e['evidence']:
+                    formula='局部图符经人工核对 · 对应两图仅计定位图 1 件'
                 v=1
             else:
                 pts=[tuple(map(Decimal,p)) for p in e['evidence']['raw_mm']]
@@ -467,6 +531,8 @@ def _build(root,spec,d):
         require(private_name(spec['selection']['layout']),'请选择明确的户型')
         scope=dict(spec['selection'],project=root.name,project_number=p['project_number'],
                    revision=p['revision'],snapshot=p['sources']['electric']['sha256'],panel=obs['panel']['panel'])
+        if obs.get('manual_pieces'):
+            scope['instance']=obs['instance']['native_reference']
         events,pending=_components(source,r,scope,omit,direct)
         require(not omit or set(omit)<={e['id'] for e in events},'没有此暂缓项')
         r['pending']=list(dict.fromkeys(pending))

@@ -125,6 +125,37 @@ def _wire(layer):
     return bool(re.search(r"(?:^|[-_.])WIRE(?:[-_.]|$)", _layer_name(layer)))
 
 
+def _colour(index):
+    """Display palette, not a plot style. Preserve raw index as well as the RGB estimate."""
+    import colorsys
+    if 10 <= index < 250:
+        hue, shade = divmod(index-10,10)
+        rgb = colorsys.hsv_to_rgb(hue/24, .5 if shade%2 else 1, [255,165,127,76,38][shade//2])
+        return "#" + "".join(f"{int(x):02x}" for x in rgb)
+    if 250 <= index <= 255:
+        return "#" + ("333333 505050 696969 828282 bebebe ffffff".split()[index-250])
+    return ["", "#ff0000", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#ff00ff",
+            "#ffffff", "#808080", "#c0c0c0"][index] if 1 <= index <= 9 else None
+
+
+def _pen(row, rec, parent, layer, inactive):
+    rec = rec or {}
+    aci = int(first(row,62,256))
+    source = row if "420" in row or aci != 256 else rec
+    index = abs(int(first(source,62,7)))
+    rgb = f"#{int(first(source,420))&0xffffff:06x}" if "420" in source else (
+        parent.get("rgb", "#ffffff") if index==0 else _colour(index))
+    kind = first(row,6,"BYLAYER")
+    if kind.upper()=="BYBLOCK":
+        kind = parent.get("type","CONTINUOUS")
+    if kind.upper()=="BYLAYER":
+        kind = first(rec,6,"CONTINUOUS")
+    weight = int(first(row,370,-1))
+    return dict(rgb=rgb,aci=aci,layer=layer,type=kind,off=bool(inactive),
+                weight=parent.get("weight",-3) if weight==-2 else int(first(rec,370,-3))
+                if weight==-1 else weight, true_colour="420" in source)
+
+
 def _collect(db, v, box, plans, xrefs):
     origin = v["origin"]
     def local(p):
@@ -133,7 +164,7 @@ def _collect(db, v, box, plans, xrefs):
     issues, symbols = Counter(), {}
     count = 0
 
-    def trace(src,h,steps,path,layer,parent_off):
+    def trace(src,h,steps,path,layer,parent_off,parent):
         nonlocal count
         count += 1
         require(count < 500000, "单图框展开过多")
@@ -145,6 +176,7 @@ def _collect(db, v, box, plans, xrefs):
         rec = src.layers.get(layer)
         inactive = parent_off or bool(num(r,60)) or (rec is not None and
                     (num(rec,62)<0 or bool(int(first(rec,70,0))&1)))
+        pen = _pen(r,rec,parent or {},layer,inactive)
         full = [*path,h]
         if kind in ("BLOCK","ENDBLK","SEQEND","ATTDEF","VERTEX","LAYOUT","DICTIONARY","SORTENTSTABLE"):
             return
@@ -181,9 +213,9 @@ def _collect(db, v, box, plans, xrefs):
                     issues["嵌套设备接触待核"] += 1
             for k in src.members(h,"ATTRIB"):
                 if not int(first(src.raw[k],70,0))&1:
-                    visit(src,k,steps,full,layer,inactive)
+                    visit(src,k,steps,full,layer,inactive,pen)
             for k in (child.entities if child is not src else src.ch[definition]):
-                visit(child,k,steps+[step],full+[definition],layer,inactive)
+                visit(child,k,steps+[step],full+[definition],layer,inactive,pen)
             return
         if kind in ("TEXT","MTEXT","ATTRIB","ACAD_PROXY_ENTITY"):
             if kind=="ACAD_PROXY_ENTITY":
@@ -203,6 +235,7 @@ def _collect(db, v, box, plans, xrefs):
                 angle = num(r,50)+math.degrees(sum(s["rotation"] for s in steps))
                 v["texts"].append([*local(p),text,height or 150,angle])
                 v["text_paths"].append(full)
+                v["text_pens"].append(pen)
             return
         if kind not in ("LINE","LWPOLYLINE","POLYLINE","ARC","CIRCLE","LEADER"):
             if "10" in r and _inside(_world(point(r),steps),box):
@@ -232,7 +265,7 @@ def _collect(db, v, box, plans, xrefs):
             if not usable:
                 issues["线路跨框、隐藏、闭合或几何待核 "+h] += 1
             line_id = key_of([scope,src.pin,steps,full,native,bulge,lengths,closed])
-            v["lines"].append(dict(id=line_id,edge="/".join(full),sheet=v["sheet"],handle=h,
+            v["lines"].append(dict(id=line_id,pen=pen,edge="/".join(full),sheet=v["sheet"],handle=h,
                     owner=src.owner(h),parent=path,steps=steps,layer=layer,kind=kind,local=points,
                     linetype=first(r,6,first(rec or {},6,"BYLAYER")),bulge=bulge,native=native,
                     area=wire_area(points,plans,curved),length=math.fsum(lengths)/1000,
@@ -242,12 +275,13 @@ def _collect(db, v, box, plans, xrefs):
         elif not inactive:
             v["strokes"].append(points)
             v["layers"].append(layer)
+            v["pens"].append(pen)
             if kind=="LEADER" or (closed and layer=="0" and not steps):
                 v["references"].append(dict(handle=h,path=full,kind=kind,local=points,length=math.fsum(lengths)/1000))
 
-    def visit(src,h,steps,path,layer,inactive):
+    def visit(src,h,steps,path,layer,inactive,parent=None):
         try:
-            trace(src,h,steps,path,layer,inactive)
+            trace(src,h,steps,path,layer,inactive,parent)
         except (KeyError, ValueError, ArithmeticError, IndexError) as exc:
             issues["图元未解析 "+str(exc)[:50]] += 1
             if len(v["unresolved"])<100:
@@ -384,7 +418,7 @@ def _frame(db, *, sheet, frame, box, origin, scale, plans, title="", kind="平�
     v = dict(sheet=sheet, frame=frame, origin=origin, scale=scale, title=title, kind=kind,
              snapshot=snapshot, project=project, building=building, floor=floor, dxf=db.pin, bounds=box,
              strokes=[], texts=[], lines=[], references=[], devices=[], gaps=[], rooms=[], markers=[],
-             layers=[], text_paths=[], unresolved=[])
+             layers=[], pens=[], text_pens=[], text_paths=[], unresolved=[])
     _collect(db,v,box,plans,xrefs or {})
     _connect(v)
     return v
@@ -554,6 +588,7 @@ def scan(inputs, book):
             for _,layer,pts,_ in architecture:
                 view["strokes"].append([list(p) for p in pts])
                 view["layers"].append("建筑参照/"+layer)
+                view["pens"].append(dict(layer="建筑参照/"+layer, rgb=None, reference=True))
             view["issues"].append("墙体、门窗含建筑双图一致直段参照，未解析门扇弧")
         views.append(view)
         issues.extend(sheet+" "+s for s in view["issues"])

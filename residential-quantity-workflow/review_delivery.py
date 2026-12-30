@@ -46,8 +46,10 @@ def _validate(homes):
             _validate([original])
             recheck(h)
         else:
-            require(not any(m.get('manual') for m in h['materials']) and not any(r.get('drawn') for r in h['routes']),
-                    '人工数量无来源')
+            require(not any(m.get('manual') for m in h['materials']) and not any(e.get('manual') for e in h['events'])
+                    and not any(r.get(k) for r in h['routes'] for k in
+                                ('drawn','links','members','parent_route','junctions','original_members')),
+                    '人工数量或接续关系无来源')
         s = h["scope"]
         require(h["state"] == "隔离条件分量" and h["revision"] == "residential-delivery-v2"
                 and h["aggregatable"] is False and all(h[k] is None for k in LIMITS),
@@ -64,11 +66,26 @@ def _validate(homes):
         if not h["mirror"]:
             require(s["dwelling"] not in origins, "同一原户不得重复汇总")
             origins.add(s["dwelling"])
+        from editor_topology import check_native,check_gap,source_stamp,connected_codes,check_event_native
         drawing = h["drawing"]
+        bound=bool(s.get('dxf') or h.get('editing_sources') or changes or any(
+                  seg.get('id') for r in h['routes'] for seg in r['segments']))
+        views={v['sheet']:v for v in drawing['views']}
+        if bound:
+            require(h['uid']==key_of([s,h['mirror']]),'住户编号与当前图版或镜像身份不一致')
+            if not changes:check_event_native(h)
+            require(s['sheet'] in views and len(views)==len(drawing['views'])
+                    and views[s['sheet']]['frame']==s['frame']
+                    and h.get('editing_sources')==source_stamp(h),'原图视图、端点或来源版本已变化')
+            connected_codes(h)
+            from editor_levels import check_ends
+            check_ends(h)
         require(not drawing["views"] or
                 (drawing["snapshot"]==s["snapshot"] and drawing["dxf"]==s["dxf"]),
                 "底图快照与当前图版不一致")
         sources = {(v["sheet"],l["edge"]):l for v in drawing["views"] for l in v["lines"]}
+        require(len(sources)==sum(len(v['lines']) for v in views.values()),
+                '重复的图线身份')
         routes, assigned = {}, set()
         for r in h["routes"]:
             rid = r["id"]
@@ -82,14 +99,27 @@ def _validate(homes):
             gaps = {frozenset([g["a"],g["b"]]) for g in r["gaps"]}
             require(len(gaps)==len(r["gaps"]) and all(len(p)==2 and p<=set(edges) for p in gaps),
                     "留白缺少两侧实画段或重复")
+            if bound and not r.get('drawn'):
+                original_edges={x['edge']:x.get('source_edge',x['edge']) for x in r['segments']}
+                for gap in r['gaps']:
+                    check_gap(views[r['sheet']],dict(gap,a=original_edges[gap['a']],b=original_edges[gap['b']]))
             for seg in r["segments"]:
                 source = r["sheet"],seg["edge"]
                 require(source not in assigned, "同一图线重复分配")
                 assigned.add(source)
                 if drawing["views"] and not r.get("drawn"):
-                    line = sources.get(source)
-                    require(line is not None and line["local"]==seg["local"] and line["id"]==seg["id"]
-                            and D(str(line["length"]))==D(seg["m"]), "原图与线路的来源、位置或长度不一致")
+                    if 'interval_id' in seg:
+                        # recheck() already replayed this exact cut against the uncut original
+                        # and compared the complete working ledger, including both children.
+                        line=sources.get((r["sheet"],seg["source_edge"]))
+                        require(changes and line and line["id"]==seg["id"] and (r.get("parent_route") or r.get("members")),
+                                "拆分区间与原图身份不符")
+                    else:
+                        line = sources.get(source)
+                        require(line is not None and line["local"]==seg["local"] and line["id"]==seg["id"]
+                            and line["contacts"]==seg["contacts"] and D(str(line["length"]))==D(seg["m"]),
+                                "原图与线路的来源、位置或长度不一致")
+                    check_native(line,views[r["sheet"]])
                 require(len(seg["local"])>=2 and all(len(p)>=2 and all(math.isfinite(x) for x in p[:2])
                         for p in seg["local"]), "图线定位缺失")
             if r["m"] is not None:
@@ -375,12 +405,13 @@ def _routes(book, homes, title):
     ws = _sheet(book,"逐线路计算书",title,"左侧加号可展开。主行仅列已核材料，空白待核。按线路排序请用线路索引。点击稳定线路ID核图。",
         "户号 线路短号 线路名称 层级 空开回路 水平实画长度(m) 避让留白补长(m) 连续水平长度(m) 竖向长度(m) 高差(m) "
         "端部预留(单线米) 导管规格 导管倍数 导管数量(管米) 导线规格 根数 单线米 敷设方式 计量状态 稳定线路ID "
-        "图号 来源编号 起点 终点 楼栋 楼层 配电箱 备注 依据或算式 明细值 单位 芯号 事件ID 原精度 设备",widths)
+        "图号 来源编号 起点 终点 楼栋 楼层 配电箱 备注 依据或算式 明细值 单位 芯号 事件ID 原精度 设备 已计水平(m) 已计留白(m)",widths)
     flat = _sheet(book,"线路索引",title,"本页可独立排序。按稳定线路ID查找原始材料及离线图。每条线路仅占一行。",
-        "户号 空开回路 线路短号 线路名称 稳定线路ID 图号 来源编号 连续水平长度(m) 导管数量(管米) 单线米 计量状态 备注 口径",widths)
+        "户号 空开回路 线路短号 线路名称 稳定线路ID 图号 来源编号 连续水平长度(m) 导管数量(管米) 单线米 计量状态 备注 口径 已计水平(m) 已计留白(m)",widths)
     index = {}
     for h in homes:
         s = h["scope"]
+        gap_events={e["id"] for e in h["events"] if e["kind"]=="gap"}
         maps = defaultdict(list)
         for m in h["materials"]:
             maps[m["route"]].append(m)
@@ -388,6 +419,9 @@ def _routes(book, homes, title):
             rid = r["id"]
             legs, gaps = r["segments"], r["gaps"]
             rows = maps[rid]
+            horizontal_events={m['event']:D(m['m']) for m in rows if m['kind']=='水平'}
+            admitted=sum(horizontal_events.values()) if horizontal_events else None
+            restored=sum(v for k,v in horizontal_events.items() if k in gap_events) or None
             def subtotal(unit,kind=None):
                 group = [m for m in rows if m["unit"]==unit and (not kind or m["kind"]==kind)]
                 if kind in ("竖向","高差"):
@@ -412,30 +446,30 @@ def _routes(book, homes, title):
             ix = _row(ws,[*head,"线路",r["circuit"],drawn,gap,horizontal,subtotal("管米","竖向"),
                       subtotal("管米","高差"),subtotal("单线米","预留"),specs("管米"),multiplicity(rows) if pipe else None,
                       pipe,specs("单线米"),cores,wire,r["method"],r["state"],*tail,r["remark"],
-                      "实画 + 避让留白。管米和单线米分别取材料事件合计。",None,None,None,None,r["m"],None],links=(21,))
+                      "实画 + 避让留白为图示范围。已计水平按独立事件去重，含已计留白。管米、单线米按材料事件合计。",None,None,None,None,r["m"],None,admitted,restored],links=(21,))
             ws.row_dimensions[ix].collapsed = True
             index[rid] = ix
             _row(flat,[h["instance"],r["circuit"],r["number"],r["name"],rid,r["sheet"],origin,
-                       horizontal,pipe,wire,r["state"],r["remark"],_label(h)],links=(6,))
+                       horizontal,pipe,wire,r["state"],r["remark"],_label(h),admitted,restored],links=(6,))
             for v in legs+gaps:
                 edge = v["edge"] if "edge" in v else f'{v["a"]} / {v["b"]}'
                 name = "实画" if "edge" in v else "避让留白"
                 _row(ws,[*head,name,r["circuit"],*([None]*12),r["method"],r["state"],rid,r["sheet"],
                           edge,*tail[3:],None,"水平长度组成，不重复汇总",
-                          D(v["m"]) if v["m"] is not None else None,"m",None,None,v["m"],None],
+                          D(v["m"]) if v["m"] is not None else None,"m",None,None,v["m"],None,None,None],
                           child=True,links=(21,))
                 if "a" in v and horizontal is not None:
                     interval = sum(D(x["m"]) for x in legs if x["edge"] in (v["a"],v["b"])) + D(v["m"])
                     _row(ws,[*head,"区间小计",r["circuit"],*([None]*12),r["method"],r["state"],rid,r["sheet"],
                              edge,*tail[3:],None,"两侧实画 + 此处留白，不重复汇总",
-                             interval,"m",None,None,format(interval,"f"),None],child=True,links=(21,))
+                             interval,"m",None,None,format(interval,"f"),None,None,None],child=True,links=(21,))
             for m in rows:
                 tube = m["unit"]=="管米"
                 _row(ws,[*head,m["kind"],m["circuit"],*([None]*6),m["spec"] if tube else None,
                          1 if tube else None,None,None if tube else m["spec"],None if tube else 1,None,
                          r["method"],_label(h),rid,m["sheet"],m["edge"],*tail[3:],None,
                          m["rule"]+"，按本事件逐管或逐芯计一次",D(m["m"]),m["unit"],m["core"],
-                         h["event_instances"][m["event"]],m["m"],m["device"]],child=True,links=(21,))
+                         h["event_instances"][m["event"]],m["m"],m["device"],None,None],child=True,links=(21,))
     return index
 
 
@@ -472,7 +506,9 @@ def _evidence(book,homes,title):
                          i.get("location"),i.get("reason"),i.get("alternatives")])
         for name, key in (("人工调整","adjustments"),("比较草稿","simulation")):
             for num, op in enumerate(h[key],1):
-                label = {"device":"设备修改","note":"线路备注","apply":"应用支路","simulate":"局部试算",
+                label = {"merge":"合并线路","unmerge":"取消合并","connect":"接续或分支","disconnect":"解除接续",
+                         "split":"拆分线路","circuit":"变更所属回路","reshape":"补画改线","terminal":"确认设备端",
+                         "height":"修改安装高度","batch_height":"批量修改高度","device":"设备修改","note":"线路备注","apply":"应用支路","simulate":"局部试算",
                          "draft":"未定价草稿","sketch":"手绘草案","delete":"撤回草案","manual":"人工补画" if "points" in op else "人工修改","batch_material":"水平批改","remove_quantity":"不计工程量","restore_line":"恢复原值"}.get(op.get("op"),"待核")
                 _row(operations,[n,name,num,op.get("status",label),op.get("name"),op.get("reason"),
                                  op.get("code"),op.get("pipe"),op.get("wire"),op.get("cores"),op.get("method"),
@@ -491,6 +527,51 @@ def _evidence(book,homes,title):
                           Formula(f"=H{i}-K{i}") if base else None])
 
 
+def _paths(book,homes,title):
+    from editor_levels import vertical
+    widths={"稳定线路ID":36,"事件ID":36,"来源编号":32,"依据":44,"原精度":42}
+    levels=_sheet(book,"竖向与升降",title,"每个已计几何事件一行。正负仅表示高程方向，长度取绝对值。空白为未取得。到口标高和实际管轴仍待核。",
+        "户号 回路 稳定线路ID 来源编号 设备 端序 分项 起始标高(m) 终止标高(m) 带向高差(m) 竖向长度(m) 安装高(m) 完成面(m) 结构板顶(m) 依据 事件ID 口径",widths)
+    parts=_sheet(book,"分段材料",title,"按事件、规格及单位列示，几何长度乘以该规格管数或芯数。预留按芯单列。勿与汇总页重复相加。",
+        "户号 回路 稳定线路ID 来源编号 分项 材料规格 单位 长度(m) 倍数 条件量 原精度 事件ID 依据 口径",widths)
+    links=_sheet(book,"线路接续",title,"仅核量关系。设备内部间距不补长，原分段材料不合并计算。未取得物理接线及施工路径。",
+        "户号 回路 稳定线路ID 操作 对应线路 位置 依据 口径",widths)
+    info={}
+    for h in homes:
+        events={e['id']:e for e in h['events']}
+        groups=defaultdict(list)
+        byroute=defaultdict(list)
+        for m in h['materials']:
+            groups[m['event'],m['spec'],m['unit'],m['m']].append(m)
+            byroute[m['route']].append(m)
+        for (eid,spec,unit,length),rows in groups.items():
+            m=rows[0]
+            value=D(length)*len(rows)
+            _row(parts,[h['instance'],m['circuit'],m['route'],m['edge'],m['kind'],spec,unit,D(length),
+                        len(rows),value,format(value,'f'),h['event_instances'][eid],m['rule'],_label(h)],links=(4,))
+        info[h['uid']]={}
+        for r in h['routes']:
+            rid=r['id']
+            start=[h['instance'],r['circuit'],rid]
+            v=vertical(h,byroute[rid],events)
+            info[h['uid']][rid]=v
+            for p in v['parts']:
+                values=[D(p[k]) if p[k] is not None else None for k in
+                        ('start_m','stop_m','signed_m','m','height_m','finish_m','slab_m')]
+                _row(levels,[*start,p['edge'],p['device'],p['end'],p['kind'],*values,p['source'],
+                             h['event_instances'][p['event']],_label(h)],links=(4,))
+            for l in r.get('links',[]):
+                if l['origin']==rid:
+                    _row(links,[*start,l['relation'],l['target'],l['ends'],l['reason'],_label(h)],links=(4,6))
+            for j in r.get('junctions',[]):
+                _row(links,[*start,'经设备核对',j['device'],j['ends'],'区间独立，设备内部不补长',_label(h)],links=(4,))
+            if 'parent_route' in r:
+                _row(links,[*start,'分自',r['parent_route'],r['edges'],r['remark'],_label(h)],links=(4,))
+            for original in r.get('original_members',[]):
+                _row(links,[*start,'合并自',original['id'],original['edges'],r['remark'],_label(h)],links=(4,))
+    return info
+
+
 def _build(homes):
     try:
         from openpyxl import Workbook
@@ -503,20 +584,22 @@ def _build(homes):
     standalone = _material_summary(book,homes,title)
     index = _routes(book,homes,title)
     _evidence(book,homes,title)
+    verticals=_paths(book,homes,title)
     if any('prior' in h for h in homes):
         delta=_sheet(book,'人工修改差量',title,'同户人工修改相对已核底账的变化。洗衣机补入单看版本差异，镜像不计原户。','户号 规格 原条件米 修改后米 增减米 口径')
         for h in homes:
             for spec,diff in h.get('difference',{}).items():
                 _row(delta,[h['instance'],spec,D(h['prior']['totals'].get(spec,0)),D(h['totals'].get(spec,0)),D(diff),_label(h)])
-    info = dict(version="review-map-v1.2" if any('prior' in h for h in homes) else "review-map-v1.1",**LIMITS,homes=[])
+    info = dict(version="review-map-v1.3",**LIMITS,homes=[])
     graphics, backgrounds = [], {}
     for h in homes:
-        record = {k:h[k] for k in ("uid","scope","instance","mirror","routes","materials","events","event_instances")}
+        record = {k:h[k] for k in ("uid","scope","instance","mirror","routes","materials","events","event_instances","totals")}
         if 'prior' in h:
             from manual_quantity import spatial
             record.update(manual_paths=list(spatial(h)),decisions=h['adjustments'],delta=h['difference'],
-                          baseline=h['prior']['materials'],basis_version=h.get('version'))
-        record.update(revision=h.get("revision_id"),basis_version=h.get("version"),
+                          baseline=h['prior']['materials'],baseline_events=h['prior']['events'],basis_version=h.get('version'))
+        record.update(levels=h.get("levels"),vertical_by_route=verticals[h["uid"]],
+                      revision=h.get("revision_id"),basis_version=h.get("version"),
                       log=h.get("log",[]),edits=h.get("adjustments",[]),
                       fidelity="图示与条件路径 · 非实测管轴",simulation=h["simulation"],equipment=h["equipment"],circuits=h["circuits"],
                       frames=[],source_paths=[],physical_axis=None,physical_z=None,physical_port=None,

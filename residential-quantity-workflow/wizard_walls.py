@@ -83,7 +83,7 @@ def reviewed_symbols(db,draft,sheets,handles,notes):
                     first(db.raw[first(r,330)],330)!=owner for r in db.raw.values()),'其他户底图待核')
     perimeter=list(_witnesses(base['boundary'][-1],base['polygon'],axes))
     devices,walls,registration=_align(db,views,axes,perimeter=perimeter)
-    issues=['闭合墙线仅作本户图示边界，需复核图例与同位图符。未取得明确索引，原线及系统行不计。']
+    issues=['两份墙图与同一底图闭墙逐边吻合，仅作图示边界。无明确索引，标高、原线及系统行不计。']
     legend=[r for r in draft['atlas']['legend'] if r['source']==sheets['图例']['source'] and r['sheet']==sheets['图例']['sheet']]
     table=_legend(devices,legend,issues)
     panel=one((v for v in devices if v['category']=='配电箱'),'图例明确的户箱')
