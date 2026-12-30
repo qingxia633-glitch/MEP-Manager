@@ -303,7 +303,7 @@ def _walk(db,views,sheets,atlas,pages,axes,candidates,layout,issues):
     return choices
 
 
-def observe_instances(root,d,*,walk=False):
+def observe_instances(root,d,*,walk=False,_capture=None):
     a=d['atlas']
     selection=d['selection']
     p=d['project']
@@ -365,6 +365,8 @@ def observe_instances(root,d,*,walk=False):
     x,y=zip(*points)
     base['polygon']=[[min(x),min(y)],[max(x),min(y)],[max(x),max(y)],[min(x),max(y)]]
     base['extent_only']=True
+    if _capture is not None:
+        _capture(db)  # Reuse this exact scan for the in-process circuit investigation.
     return dict(views=views,sheets=sheets,registration=registration,instance_choices=choices,
                 wall_context=list(d['axes'].values()),levels=None,panel={'panel':None},issues=pending,
                 devices=[],lines=[],rows=[],notes={},manual_pieces=True)
