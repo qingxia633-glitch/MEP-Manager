@@ -39,13 +39,13 @@ body.wide{overflow:hidden;background:#edf2f6}
 `
 function ledgerV(){
  const el=$('ledger'), old=el.querySelector('.grid')?.scrollLeft||0
- el.innerHTML=`<div class=handle title="拖动调整高度"></div><div class=strip>${tabsV.map((x,i)=>btn(x,'page('+i+')',i===pageV?'on':'')).join('')}
+ el.innerHTML=`<div class=handle title="拖动调整高度"></div><div class=strip>${[7,6,0,2,1,3,4,5].map(i=>btn(['线路','材料','设备','待核问题','修改记录','对量','回路','工程汇总'][i],'ledger161('+i+')',i===pageV?'on':'')).join('')}
  <input value="${E(queryV)}" placeholder="搜设备、材料、房间、编号" oninput="desk.queryV(this.value)">
  ${btn('清空范围','clearV()')}<span class=push></span>${btn('复制','copyTable()')+btn(el.classList.contains('full')?'还原':'全屏','fullV()')+btn('收起','collapseV()')}</div>
  <div class=grid></div><div id=sumsV></div>`
  const handle=el.firstChild
  handle.onpointerdown=e=>{handle.setPointerCapture(e.pointerId);handle.onpointermove=p=>$('desk').style.setProperty('--ledger',Math.max(112,Math.min(innerHeight*.68,innerHeight-p.clientY-$('foot').offsetHeight))+'px')}
- handle.onlostpointercapture=()=>handle.onpointermove=null
+ handle.onlostpointercapture=()=>{handle.onpointermove=null;mem161('height',el.clientHeight)}
  tableV()
  el.querySelector('.grid').scrollLeft=old
 }
@@ -53,7 +53,7 @@ const addV=arr=>arr.reduce((s,x)=>s+Number(x.m),0)
 function metricsV(a){
  const agg=new Map()
  for(const x of a)agg.set(x.spec+' '+x.unit,(agg.get(x.spec+' '+x.unit)||0)+Number(x.m))
- return [...agg].map(([k,v])=>k+' '+n(v)).join(' ｜ ')||'无入账项'
+ return [...agg].map(([k,v])=>k+' '+mat161(v)).join(' ｜ ')||'无入账项'
 }
 function tableV(){
  const sets=pageV===5?homes:list(),all=sets.flatMap(h=>h.materials)
@@ -70,7 +70,7 @@ function tableV(){
   const checks=pageV===3?problemRows(h):[]
   const put=(cells,action='',active=false,ms=[])=>{if(!queryV||cells.join(' ').toLowerCase().includes(queryV.toLowerCase()))arr.push({cells,action,active,ms})}
   if(pageV===2){h.equipment.forEach((d,j)=>put([d.name,h.instance,d.conditional?'已计件':d.excluded?'排除':'待核',d.raw,d.mount.join(' '),d.legend,d.uid],`device(${i},${j})`,deviceId===d.uid));continue}
-  if(pageV===4){h.log.forEach((x,j)=>put([x.edit.name||label14(x.edit),h.instance,j+1,tm(x.time),x.edit.reason,x.edit.code,Object.entries(x.delta||{}).map(([k,v])=>k+' '+n(v)).join(' '),'恢复此版…'],`jump(${i},${j+1})`));continue}
+  if(pageV===4){h.log.forEach((x,j)=>put([x.edit.name||label14(x.edit),h.instance,j+1,tm(x.time),x.edit.reason,x.edit.code,Object.entries(x.delta||{}).map(([k,v])=>k+' '+mat161(v)).join(' '),'恢复此版…'],`jump(${i},${j+1})`));continue}
   if(pageV===5){
    const ref=homes.find(g=>g.key===h.key&&!g.mirror)
    for(const s of new Set([...h.materials,...ref.materials].map(x=>x.spec))){
@@ -94,13 +94,13 @@ function tableV(){
    }
    if(pageV===3){
     const items=checks.filter(a=>a.r===r)
-    put([r.name,h.instance,r.circuit,items.map(x=>x.type).join(' / '),items.map(x=>x.desc).join(' · '),r.sheet,r.edges.join(' '),r.id],fn,active)
+    put([alias161(h,r),h.instance,r.circuit,items.map(x=>x.type).join(' / '),items.map(x=>x.desc).join(' · '),r.sheet,r.edges.join(' '),r.id],fn,active)
     continue
    }
    const part=k=>{let z=ms.filter(x=>x.kind.includes(k));return z.length?n(addV([...new Map(z.map(x=>[x.event,x])).values()])):'—'}
    const groups=[...new Set(ms.map(x=>x.event))].map(id=>ms.filter(x=>x.event===id))
    const specs=u=>[...new Set(groups.map(g=>g.filter(x=>x.unit===u)).filter(a=>a.length).map(a=>a[0].spec+'×'+a.length))].join(' / ')
-   put([r.name,h.instance,h.scope.panel,r.circuit,r.state,n(addV(r.segments)),r.gaps.length?n(addV(r.gaps)):'—',part('竖'),part('高差'),materialGuide(h,r).reserve_m==null?'—':n(materialGuide(h,r).reserve_m),r.method,specs('管米'),specs('单线米'),
+   put([alias161(h,r),h.instance,h.scope.panel,r.circuit,r.state,n(addV(r.segments)),r.gaps.length?n(addV(r.gaps)):'—',part('竖'),part('高差'),materialGuide(h,r).reserve_m==null?'—':n(materialGuide(h,r).reserve_m),r.method,specs('管米'),specs('单线米'),
     groups.flatMap(g=>['管米','单线米'].map(u=>g.filter(x=>x.unit===u))).filter(g=>g.length).map(g=>g[0].kind+' '+n(g[0].m)+'×'+g.length+' '+g[0].unit).join(' + '),metricsV(ms),r.sheet,r.edges.join(' / '),r.id,[r.original,...r.contacts].join(' ')],fn,active,ms)
   }
  }
@@ -142,6 +142,7 @@ function hitV(e,k){
  latestV=again||e.button?null:{key:k,t:performance.now(),x:e.clientX,y:e.clientY}
  if(selected()&&fn==='pick'&&e.button===2)popup(e)
  else if(again&&!linkFrom&&!$('edit').open)amount()
+ else floating161(e,fn,...idx.map(Number))
 }
 function wholeV(){if(!code)return alert('请先指定有依据的回路');who=owner().uid;only=true;tabV='回路';route='';paint()}
 function decision(op){

@@ -1,4 +1,4 @@
-"""V1.5.1 desktop entry. Install a *copy* in the caller's profile, never change the ACL."""
+"""V1.6A.1 desktop entry. Install a *copy* in the caller's profile, never change the ACL."""
 from pathlib import Path
 import hashlib
 import os
@@ -78,11 +78,16 @@ def main():
     import ctypes
     ask=ctypes.windll.user32.MessageBoxW
     package=Path(__file__).resolve().with_name('核量台.zip')
-    base=Path(os.environ['LOCALAPPDATA'])/'MEP-Manager'/'住宅强电V1.5.1'
+    base=Path(os.environ['LOCALAPPDATA'])/'MEP-Manager'/'住宅强电V1.6A.1'
     if os.getenv('CAD4_AUTOTEST')=='1' and os.getenv('CAD4_TEST_HOME'):
         base=Path(os.environ['CAD4_TEST_HOME']).absolute()
+    if os.getenv('CAD4_FROZEN'):
+        actor,mode=os.getenv('CAD4_ACTOR'),os.environ['CAD4_FROZEN']
+        if actor not in ('预算员','模拟员') or mode not in ('K0','K1'):
+            raise ValueError('请使用已封存的演练入口')
+        base=base/'隔离演练'/actor/mode
     fresh='--fresh' in sys.argv
-    print('住宅强电核量台  V1.5.1\n正在自检  ·  本机组件、样例原件、个人目录…',flush=True)
+    print('住宅强电核量台  V1.6A.1\n正在自检  ·  本机组件、样例原件、个人目录…',flush=True)
     while True:
         try:
             dest=bootstrap(package,sys.argv[1],base,fresh)

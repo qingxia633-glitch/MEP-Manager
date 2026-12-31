@@ -1,6 +1,6 @@
 // Views share a verified ledger. Selection, pan and filter never mutate evidence.
 const desk=(()=>{
-const E=esc, n=fmt, btn=(label,click,cls='')=>`<button class="${cls}" onclick="desk.${click}">${E(label)}</button>`
+const E=esc, n=x=>Number(x).toFixed(pro161?6:digits161), btn=(label,click,cls='')=>`<button class="${cls}" onclick="desk.${click}">${E(label)}</button>`
 const optsV=(arr,current)=>arr.map(([v,l])=>`<option value="${E(v)}" ${v===current?'selected':''}>${E(l)}</option>`).join('')
 const style=document.createElement('style')
 style.textContent=`
@@ -44,7 +44,7 @@ const pstr=(ps,h)=>ps.map(p=>point(p,h).join(',')).join(' ')
 function sum(rows){
  const m=new Map()
  for(const x of rows){const k=x.spec+' · '+x.unit;m.set(k,(m.get(k)||0)+Number(x.m))}
- return [...m].map(([k,v])=>`<div>${E(k)}　<b>${n(v)}</b></div>`).join('')||'尚无已核材料'
+ return [...m].map(([k,v])=>`<div>${E(k)}　<b>${mat161(v)}</b></div>`).join('')||'尚无已核材料'
 }
 async function recover(k){
  let x=recent.find(x=>x.key===k),d={key:k,source:x.source??x.ready}
@@ -63,15 +63,16 @@ async function copyNow(){
  }
  await openP((await api('copy_project',d)).key)
 }
+let retained16
 async function start(k,single=false){
- cameras.clear();space=false;box=false;prev=null;pageV=0;queryV='';orderV=-1
+ await readPrefs161();cameras.clear();space=false;box=false;prev=null;pageV=0;queryV='';orderV=-1
  multi.clear();placing14=pinned=choice=change=linkFrom=splitHere=reshaping=null;dragSelect=false
  let cards=(await api('list')).rows
  if(cards.some(x=>x.problem&&x.source))alert('有住户无法读取。本次仅显示可核对的住户，不代表整层。可从首页另建样例副本。')
  let pool=cards.filter(x=>x.ready&&(!single||k===x.key))
  if(!pool.length)throw Error('请先导入或恢复审核项目')
  let plan
- try{plan=await api('open_floor',{keys:pool.map(x=>x.key)})}
+ try{plan=await api('open_floor',{keys:pool.map(x=>x.key),retain:raw?retained16:null})}
  catch(e){
   waiting('')
   if(single||pool.length<2||/取消|停止/.test(e.message))throw e
@@ -79,16 +80,17 @@ async function start(k,single=false){
    pool.map(x=>'<button onclick="desk.start(\''+E(x.key)+'\',true)">单独打开 '+E(x.name)+'</button>').join(' ')+
    '<button onclick="location.reload()">返回项目</button></article>');return
  }
- homes=plan.homes;raw=plan.drawing
+ homes=plan.homes;raw=plan.drawing||raw;retained16=plan.graphic
  homes.sort((a,b)=>Number(a.mirror)-Number(b.mirror)||String(b.scope.layout).localeCompare(String(a.scope.layout),undefined,{numeric:true}));who=k?homes.find(h=>h.key===k&&!h.mirror)?.uid||'':''
  view=raw.views.find(v=>v.sheet===homes[0].scope.sheet)
  route=code=filter=select=deviceId='';pose=saved=draw=null;mode=1;only=false;tabV='概览';hide.clear()
  show(`<div id="desk"><header id="top"></header><div class=vbar id=vbar></div><aside id="side"></aside><div class="plot"><div class="tools" id="tools"></div><div style="min-height:0"><svg id="cad"></svg><div id=hover14></div></div><div id="legend" class="legend"></div></div><aside id="info"></aside><div class=summarybar id=totals13></div><div id=ledger></div><footer id="foot"></footer><dialog id="edit"></dialog></div>`)
- document.body.classList.add('wide');$('desk').classList.toggle('right',!k);bind();paint(true);if(pool.length===1)tip('仅此住户可用，整层合计未生成')
+ document.body.classList.add('wide');$('desk').classList.toggle('right',!k);bind();start161();paint(true);if(pool.length===1)tip('仅此住户可用，整层合计未生成')
  await resumePreview()
 }
 function homepick(i){
  if(!guarded())return
+ queue161=[];select161=null;focus161=null
  multi.clear();linkFrom=splitHere=reshaping=null
  $('desk').classList.toggle('right',i<0)
  if(draw?.length&&!confirm('放弃未保存的补画并切换住户？'))return
@@ -107,6 +109,7 @@ function sheet(i){
 }
 function setcode(i,k){
  if(!guarded())return
+ queue161=[];select161=null;focus161=null
  multi.clear();linkFrom=splitHere=reshaping=null
  $('desk').classList.remove('right')
  const h=homes[i],c=h.circuits[k];only=true;if(!who)saved=pose
@@ -123,7 +126,7 @@ function pick(i,j,focus=false){
  if((who&&h.uid!==who)||h.mirror)who=h.uid
  if(!r.circuit)only=false
  if(queryV&&!r.name.includes(queryV)&&!r.id.includes(queryV))queryV=''
- route=r.id;code=r.circuit;deviceId='';tabV='线路'
+ mem161('last',r.id);route=r.id;code=r.circuit;deviceId='';tabV='线路'
  if(view.sheet!==r.sheet){view=raw.views.find(v=>v.sheet===r.sheet);focus=true}
  if(focus)fit(r.segments.flatMap(x=>x.local.map(p=>point(p,h))),520)
  paint()
@@ -134,20 +137,20 @@ function top(){
  $('totals13').innerHTML=currentAmount()+summaryBar()
  const s=homes[0].scope
  $('top').innerHTML=`<button class="chip" onclick="if(desk.leave()) home()">‹ 项目</button><b>云颂　住宅强电核量台</b> ${E(s.building)} · ${E(s.floor)}层
- <span class=push>✓ 本机记录　V1.5.1</span>${btn('回路追踪','trace15()','chip')+btn('字号','textScale()','chip')+btn('新手指引','floorHelp()','chip')+btn('历史',`tab('版本')`,'chip')+btn('分户对量','page(5)','chip')+btn('一键查漏','audit()','chip')+btn('导出计算书','download()','pri')}`
+ <span class=push>✓ 本机记录　V1.6A.1</span>${btn(pro161?'专业 ▸ 新手':'新手 ▸ 专业','toggle161()','chip')}${btn('经验','learn()','chip')+btn('独立对量','compare16()','chip')+btn('回路追踪','trace15()','chip')+btn('设置','precision161()','chip')+btn('新手指引','floorHelp()','chip')+btn('历史',`tab('版本')`,'chip')+btn('分户对量','page(5)','chip')+btn('一键查漏','issue161()','chip')+btn('导出计算书','scope161()','pri')}`
  $('vbar').innerHTML=btn('整层','homepick(-1)',!who?'on':'')+[...homes.keys()].sort((i,j)=>homes[i].mirror-homes[j].mirror).map(i=>btn((homes[i].mirror?'M ':'')+homes[i].scope.layout,'homepick('+i+')',who===homes[i].uid?'on':'')).join('')+
  `<select id="plans" onchange="desk.sheet(+this.value)">${optsV(raw.views.map((v,i)=>[i,v.sheet+' '+v.title]),raw.views.indexOf(view))}</select>`+
  ['CAD原图','叠加核量','仅看算量'].map((x,i)=>btn(x,'mode('+i+')',mode===i?'on':'')).join('')+'<span class=push></span>'+
  (owner()?btn('↶ 撤销','revert('+homes.indexOf(owner())+',false)')+btn('↷ 重做','revert('+homes.indexOf(owner())+',true)'):'')+btn('补画线路','sketch()',draw?'on':'pri')
- $('tools').innerHTML=btn('◧',"fold('left')")+btn('上一视图','prev()')+btn('深 / 浅','invert()')+`<input aria-label="底图浓度" type=range min=0 max=1 step=.05 value="${ink}" oninput="desk.ink(this.value)">`+btn('图层','layers()')+'<span class=push></span>'+btn('适应 F','fit()')+btn('框选','box()',box?'on':'')+btn('◨',"fold('right')")+btn('专注看图','focus()')
+ $('tools').innerHTML=btn('◧',"fold('left')")+btn('上一视图','prev()')+btn('深 / 浅','invert()')+`<input aria-label="底图浓度" type=range min=0 max=1 step=.05 value="${ink}" oninput="desk.ink(this.value)">`+btn('图层','layers()')+'<span class=push></span>'+btn('适应 F','fit()')+btn('框放','box()',box?'on':'')+btn('房间 / 框选','zone161()')+btn('◨',"fold('right')")+btn('专注看图','focus()')
  $('legend').innerHTML=draw?btn('吸附','snapV()',snapV?'on':'')+btn('正交','orthoV()',orthoV?'on':'')+btn('保存草稿','draftV()')+btn('退一点','pop()')+btn('取消绘制','cancelDraw()')+btn('完成 · 预览','finish()','pri')+' 单击放点 · 捕捉端点，折线 '+draw.length+' 点':
  '<b style="color:#ff8580">! 漏收</b><span style="color:#ffb458">┄ 待核</span><span style="color:#f5dd52">━ 部分计量</span><span style="color:#5de4ad">━ 已计水平</span>灰 排除/参照　青色 选中　空格 原图'
  if(reshaping)$('legend').innerHTML+=`<select id=ptIndex>${optsV(draw.map((_,i)=>[i,'折点 '+(i+1)]),0)}</select>`+['移动','后插','删除'].map((t,i)=>btn(t,"adjustPoint('"+['move','add','delete'][i]+"')")).join('')
  if(multi.size||linkFrom||dragSelect)$('legend').innerHTML=(linkFrom?'点选下一条线路':dragSelect?'拖框选择':'已选 '+multi.size+' 条 '+btn('合并','mergePick()')+btn('改选中水平材料',"amount('marked')"))+btn('取消选择','cancelPick()')
- $('foot').innerHTML=btn('展开计算书','page(0)')+['概览','线路','回路','材料','设备','问题','推演','版本'].map(x=>btn(x==='推演'?'比较草稿':x,"tab('"+x+"')",tabV===x?'on':'')).join('')+'<span class=push>原图矢量提取 · 未解析对象见问题 · 隔离分量</span>'
+ $('foot').innerHTML=btn('计算书','page(0)')+btn('上处','cycle161(-1)')+btn('下处','cycle161(1)')+btn('上次位置','history161()')+(selected()?btn('暂缓并下一条','hold161()'):'')+btn('选区','room161()')+btn('比较草稿',"tab('推演')")+btn('核对意见',"tab('问题')")+'<span class=push>仅条件分量 · 供电关系及预留另核</span>'
 }
 function side(){
- $('side').innerHTML=`<b>楼层与回路</b><p class=sub>只汇原画 · 数字为已计分量组 / 已归属组</p>`+list().map(h=>`<h3>${E(h.instance)}　${E(h.scope.panel)}</h3>`+h.circuits.map((c,k)=>circuitButton(h,c,k)).join('')).join('')+
+ $('side').innerHTML=`<b>楼层与回路</b><p class=sub>只汇原画 · 均为分量，完整回路待核</p>`+list().map(h=>`<h3>${E(h.instance)}　${E(h.scope.panel)}</h3>`+h.circuits.map((c,k)=>circuitButton(h,c,k)).join('')).join('')+
  btn(only?'显示全部回路':'只看本回路','isolate()','pick')+btn('整路改水平材料',"amount('batch')",'pick')+btn('查看系统图','system()','pick')+btn('返回动力平面','power()','pick')+
  '<h3>沿回路核量</h3>'+btn('上一条','step(-1)')+btn('下一条','step(1)')+btn('下一分支','branch(false)')+btn('分支点','branch(true)')+btn('返回配电箱','locateBox()','pick')+btn('只看待核','pending()','pick')+'<p class=sub>已证线路逐一停靠。方向缺证按索引浏览，不推断电气连接。</p>'+btn('全部原图范围','all()','pick')+btn('楼栋对比','board14()','pick')+(cur()?btn('镜像差异','mirrorCompare()','pick'):'')+(cur()?meter(cur()):'')
 }
@@ -253,11 +256,12 @@ function bind(){
  svg.oncontextmenu=e=>e.preventDefault()
  svg.onpointerdown=e=>{svg.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,pose,e.target.closest('[data-pick]')?.dataset.pick,at(e)]}
  svg.onpointerleave=()=>{$("hover14").textContent=""}
- svg.onpointermove=e=>{if(!drag)inspectHover(e);if(!drag||box||dragSelect)return;const [x,y,p]=drag,a=svg.getScreenCTM().a;pose=[p[0]-(e.clientX-x)/a,p[1]-(e.clientY-y)/a,...p.slice(2)];apply()}
+ svg.onpointermove=e=>{if(drag&&dragSelect&&select161)return boxMove161(drag[4],at(e),false);if(!drag)inspectHover(e);if(!drag||box||dragSelect)return;const [x,y,p]=drag,a=svg.getScreenCTM().a;pose=[p[0]-(e.clientX-x)/a,p[1]-(e.clientY-y)/a,...p.slice(2)];apply()}
  svg.onpointerup=e=>{
  if(!drag)return
  const [x,y,p,k,a]=drag;drag=null
  if(Math.hypot(e.clientX-x,e.clientY-y)>4){
+ if(dragSelect&&select161)return boxMove161(a,at(e),true)
  if(dragSelect){
  const b=at(e),inside=([x,y])=>(x-a[0])*(x-b[0])<=0&&(y-a[1])*(y-b[1])<=0
  const found=[]
@@ -306,13 +310,13 @@ for(const kind of ['keydown','keyup'])document.addEventListener(kind,e=>{
  if(kind==='keydown'&&draw&&!$('edit').open&&e.code==='Enter'){e.preventDefault();desk.finish()}
  if(e.code==='Space'){e.preventDefault();if(!e.repeat){space=kind==='keydown';render()}}
  if(kind==='keydown'&&e.code==='KeyF')desk.fit()
- if(kind==='keydown'&&e.code==='Escape'&&!$('edit').open){placing14=linkFrom=splitHere=null;multi.clear();dragSelect=false;if(draw)desk.cancelDraw();else{route=code=filter='';only=false;box=false;paint()}}
+ if(kind==='keydown'&&e.code==='Escape'&&!$('edit').open){placing14=linkFrom=splitHere=null;multi.clear();dragSelect=false;select161=null;$('brush161')?.remove();if(draw)desk.cancelDraw();else{route=code=filter='';only=false;box=false;paint()}}
 })
 window.addEventListener('blur',()=>{if(space&&$('desk')){space=false;render()}})
 function lineBtn(r){
  if(!r)return "历史对象已调整"
  const h=homes.find(h=>h.routes.includes(r))
- return btn(r.name+' · '+r.state,'pick('+homes.indexOf(h)+','+h.routes.indexOf(r)+',true)','pick '+(r.id===route?'on':''))
+ return btn(alias161(h,r)+' · '+r.state,'pick('+homes.indexOf(h)+','+h.routes.indexOf(r)+',true)','pick '+(r.id===route?'on':''))
 }
 function queue(){
  return list().flatMap(h=>h.routes.filter(r=>filter==='漏收'?r.missing&&r.state!=='人工排除':filter==='待核'?needsCheck(h,r):filter==='本路待核'?h===owner()&&r.circuit===code&&needsCheck(h,r):filter==='未计'?needsCheck(h,r)&&!h.materials.some(m=>m.route===r.id):code?h===owner()&&r.circuit===code:r.sheet===view.sheet))
@@ -330,7 +334,7 @@ function detail(h,r){
  let gaps=r.gaps.map(x=>{
  let pair=r.segments.filter(y=>[x.a,x.b].includes(y.edge))
  return `<div class=pair>避让 ${E(x.a)} / ${E(x.b)}　+${n(x.m)} m<br>两段含留白 ${n(pair.reduce((v,y)=>v+Number(y.m),Number(x.m)))} m · 横穿 ${E(x.cross)} 独立</div>`}).join('')
- return `<span class=mark>${E(r.state)} · ${E(h.instance)}</span><h3>${E(r.name)}</h3>
+ return `<span class=mark>${E(r.state)} · ${E(h.instance)}</span><h3>${E(alias161(h,r))}</h3><details><summary>精确长度及原名</summary>${E(r.m??"待核")} m · ${E(r.name)}</details>${guidance161(h,r)?btn("预览推荐 "+r.offer.circuit+" · 材料差额","quick161(true)","pri"):""}
  <div class=metric><small>连续图示水平 · 含确认避让</small><div class=amount>${r.m==null?'待核':n(r.m)} <i>m</i></div><small>${r.segments.length} 个实画段　·　${r.gaps.length} 处留白</small></div>
  <h3>材料明细　<small>本线已计</small></h3><div class=amounts>${sum(a)}</div>${E(r.sheet)}　${E(r.method)} · ${E(r.circuit||'归属待核')}
  <div>${deferred14(r)?'<b>暂缓核对 · 已有量保留，请在核对意见中重新打开</b><br>':''}${E(r.remark)}</div>${r.missing&&r.offer?`<div class=vnote>原分户漏收 · ${r.edges.length} 段。审核依据 ${E(r.offer.authority)}。建议核对 ${E(r.offer.circuit)}，水平 ${n(r.m)} m。端部及预留另核。</div>`:''}${r.missing&&r.offer?btn('指定回路 · 确认计入','approve()','pri'):''}
@@ -402,6 +406,7 @@ async function stage(h,edit,compare=false){
  pinned=[h,h.routes.find(t=>t.id===edit.id)]
  choice=null
  panel(`<h2>${E(h.instance)} · 确认变更</h2>
+ ${edit.op==='batch_mount'?'<p>本户设备 '+h.equipment.filter(x=>edit.ids.includes(x.uid)).map(x=>E(x.id+' '+x.category)).join('、')+' → '+E(edit.height)+' m</p>':''}
  ${edit.op==='device_move'?moveSummary141(h,edit):''}
  ${edit.op==='note'&&edit.status==='暂缓'?'暂停调整，保留已计量。拆回后各成员继承。':edit.status==='重新打开'?'解除本线及合并成员的暂缓。已有工程量不变。':''}
  ${verticalImpact141(h,edit)}
@@ -432,17 +437,19 @@ async function commitEdit(){
  change=null
  dismiss();multi.clear();linkFrom=splitHere=pendingPoint=reshaping=null
  who=h.uid
+ focus161=null
  delete next.drawing;homes[homes.indexOf(h)]=next
+ if(['mount_rule','device_move','device'].includes(d.edit.op)&&!next.mirror)window.suggest16?.(next,d.edit.id,()=>learn())
  draw=null;filter='';only=false;tabV=d.edit.op==='apply'?'线路':['sketch','draft','delete','simulate'].includes(d.edit.op)?'推演':'版本'
  if(d.edit.id&&next.routes.some(r=>r.id===d.edit.id))route=d.edit.id
  if(!selected())route=next.routes.find(r=>r.parent_route===d.edit.id||r.members?.includes(d.edit.id))?.id||''
  if(route&&['apply','manual','restore_line','remove_quantity','height','batch_height','terminal','end_cancel','end_restore','independent_rise','resolve_rise','power_group','connect','disconnect','merge','unmerge','split','circuit','reshape'].includes(d.edit.op))tabV='线路'
  if(['device_move','mount_rule'].includes(d.edit.op)){tabV='设备';deviceId=d.edit.new_id||d.edit.id;route=''}
- code=selected()?.circuit||'';paint();tip(['sketch','draft','simulate'].includes(d.edit.op)?'已保存方案，未计入':'已保存到'+h.instance+' · 材料账和问题已更新');if(advance)step(1)
+ code=selected()?.circuit||'';paint();tip(['sketch','draft','simulate'].includes(d.edit.op)?'已保存方案，未计入':'已保存到'+h.instance+' · 材料账和问题已更新');if(advance)cycle161(1)
 }
 function approve(){
  const h=owner(),r=selected(),p=r.offer
- promptEdit('指定空开 · 水平分量',`<p>${E(h.instance+' · '+p.authority)}</p>${pickCode(h,'')}<p>${E(p.ports.join(' → '))} · ${E(p.edges.join(' → '))}</p><p>${E([p.pipe,p.wire,p.method,p.sheet].join(' · '))}</p>`,()=>stage(h,{op:'apply',id:r.id,code:val('breaker'),reason:val('why')}))
+ promptEdit('指定空开 · 水平分量',`<p>${E(h.instance+' · '+p.authority)}</p>${pickCode(h,guidance161(h,r)?.circuit||'')}<p>${E(p.ports.join(' → '))} · ${E(p.edges.join(' → '))}</p><p>${E([p.pipe,p.wire,p.method,p.sheet].join(' · '))}</p>`,()=>stage(h,{op:'apply',id:r.id,code:val('breaker'),reason:val('why')}))
 }
 function editRoute(){
  let r=selected(),h=owner()
@@ -505,11 +512,16 @@ function reference(k){
 <!--MOVING-->
 <!--VERTICAL-->
 <!--TRACE15-->
-return {trace15,focus15,move141,move141Point,move141Reset,...verticalActions141,precision:x=>precision=x,place14,board14,boardResult,mirrorCompare,visibility,powerPreview,textScale,scale,resolveRise,terminal,unlink:i=>operate('disconnect',{target:selected().links[i].target}),leave:()=>idleSafe()||confirm("离开当前编辑？未保存的内容会丢失"),dismiss,locatePinned,height,assign,operate,take,mergePick,joinCandidate,splitPick,reshape,adjustPoint,branch,locateBox,
+<!--TOOLS161-->
+function learn(){
+ const h=homes.find(x=>x.equipment.some(d=>d.uid===deviceId))||cur()||homes[0]
+ center16(h,{homes,uid:deviceId,stage,device})
+}
+return {...actions161,learn,compare16:()=>openReconcile16(homes),trace15,focus15,move141,move141Point,move141Reset,...verticalActions141,precision:x=>precision=x,place14,board14,boardResult,mirrorCompare,visibility,powerPreview,textScale,scale,resolveRise,terminal,unlink:i=>operate('disconnect',{target:selected().links[i].target}),leave:()=>idleSafe()||confirm("离开当前编辑？未保存的内容会丢失"),dismiss,locatePinned,height,assign,operate,take,mergePick,joinCandidate,splitPick,reshape,adjustPoint,branch,locateBox,
  dock:movePanel,mini:setPanelMini,pin:b=>{pinnedPanel=!pinnedPanel;b.textContent='固定 '+(pinnedPanel?'✓':'○')},
  pinSystem:()=>gotoPlan(pinned[0].circuits.find(c=>c.code===$('breaker')?.value)?.sheet||pinned[0].circuits[0]?.sheet),
  resetDock:()=>{prefs={};$('edit').style.width='362px';$('edit').style.height=Math.min(650,innerHeight-120)+'px';movePanel('right')},
- many:()=>{dragSelect=true;multi.clear();tip('在图纸上拖框，选择端点在框内的线路')},
+ many:()=>{select161=null;dragSelect=true;multi.clear();tip('在图纸上拖框，选择端点在框内的线路')},
  cutMode:()=>{let [h,r]=pinned;locatePinned();dismiss();splitHere=[h,r];tip('沿当前线点选切点')},
  nextSave:()=>{goNext=true;commitEdit()},
  cancelPick:()=>{multi.clear();linkFrom=splitHere=null;dragSelect=false;paint()},
@@ -534,7 +546,7 @@ return {trace15,focus15,move141,move141Point,move141Reset,...verticalActions141,
  search:v=>{$('results').innerHTML=list().flatMap(h=>h.routes).filter(r=>[r.name,...r.edges,r.id].some(x=>x.includes(v))).map(lineBtn).join('')},
  findId:id=>{let h=homes.find(h=>h.routes.some(r=>r.id===id));pick(homes.indexOf(h),h.routes.findIndex(x=>x.id===id),true)},
  issueScope:k=>{filter=k;only=k==='本路待核';paint()},lost:()=>{filter='漏收';paint()},pending:()=>{only=false;filter='待核';tabV='问题';paint()},spec:x=>{select=x;info()},
- revert:(i,f)=>guarded()&&!draw&&stage(homes[i],{op:f?'redo':'undo'}),simulation:()=>scenario(owner(),selected()),
+ revert:immediate161,simulation:()=>scenario(owner(),selected()),
  changeSim:(i,k)=>{let h=homes[i],p=h.simulation[k];scenario(h,h.routes.find(r=>r.id===p.id),p)},
  del:(i,k)=>guarded()&&!draw&&stage(homes[i],{op:'delete',reason:'删除比较草稿',id:homes[i].simulation[k].id}),
  beginDraw:i=>{$('edit').close();homepick(i);desk.power();desk.sketch()},sketch:()=>{if(!guarded()||draw)return;if(!cur()&&owner())who=owner().uid;if(!cur())return modal('<h2>选择补画住户</h2>'+homes.map((h,i)=>btn(h.instance,'beginDraw('+i+')','pick')).join(''));if(!cur()||view.kind!=='平面'||(cur().mirror&&!view.mirror))return alert('请先进入有定位依据的单户平面');draw=[];paint()},

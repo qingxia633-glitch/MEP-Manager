@@ -247,7 +247,13 @@ def calculate(root,spec,omit,progress,cancel):
         require(not cancel.is_set() and old==history(root),'已取消或版本发生变化，未保存新结果')
         write(stage/'index.json',rec)
     VERIFIED.add((str(trial),key_of(rec)))
-    return dict(id=trial.name)
+    result=dict(id=trial.name)
+    previous=old[0]['omit'] if old else []
+    if set(omit)!=set(previous):
+        result['_count16']=dict(scope=spec['selection'],choice=dict(omit=omit),before=previous,
+                                 source=dict(key=root.name,version=trial.name,evidence=spec['evidence']),
+                                 delta=dict(件=rec['counted']-old[0]['counted'] if old else None))
+    return result
 
 
 VERIFIED=set()
@@ -341,6 +347,75 @@ def prepare(keys,progress,cancel):
     return {}
 
 
+def unfold161(actions):
+    return [child for a in actions for child in (a['items'] if a['op']=='group161' else [a])]
+
+
+def selection161(home, ids):
+    require(type(ids) is list and ids and all(isinstance(i,str) for i in ids)
+            and len(ids)==len(set(ids)) and set(ids)<={r['id'] for r in home['routes']},
+            '所选线路已变化、重复或不属于本户')
+    return [m for m in home['materials'] if m['route'] in ids]
+
+
+def export161(stage,home,ids,digits,circuit=None):
+    from openpyxl import Workbook
+    from decimal import Decimal,Context
+    ctx=Context(prec=600)
+    from collections import defaultdict
+    rows=selection161(home,ids)
+    if circuit is not None:
+        require(isinstance(circuit,str) and circuit and set(ids)=={r['id'] for r in home['routes']
+                if r['circuit']==circuit} and all(row['circuit']==circuit for row in rows),
+                '所选线路不能代表该回路，请核对完整范围')
+    book=Workbook()
+    sheet=book.active
+    sheet.title='所选线路'
+    sheet.append(['仅所选整线 · 条件分量',home['instance'],home['revision_id']])
+    sheet.append(['稳定编号','回路','范围','图号','图元','事项','规格','数量','单位','事件','原始精度','工程','楼栋','楼层','户型','芯 / 管'])
+    fmt='0'+('.'+'0'*digits if digits else '')
+    totals=defaultdict(Decimal)
+    for route in home['routes']:
+        if route['id'] not in ids:
+            continue
+        rr=[m for m in rows if m['route']==route['id']]
+        if not rr:
+            sheet.append([route['id'],route.get('circuit'),'无计量事件',route['sheet']])
+        for m in rr:
+            amount=Decimal(m['m'])
+            k=m['spec'],m['unit']
+            totals[k]=ctx.add(totals[k],amount)
+            sheet.append([route['id'],m['circuit'],route['name'],m['sheet'],m['edge'],m['kind'],
+                          m['spec'],float(amount),m['unit'],m['event'],str(amount),*[home['scope'][k] for k in ('project','building','floor','layout')],m.get('core') or m.get('pipe_index')])
+            sheet.cell(sheet.max_row,8).number_format=fmt
+    if circuit is not None:
+        for m in home['materials']:
+            if m['route'] or m['circuit']!=circuit:
+                continue
+            k=m['spec'],m['unit']
+            totals[k]=ctx.add(totals[k],Decimal(m['m']))
+            sheet.append(['独立事件',circuit,'单独计入',m['sheet'],m['edge'],m['kind'],m['spec'],
+                          float(m['m']),m['unit'],m['event'],str(m['m']),*[home['scope'][k]
+                          for k in ('project','building','floor','layout')],m.get('core') or m.get('pipe_index')])
+            sheet.cell(sheet.max_row,8).number_format=fmt
+    sheet.freeze_panes='B3'
+    summary=book.create_sheet('选线汇总')
+    summary.append(['规格','单位','数量','原始精度'])
+    for (spec,unit),amount in sorted(totals.items()):
+        summary.append([spec,unit,float(amount),str(amount)])
+        summary.cell(summary.max_row,3).number_format=fmt
+    for ws in book:
+        for col in ws.columns:
+            ws.column_dimensions[col[0].column_letter].width=24
+            for cell in col:
+                if isinstance(cell.value,str):
+                    cell.data_type='s'
+    book.save(stage/'所选线路.xlsx')
+
+
+PRACTICE161={}
+
+
 def review_step(records,edit,decision,mirror):
     actions=list(records[-1]['actions']) if records else []
     future=list(records[-1]['future']) if records else []
@@ -359,6 +434,12 @@ def review_step(records,edit,decision,mirror):
         if edit['op']=='apply':
             require(decision and not mirror,'无本户补充裁定')
             edit=dict(edit,digest=key_of(decision))
+        if edit['op']=='group161':
+            items=edit.get('items')
+            require(type(items) is list and 0<len(items)<=500 and all(
+                type(i) is dict and i.get('op') in ('note','circuit','remove_quantity')
+                and i['op']==items[0]['op'] and isinstance(i.get('id'),str) for i in items)
+                and len({i['id'] for i in items})==len(items),'请只选本户同类线路，不重复、不嵌套')
         actions.append(edit)
         future=[]
     return edit,actions,future
@@ -372,6 +453,7 @@ def review_preview(h,updated,count):
 # Process-local proof of a checked history prefix. Quantities are always rebuilt.
 # Export and workspace open force full independent replay, including older versions.
 REPLAYED=set()
+PREVIEW_INPUTS={}
 
 
 def is_retry(d,active,version):
@@ -402,7 +484,9 @@ def verify_migration(base,stage,progress,cancel):
 
 
 def review_home(d,progress,cancel,opened=None,data_root=None):
-    from review_routes import make
+    from review_routes import make as rebuild
+    def make(report,drawing,mirror,decision,actions):
+        return rebuild(report,drawing,mirror,decision,unfold161(actions))
     root = folder(data_root or DATA,d['key'])
     mirror = d['mirror']
     require(type(mirror)is bool,'请指定原户或镜像')
@@ -413,12 +497,18 @@ def review_home(d,progress,cancel,opened=None,data_root=None):
     version = next(iter(versions))
     if opened is None:
         book,rec,spec=restored(root,version)
-        report=view(book)
-        drawing=get_drawing(root,spec,book,progress)
+        key=(book,key_of(rec),key_of(spec))
+        if d['action']=='preview_change' and key in PREVIEW_INPUTS:
+            report,drawing=PREVIEW_INPUTS[key]
+        else:
+            report=view(book)
+            drawing=get_drawing(root,spec,book,progress)
     else:
         book,rec,spec,report,drawing=opened
         require(book.parent.name==version,'项目已有新版，请重新打开')
     require(spec['ready'] is True,'仅已审核项目可进入')
+    if len(PREVIEW_INPUTS)>8:PREVIEW_INPUTS.clear()
+    PREVIEW_INPUTS[book,key_of(rec),key_of(spec)]=report,drawing
     decision = None
     if 'extension.json' in spec['evidence']:
         decision = load(root/'evidence/extension.json')
@@ -500,6 +590,9 @@ def review_home(d,progress,cancel,opened=None,data_root=None):
             require(not cancel.is_set() and checked(root)==spec and history(root)[0]['id']==version,
                     '已取消或来源更新，上一版保留')
         records.append(active)
+        updated['prior16']=dict(totals=h['totals'],previous=records[-2]['edit'] if len(records)>1 else None,
+            affected=[x for x in h['equipment'] if x['uid'] in [edit.get('id'),*edit.get('ids',[])]],
+            route=next((x for x in h['routes'] if x['id']==edit.get('id')),None))
         h = updated
         token = key_of([mirror,key_of(spec),version,active['digest']])
     from manual_quantity import describe
@@ -509,6 +602,8 @@ def review_home(d,progress,cancel,opened=None,data_root=None):
     h['mount_sheet']=mount_sheet(h)
     h['power']=network(h)
     h['acknowledged']=bool(retry)
+    if d['action']=='apply_change' and any(a['op']=='group161' for a in active['actions']):
+        h['_actions16']=active['actions']
     h.update(key=root.name,version=version,revision_id=token,count=rec['counted'],
              canRedo=bool(active['future']),log=[dict(time=r['time'],edit=r['edit'],delta=r.get('delta',{})) for r in records])
     return h
@@ -550,7 +645,25 @@ def desk(d,progress,cancel):
         progress('生成分级计算书和离线核图包')
         try:
             from review_delivery import export as reviewed_export
-            reviewed_export(stage,homes,decimals=d.get('decimals',6))
+            digits=d.get('decimals',6)
+            require(type(digits) is int and 0<=digits<=9,'请核对导出小数位')
+            if 'lines161' in d:
+                require(len(homes)==1,'选线导出请限定一户')
+                export161(stage,homes[0],d['lines161'],digits,d.get('circuit161'))
+                write(stage/'选线.json',dict(ids=d['lines161'],circuit=d.get('circuit161')))
+            else:
+                reviewed_export(stage,homes,decimals=digits)
+            if d.get('named161'):
+                h=homes[0]
+                s=h['scope']
+                picked=[r for r in h['routes'] if r['id'] in d.get('lines161',[])]
+                codes={r['circuit'] for r in picked}
+                label='_'.join(map(str,[s['project'],s['building'],str(s['floor'])+'层',
+                   h['instance'] if len(homes)==1 else '原户合表',
+                   next(iter(codes)) if len(codes)==1 else '选线' if picked else '全部回路']))
+                prefix='核量_'+re.sub(r'[^\w.-]','_',label)[:70]+'_'+key_of(d['homes'])[:8]+'_'
+                for file in stage.glob('*.xlsx'):
+                    file.rename(stage/(prefix+file.name))
         except ImportError as e:
             raise ValueError('缺少 Excel 依赖，请核对随附环境') from e
         progress('重新核对本次导出的原件和保存版本')
@@ -657,9 +770,56 @@ def project(d):
 
 def dispatch(d,progress,cancel):
     action=d['action']
+    if os.getenv('CAD4_FROZEN'):
+        require(action not in ('practice','restore_backup','migrate_v13','copy_project','backup','convert_copy'),
+                '独立演练不导入其他工作区或历史决定')
+    if action=='freeze16':
+        out=Path(os.environ.get('CAD4_GUIDE',''))
+        require(out.is_absolute() and (out/'冻结清单.json').is_file(),'请从桌面独立入口打开冻结说明')
+        os.startfile(out)
+        return {}
+    if action=='reconcile16':
+        from reconcile16 import dispatch as compare
+        return compare(d)
+    if action=='experience16':
+        from learning16 import handle
+        return handle(BUNDLE,d)
+    if action=='similar16':
+        from learning16 import candidates
+        h=review_home(dict(d,action='review_export'),progress,cancel)
+        return candidates(h,d['uid'],BUNDLE)
+    result=_dispatch(d,progress,cancel)
+    if action in ('run','apply_change') or action.startswith('estimate_'):
+        try:
+            from learning16 import capture
+            capture(BUNDLE,d,result)
+        except Exception as exc:
+            print('经验更新单独失败',type(exc).__name__)
+            if isinstance(result,dict):
+                result['learning16']='本次经验未写入，请检查个人库。项目版本仍已保存'
+        if isinstance(result,dict):
+            result.pop('_actions16',None)
+            result.pop('prior16',None)
+            result.pop('_count16',None)
+    return result
+
+
+def _dispatch(d,progress,cancel):
+    action=d['action']
     if action in ('backup_list','backup','practice','restore_backup','migrate_v13'):
         from trial_backup import dispatch as manage
-        return manage(BUNDLE,d,progress,cancel)
+        result=manage(BUNDLE,d,progress,cancel)
+        if action=='practice':
+            result['ticket']=secrets.token_hex(16)
+            PRACTICE161[result['ticket']]=Path(result['path'])
+        return result
+    if action=='open_practice':
+        root=PRACTICE161.get(d.get('ticket'))
+        require(root and not os.getenv('CAD4_FROZEN'),'请重新创建练习或从本机目录进入')
+        from trial_backup import _snapshot, PROGRAM
+        require(_snapshot(root,PROGRAM,cancel)==_snapshot(BUNDLE,PROGRAM,cancel),'练习程序已变，请重新创建')
+        os.startfile(root if d.get('directory') else root/'启动算量.cmd')
+        return {}
     if action=='building_preview':
         from building_preview import preview
         require(type(d['homes']) is list and 1<=len(d['homes'])<=4,'请选择本层原户')
@@ -687,10 +847,12 @@ def dispatch(d,progress,cancel):
                 image=drawing
                 homes.append(h)
                 require(not cancel.is_set(),'已取消打开')
-        return dict(homes=homes,drawing=image)
+        # The browser can retain the fully immutable, seed-pinned drawing only.
+        tag=SEED['pin'] if image is SEED.get('drawing') and image else None
+        return dict(homes=homes,drawing=None if tag and d.get('retain')==tag else image,graphic=tag)
     if action=='prepare':return prepare(d['keys'],progress,cancel)
     if action=='list':
-        return dict(rows=catalog(),excel=excel_ready(),path=str(BUNDLE),seed=bool(SEED),version='1.5.1')
+        return dict(rows=catalog(),excel=excel_ready(),path=str(BUNDLE),seed=bool(SEED),version='1.6A.1')
     if action=='create':return create(d)
     if action in ('workspace','preview_change','apply_change','review_export','locate_export','rescan'):
         return desk(d,progress,cancel)
@@ -809,9 +971,44 @@ def message(e):
     return '未能完成。请检查资料、版本、剩余磁盘空间及依赖。未授予新数量。'
 
 
+def prefs161(data=None):
+    path=BUNDLE/'核图偏好.json'
+    if data is None:
+        if not path.exists() or path.is_symlink() or path.stat().st_size>60000:
+            return {}
+        try:
+            value=load(path)
+            return value if isinstance(value,dict) else {}
+        except (OSError,ValueError):
+            return {}
+    require(type(data) is dict and len(json.dumps(data).encode())<=60000,'核图偏好过大')
+    for k,value in data.items():
+        if k in ('pro','welcome','quick'):
+            valid=type(value) is bool
+        elif k in ('height','digits'):
+            valid=type(value) in (int,float) and (0<value<=5000 if k=='height' else value in (2,3,4,5,6))
+        elif k=='last':
+            valid=isinstance(value,str) and len(value)<=128
+        else:
+            valid=(bool(re.fullmatch(r'[0-9a-f.]{20,256}',k)) and type(value) is list and len(value)==3
+                   and isinstance(value[2],str) and all(type(p) is list and len(p)==2 and
+                   all(type(v) in (float,int) and abs(v)<1e12 for v in p) for p in value[:2]))
+        require(valid,'视图偏好格式错误')
+    tmp=BUNDLE/('视图-'+secrets.token_hex(10)+'.tmp')
+    write(tmp,data)
+    tmp.replace(path)
+    return {}
+
+
 def page_bytes():
     doc=PAGE.read_bytes()
-    for key,file in [('INTAKE','intake.html'),('REVIEW','review.js'),('BENCH','workbench.js'),('STUDIO','studio.js'),('NIGHT','night.js'),('MOVING','moving141.js'),('VERTICAL','vertical141.js'),('CSS14','night.css'),('TRACE15','trace15.js'),('INTAKE15','intake15.js')]:
+    entry=os.getenv('CAD4_PAGE','')
+    if os.getenv('CAD4_FROZEN'):
+        label='已知图演练 · '+os.environ['CAD4_FROZEN']+' · '+os.environ.get('CAD4_ACTOR','')
+        import html
+        doc=doc.replace('本机运行　·　隔离试算'.encode(),html.escape(label).encode())
+    doc=doc.replace(b'/*LANDING*/null',json.dumps(entry if entry in ('library','books','blind') else '').encode())
+    for key,file in [('INTAKE','intake.html'),('REVIEW','review.js'),('BENCH','workbench.js'),('STUDIO','studio.js'),('NIGHT','night.js'),('MOVING','moving141.js'),('VERTICAL','vertical141.js'),('CSS14','night.css'),('TRACE15','trace15.js'),('TOOLS161','tools161.js'),('INTAKE15','intake15.js'),('LEARN','experience16.js'),('BOOK','reconcile16.js')]:
         doc=doc.replace(('<!--'+key+'-->').encode(),(HERE/file).read_bytes())
     return doc
 
@@ -820,13 +1017,15 @@ class Window(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
 
     def send(self,value,html=False):
-        data=value if html else json.dumps(value,ensure_ascii=False,allow_nan=False,default=str).encode()
+        start=time.perf_counter()
+        data=value if html else json.dumps(value,ensure_ascii=False,allow_nan=False,default=str,separators=(',',':')).encode()
         compressed = len(data)>100000 and 'gzip' in self.headers.get('Accept-Encoding','')
         if compressed:
             import gzip
             data=gzip.compress(data,compresslevel=1)
         self.send_response(200)
         if compressed:self.send_header('Content-Encoding','gzip')
+        self.send_header('Server-Timing','encode;dur=%.3f'%((time.perf_counter()-start)*1000))
         self.send_header('Cache-Control','no-store')
         self.send_header('Content-Type',('text/html' if html else 'application/json')+'; charset=utf-8')
         self.send_header('Content-Length',str(len(data)))
@@ -854,8 +1053,12 @@ class Window(BaseHTTPRequestHandler):
         if 'X-Name'in self.headers:
             from urllib.parse import unquote
             return upload(self.headers['X-Key'],unquote(self.headers['X-Name']),self.rfile,length)
-        require(0<length<=65536,'请求格式不支持')
+        external=self.headers.get('X-Book16')=='1'
+        require(0<length<=(24*1024*1024 if external else 65536),'请求格式不支持')
         d=json.loads(self.rfile.read(length))
+        require(not external or d['action']=='reconcile16','请求类型有误')
+        if d['action']=='preferences161':
+            return prefs161(d.get('view'))
         if d['action'] in ('status','cancel'):
             require(d.get('task')==s.task,'操作已切换，请重新打开项目核对结果')
         if d['action']=='status':return s.state
@@ -871,7 +1074,8 @@ class Window(BaseHTTPRequestHandler):
         def progress(label):
             s.state=dict(busy=label)
         def work():
-            try:s.state=dict(done=dispatch(d,progress,s.cancel))
+            start=time.perf_counter()
+            try:s.state=dict(done=dispatch(d,progress,s.cancel),server_ms=(time.perf_counter()-start)*1000)
             except Exception as e:
                 print(type(e).__name__,str(e)[:180])
                 s.state=dict(error=message(e))
@@ -881,6 +1085,8 @@ class Window(BaseHTTPRequestHandler):
 
 
 def main():
+    import intake_index
+    intake_index.parallel=True
     global SEED
     from trial_seed import read as read_seed
     if len(sys.argv)==2:

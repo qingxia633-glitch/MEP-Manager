@@ -2,7 +2,7 @@
 let view15=null, group15=null
 const n15=x=>Number(x).toFixed(6)
 function offer15(a){
- return (a.groups||[]).map((g,i)=>g.feed?'<article><b>'+esc(g.name)+'</b>　<button class=pri onclick="run15('+i+')">支路试算 · 看建议与差额</button><p>从本次图纸重新核对户箱、下游、安装和逐芯预留。只选户位不会确认数量。与下方图示件调查分账，不可相加。</p><div id="house15'+i+'"></div></article>':'').join('')
+ return (a.groups?.length?'<article><h2>整层核量</h2><p>按本次楼栋、楼层及同图住户标记重新调查。首次打开承接本项目单户已保存的试算。整层保存后独立重放，不与其他调查或审核账相加。</p><button class=pri id=openFloor16 onclick="floor16()">打开本次调查整层工作台</button><div id=deskFloor16></div></article>':'')+(a.groups||[]).map((g,i)=>g.feed?'<article><b>'+esc(g.name)+'</b>　<button class=pri onclick="run15('+i+')">支路试算 · 看建议与差额</button><p>从本次图纸重新核对户箱、下游、安装和逐芯预留。只选户位不会确认数量。与下方图示件调查分账，不可相加。</p><div id="house15'+i+'"></div></article>':'').join('')
 }
 const caption15={horizontal:'平面实画',vertical:'独立竖向',allowance:'箱端预留',gap:'交叉留白'}
 const status15={confirmed:'条件量',held:'暂缓',excluded:'排除',incomplete:'未齐待核',suggested:'建议'}
@@ -144,6 +144,7 @@ async function run15(i,op='open'){
    if($('accept15'))$('accept15').hidden=true
    $('dirty15').textContent='选择已变化，请重新预览。当前数字仍为上次计算结果。'
  }
+ if(!check)attach16($('run15'),x)
  $('run15').scrollIntoView({block:'start'})
 }
 function goto15(i){
@@ -177,4 +178,167 @@ function hold15(){
 function next15(){
  const j=view15.events.findIndex((e,i)=>!$('ev15'+i).hidden&&e.status==='suggested'&&!$('ev15'+i).querySelector('select').value&&$('ev15'+i).getBoundingClientRect().top>innerHeight/2)
  goto15(j<0?view15.events.findIndex((e,i)=>e.status==='suggested'&&!$('ev15'+i).hidden):j)
+}
+
+function attach16(node,result){
+ const actions=document.createElement('div')
+ actions.className='bar'
+ if(window.openReconcile16){
+  const b=document.createElement('button')
+  b.textContent='独立对量'
+  b.onclick=()=>window.openReconcile16(result)
+  actions.appendChild(b)
+ }
+ node.prepend(actions)
+ window.tools16?.(actions,result)
+}
+
+let floorView16=null
+const groups16=[
+ ['basic','户位及图版',['scope']],
+ ['schedule','系统行与原线单管',['schedule']],
+ ['vertical','楼层与端高',['bottom','ceiling']],
+ ['branches','独立分支和局部留白',['arms','bedside','arrival','crossing','laundry']],
+ ['reserve','预算预留',['allowance']]
+]
+function collectFloor16(){
+ const choices={}
+ for(const el of document.querySelectorAll('#deskFloor16 [data-home16]')){
+  const h=floorView16.homes[+el.dataset.home16]
+  const read=s=>[...el.querySelectorAll(s)]
+  const rules=read('[data-part16]:checked')
+  const edits=read('[data-edit]').filter(a=>a.querySelector('[data-use]').checked).map(a=>{
+   const edit={id:h.workbench.controls[+a.dataset.edit].id}
+   for(const v of a.querySelectorAll('[data-field]'))edit[v.dataset.field]=v.value.trim()
+   return edit
+  })
+  const lines=k=>read('[data-event16]').filter(x=>x.value===k).map(x=>h.events[+x.dataset.event16].id)
+  const item={decisions:[...new Set(rules.map(x=>x.dataset.rule16))],rules:rules.map(x=>x.dataset.part16),
+              icons:read('[data-icon16]:checked').map(x=>x.dataset.icon16),hold:lines('hold'),drop:lines('drop'),edits}
+  const sections=read('[data-section16]').map(x=>({event:h.events[+x.dataset.section16].id,
+   cut:x.querySelector('[data-cut16]').value.trim(),join:x.querySelector('[data-join16]').value.trim(),
+   reason:x.querySelector('[data-note16]').value.trim()})).filter(x=>x.cut||x.join)
+  const before=h.choice
+  if(sections.length||before.sections)item.sections=sections
+  if(floorView16.preview||Object.keys(item).some(k=>JSON.stringify(item[k])!==JSON.stringify(before[k]??[])))choices[h.instance]=item
+ }
+ return {choices,reviewer:$('author16').value.trim()}
+}
+async function floor16(op='open'){
+ const node=$('deskFloor16'),old=floorView16
+ if(!node||task)return
+ if(op==='open'&&$('dirtyFloor16')?.textContent&&!confirm('放弃尚未预览的整层改动？'))return
+ const d={token:old?.token}
+ if(op==='preview'||op==='save'){
+  const data=op==='save'?old.pending16:collectFloor16()
+  if(!data.reviewer)return $('author16').focus()
+  if(!Object.keys(data.choices).length)return alert('请先选择或修改一个核对项。')
+  Object.assign(d,data)
+  if(op==='save')d.confirmation=old.confirmation
+ }
+ const x=await api('estimate_floor_'+op,d)
+ if(node!==$('deskFloor16'))return
+ if(op==='preview')x.pending16={choices:d.choices,reviewer:d.reviewer}
+ window.showFloor16(x)
+}
+function jumpFloor16(i,j){
+ const el=$('event16-'+i+'-'+j)
+ if(!el)return
+ el.closest('details').open=true
+ el.focus()
+ el.scrollIntoView({block:'center'})
+ el.animate([{background:'#00867780'},{}],1250)
+}
+function floorMap16(homes){
+ const paths=homes.flatMap((h,i)=>h.workbench.budget_paths.flatMap((p,j)=>
+   !p.view_mm||p.kind==='gap'?[]:[{i,j,p,pts:p.view_mm.map(([x,y])=>[x,-y])}]))
+ if(!paths.length)return '<p>没有取得可定位的预算路径</p>'
+ const xy=paths.flatMap(x=>x.pts),xx=xy.map(p=>p[0]),yy=xy.map(p=>p[1])
+ const left=Math.min(...xx),top=Math.min(...yy)
+ const box=[left-400,top-450,Math.max(...xx)-left+800,Math.max(...yy)-top+900]
+ return '<svg style="width:100%;height:45vh;background:#0c1a28" viewBox="'+box.join(' ')+'">'+paths.map(({i,j,p,pts})=>{
+   const color=homes[i].mirror?'#95a1bd':p.status==='confirmed'?'#5ee7bd':p.status==='suggested'?'#ffbd61':'#516577'
+   const [x,y]=pts[0]
+   return '<g style="cursor:pointer" onclick="jumpFloor16('+i+','+j+')"><title>'+esc(homes[i].group.name+' · '+p.edge)+'</title>'+
+    (pts.length===1?'<circle cx="'+x+'" cy="'+y+'" r="66" fill="'+color+'"/>':
+     '<polyline stroke-width="44" fill="none" stroke="'+color+'" points="'+pts.map(p=>p.join(',')).join(' ')+'"/>')+
+    '<text x="'+x+'" y="'+(y-85)+'" fill="white" font-size="140">'+(i+1)+'-'+(j+1)+'</text></g>'
+ }).join('')+'</svg><small>预算投影 · 青色已选，琥珀色建议，灰蓝为镜像参考或待核。点击图号看原线。留白及预留不画线。</small>'
+}
+function homeFloor16(h,i){
+ const old=h.choice
+ const section=(e,j)=>{
+  if(e.kind!=='horizontal')return ''
+  const a=old.sections?.find(x=>x.event===e.id)
+  return '<details data-section16="'+j+'" '+(a?'open':'')+'><summary>拆分或接续预算路径</summary>'+
+   '<p>仅对已选实画段标记材料区间。接续仅限同户、同回路、同规格、无设备的唯一相邻折点。保留原线及总长，清空两项可撤回。</p>'+
+   '<label>沿原线起点拆分 m <input size=8 data-cut16 value="'+esc(a?.cut)+'"></label>'+
+   '<label>接续至原线号 <input size=9 data-join16 value="'+esc(a?.join)+'"></label>'+
+   '<label>依据 <input data-note16 maxlength=160 value="'+esc(a?.reason)+'"></label></details>'
+ }
+ const lines=h.events.map((e,j)=>'<div tabindex="-1" class=row id="event16-'+i+'-'+j+'"><b>'+(i+1)+'-'+(j+1)+'　'+
+  esc([e.panel,e.circuit,e.sheet,e.edge,e.device,caption15[e.kind]].filter(Boolean).join(' · '))+'</b>　'+
+  status15[e.status]+' <select data-event16="'+j+'"><option value="">随依据</option><option value="hold" '+(old.hold.includes(e.id)?'selected':'')+'>暂缓</option><option value="drop" '+(old.drop.includes(e.id)?'selected':'')+'>排除</option></select>'+
+  '<p>'+esc([e.pipe||'不计管',e.wire,n15(e.m)+' m × '+Object.keys(e.wire_m).length+' 芯',e.core,e.laying,
+   e.kind==='vertical'?e.from_m+' → '+e.to_m+' m':''].filter(Boolean).join('　'))+'</p>'+section(e,j)+'</div>').join('')
+ const choices=h.workbench.rules.map(r=>'<label class=row><input type=checkbox data-rule16="'+esc(r.name)+'" data-part16="'+esc(r.id)+'" '+(r.selected?'checked':'')+'> '+
+   esc([r.level,r.panel,r.circuit,r.device].filter(Boolean).join(' · '))+'　'+esc(h.labels[r.name])+'（'+r.events.length+' 项）</label>').join('')
+ const figures=h.figures.map(x=>'<label class=row><input type=checkbox data-icon16="'+esc(x.id)+'" '+(x.amount?'checked':'')+'> '+esc([x.sheet,x.native.at(-1),x.legends.join(' / ')].join(' · '))+'</label>').join('')
+ const refs=(h.proof.rows||[]).map(x=>'<p>'+esc([x.sheet,x.h,x.panel,x.label,x.purpose,x.breaker,x.laying].join(' · '))+'</p>').join('')
+ return '<details data-home16="'+i+'"><summary><b>'+(i+1)+'　'+esc(h.group.name)+'</b>　'+h.events.filter(e=>e.status==='confirmed').length+'/'+h.events.length+' 项，已选图示 '+h.units+' 件　'+
+  (h.mirror?'仅镜像参考':h.scenario_only?'预算演练':'原户条件量')+'</summary><p>'+quantities15(h.counted)+'</p><p>建议补量　'+quantities15(h.suggested)+'</p>'+
+  (h.scenario_only?'<p>同一选择下的原图条件量　'+quantities15(h.drawing_counted)+'</p>':'')+
+  '<p>'+esc(h.issues.join('。'))+'</p><details><summary>系统行与支路证据</summary>'+refs+
+  '<pre style="white-space:pre-wrap;max-height:40vh;overflow:auto">'+esc(JSON.stringify(h.network,null,1))+'</pre></details>'+
+  '<h3>本户核对范围</h3>'+choices+adjustments15(h).replaceAll('goto15(','jumpFloor16('+i+',')+
+  '<details><summary>逐件核对图例 · '+h.figures.length+' 件</summary>'+figures+'</details>'+lines+'</details>'
+}
+window.showFloor16=function(x){
+ const target=$('deskFloor16')
+ if(!target)return
+ floorView16=x
+ const button=(k,t)=>'<button id="'+k+'Floor16" onclick="floor16(\''+k+'\')">'+t+'</button>'
+ const original=x.homes.filter(h=>!h.mirror)
+ const grouped=groups16.map(([k,title,names])=>{
+  const rules=original.flatMap(h=>h.workbench.rules.filter(r=>names.includes(r.name)))
+  return rules.length?'<details class=row><summary><label><input type=checkbox data-group16="'+k+'"> '+title+' · '+rules.length+' 项</label></summary>'+
+   [...new Set(rules.map(r=>x.homes[0].labels[r.name]))].map(t=>'<p>'+esc(t)+'</p>').join('')+'</details>':''
+ }).join('')
+ target.innerHTML='<h2>'+esc(x.selection.building)+' · '+esc(x.selection.floor)+' 层　'+(x.preview?'预览未保存':'已保存第 '+x.cursor+' 批')+'</h2>'+
+  '<p>原户 '+original.length+'，镜像参考 '+(x.homes.length-original.length)+'。只合并本次原户已核分量，含已选预算修改。镜像、旧账、未核分量均不叠加。未签发整层工程量。</p>'+
+  '<p>'+esc(x.issues.join('。'))+'</p><h3>原户已核分量 · '+x.units+' 件图示设备</h3>'+quantities15(x.counted)+
+  '<p>本次状态涉及 '+x.rule_count+' 个适用范围，另有 '+x.adjustments+' 项勾选、例外或调整。</p>'+floorMap16(x.homes)+
+  '<h3>按组核对原户 · 不影响镜像</h3><p>展开查看依据，勾选表示采用本组全部所列原户范围。各户可单独调整。未确认时保持留空。</p>'+
+  grouped+x.homes.map(homeFloor16).join('')+'<div class=bar><label>核对人 <input id=author16 maxlength=80 value="'+esc(x.choice.reviewer)+'"></label>'+
+  button('preview','预览整层增减')+'<span id=acceptFloor16>'+
+  (x.preview?'相对已保存　'+quantities15(x.delta)+button('save','确认保存本批')+button('open','放弃预览'):
+   (x.undo?button('undo','撤销整批'):'')+(x.redo?button('redo','恢复整批'):'')+button('export','导出整层 Excel 及离线核图'))+'</span></div>'+
+  '<p id=dirtyFloor16></p>'+(x.path?'<p>已导出到 '+esc(x.path)+'</p>':'')+
+  '<details><summary>操作记录 · 第 '+x.cursor+' / '+x.revisions.length+' 批</summary>'+
+  x.revisions.map((r,i)=>'<p>第 '+(i+1)+' 批 · '+esc(r.reviewer)+'　'+Object.values(r.choices).reduce((n,c)=>n+c.edits.length,0)+' 处预算调整</p>').join('')+'</details>'
+ function sync(input){
+  for(const [k,,names] of groups16){
+   const group=target.querySelector('[data-group16="'+k+'"]')
+   if(!group)continue
+   const parts=[...target.querySelectorAll('[data-part16]')].filter(el=>
+    names.includes(el.dataset.rule16)&&!x.homes[+el.closest('[data-home16]').dataset.home16].mirror)
+   if(input===group)parts.forEach(el=>el.checked=group.checked)
+   group.checked=parts.every(el=>el.checked)
+   group.indeterminate=!group.checked&&parts.some(el=>el.checked)
+  }
+ }
+ target.oninput=e=>{
+  if(e.target.dataset.field)e.target.closest('[data-edit]').querySelector('[data-use]').checked=true
+  if(e.target.closest('[data-part16],[data-group16]'))sync(e.target)
+  $('acceptFloor16').hidden=true
+  $('dirtyFloor16').textContent='尚有未预览选择，数字仍为上次结果。'
+ }
+ sync()
+ if(!x.preview)attach16(target,x)
+ if(x.learning16){
+  const warning=document.createElement('p')
+  warning.textContent=x.learning16
+  target.prepend(warning)
+ }
+ target.scrollIntoView()
 }

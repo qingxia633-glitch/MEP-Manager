@@ -1,12 +1,12 @@
 // Six-source intake, injected into the local trial page.
 let intakeResult
 function create(){
- show('<h1>新建算量项目</h1><article><p>只复制本次选择的文件。选择电气图册 DXF 和建筑平面、户型详图两份墙图采集文件。已提供的练习资料可直接选整个目录，无需编辑文件。可同时提供建筑剖面、结构层表、独立复核层表三份 DXF。缺少整组层表时仅核平面图示，标高未知。</p>'+
- '<p class=muted>支持 AC1018 中文 DXF，电图须统一毫米或厘米，图签和图纸单位一致，层表与墙图按毫米。DWG 可检查版本，选定可信文件后可尝试使用本机已授权 AutoCAD 转换副本。核对转换件后请以 DXF 新建项目。外参需一并处理。</p>'+
+ show('<h1>① 选择项目资料</h1><article><p>选择同层图纸或文件夹。程序先分类，再由您确认楼栋、楼层、户型。缺少墙面依据会影响贴墙判断，缺少标高则竖向和升降待核。新调查不会自动取得审核资格。</p><details><summary>高级导入 · 格式和配套资料</summary><p>只复制本次选择的文件。选择电气图册 DXF 和建筑平面、户型详图两份墙图采集文件。已提供的练习资料可直接选整个目录，无需编辑文件。可同时提供建筑剖面、结构层表、独立复核层表三份 DXF。缺少整组层表时仅核平面图示，标高未知。</p>'+
+ '<p class=muted>支持 AC1018 中文 DXF，电图须统一毫米或厘米，图签和图纸单位一致，层表与墙图按毫米。DWG 可检查版本，选定可信文件后可尝试使用本机已授权 AutoCAD 转换副本。核对转换件后请以 DXF 新建项目。外参需一并处理。</p></details>'+
  '<label>项目名称 <input id=i0 maxlength=100 placeholder="可留空，按首份文件命名"></label>'+
  '<label>选择文件 <input type=file multiple id=files accept=".dxf,.json,.dwg"></label>'+
  '<label>或选择同层目录 <input type=file webkitdirectory multiple id=dir></label>'+
- '<button class=pri onclick="save()">导入并识别范围</button> <button onclick="home()">返回</button></article>')
+ '<button class=pri onclick="save()">② 自动识别图纸</button> <button onclick="home()">返回</button></article>')
 }
 async function save(){
  const files=[...$('files').files,...$('dir').files]
@@ -31,11 +31,11 @@ async function intakeUpload(files){
  try{for(const f of files){waiting('正在复制 '+f.name,true);await send({},f)}}finally{abort=null}
  const a=await api('detect')
  dwgOptions=a.drawing_files||[]
- show('<h1>确认新项目范围</h1><article>'+drawingFiles14(a)+display(a.issues)+dwgOptions.map((f,i)=>'<p>'+esc(f.file)+' '+esc(f.header)+' <button onclick="makeCopy('+i+')">尝试本机转换副本</button></p><p id=converted'+i+' style="overflow-wrap:anywhere"></p>').join('')+'<p>识别到唯一选项时已填入。请对照原图确认楼栋、楼层和户型。</p>'+
+ show('<h1>③ 确认楼栋、楼层和户型</h1><article>'+drawingFiles14(a)+display(a.issues)+dwgOptions.map((f,i)=>'<p>'+esc(f.file)+' '+esc(f.header)+' <button onclick="makeCopy('+i+')">尝试本机转换副本</button></p><p id=converted'+i+' style="overflow-wrap:anywhere"></p>').join('')+'<p>识别到唯一选项时已填入。请对照原图确认楼栋、楼层和户型。</p>'+
  [['building','楼栋'],['floor','楼层'],['layout','户型']].map(([n,t],i)=>
  '<label>'+t+' <input id=i'+(i+1)+' value="'+esc(a[n])+'" list=pick'+i+'><datalist id=pick'+i+'>'+
  a.options[n].map(x=>'<option value="'+esc(x)+'">').join('')+'</datalist></label>').join('')+
- '<p class=muted>本次调查一个住户。多户请分别导入。缺少技术资料时可先看待核清册。</p>'+
+ '<p class=muted>先选一个户型。整层核量会从同一批来源复查该层的其他住户标记。缺少技术资料时可先看待核清册。</p>'+
  '<label>发现缺件可在保存前补选 <input type=file multiple id=extraFiles accept=".dxf,.json,.dwg"></label>'+
  '<button onclick="intakeAppend()">补充并重新识别</button> 补件后请重新核对范围。同名替换请重新选择全部资料。<p></p>'+
  '<button class=pri onclick="intakeSave()">保存并调查</button> <button onclick="create()">重新选择资料</button></article>')
