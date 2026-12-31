@@ -10,7 +10,7 @@ import editor_topology
 from socket_budget import require, key_of
 from review_routes import distance, overlapping, text, fmt, sum_by_spec, identity
 
-OPS={'device_move','mount_rule','end_cancel','end_restore','independent_rise','power_group','resolve_rise','manual','restore_line','remove_quantity','batch_material','selected_material','height','terminal','batch_height'} | editor_topology.OPS
+OPS={'batch_mount','device_move','mount_rule','end_cancel','end_restore','independent_rise','power_group','resolve_rise','manual','restore_line','remove_quantity','batch_material','selected_material','height','terminal','batch_height'} | editor_topology.OPS
 FIELDS=('routes','events','materials','totals','event_instances')
 
 
@@ -128,6 +128,23 @@ def update(h,base,a):
     if h.get('device_edits'):
         from device_move import guard
         guard(h,a)
+    if op=='batch_mount':
+        from editor_levels import adjust_vertical, admitted
+        from learning16 import candidates, permits_mount
+        items={x['uid']:x for x in h['equipment']}
+        ids=a['ids']
+        require(len(items)==len(h['equipment']) and type(ids)is list and ids and len(ids)==len(set(ids))
+                and not h['mirror'] and a.get('confirmed') is True and a['id'] in items
+                and admitted(items[a['id']]),'请逐项确认同户设备')
+        valid={row['item']['uid'] for row in candidates(h,a['id'])['rows'] if row['eligible']}
+        require(set(ids)<=(valid|{a['id']}) and all(permits_mount(h,items[i],a) for i in ids),
+                '图层、设备或安装依据不符，明示高度与局部例外须用单台设置')
+        trial=deepcopy(h,{id(h['drawing']):h['drawing']})
+        for uid in ids:
+            adjust_vertical(trial,dict(op='mount_rule',id=uid,mode='single',confirmed=True,reason=a['reason'],
+                                      height=a['height'],point=a['point'],datum=a['datum']))
+        h.update(trial)
+        return
     if op in ('mount_rule','end_cancel','end_restore','independent_rise'):
         from editor_levels import adjust_vertical
         return adjust_vertical(h,a)

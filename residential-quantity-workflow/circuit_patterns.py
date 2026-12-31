@@ -12,7 +12,10 @@ def _text(value):
 
 def system_role(text):
     value=_text(text)
-    if re.fullmatch(r'厨(?:房|用)(?:电源)?插座',value):
+    for pattern,role in [('洗衣机','washer'),('电?冰箱','fridge'),('空调','aircon'),('阳台','balcony')]:
+        if re.fullmatch(pattern+r'(?:专用|独立)?(?:电源)?(?:插座|回路)',value):
+            return role
+    if re.fullmatch(r'厨(?:房用?|用)(?:电源)?插座',value):
         return 'kitchen'
     if re.fullmatch(r'空调(?:室)?外机(?:电源)?',value):
         return 'outdoor'
@@ -21,7 +24,7 @@ def system_role(text):
 def laying_pair(text):
     if not isinstance(text,str):
         return
-    parts=re.fullmatch(r'\s*(FC|CC|WC)(?:\s*[/、,]\s*|\s+)(FC|CC|WC)\s*',
+    parts=re.fullmatch(r'\s*(FC|CC|WC)(?:\s*[/、,+]\s*|\s+)(FC|CC|WC)\s*',
                        unicodedata.normalize('NFKC',text).upper())
     if parts and parts.groups().count('WC')==1:
         return next(k for k in parts.groups() if k!='WC')+'/WC'
@@ -43,11 +46,11 @@ def socket_role(row):
         return
     value=value[:-2]
     groups={
-        'purpose':r'床头柜?|普通|厨房|厨用|抽?油烟机|冰箱|洗衣机',
+        'purpose':r'(?:床头柜?|普通|厨房用?|厨用|抽?油烟机|电?冰箱|洗衣机|空调|阳台|卫生间|卫浴)(?:专用)?',
         'phase':r'单相',
-        'holes':r'(?:五|5|三|3)孔|(?:二|2)[、,]?(?:三|3)极(?:组合)?',
+        'holes':r'(?:五|5|三|3)孔|(?:二|2)[、,+]?(?:三|3)极(?:组合)?|(?:三|3)极',
         'mount':r'暗装|暗',
-        'safety':r'安全型',
+        'safety':r'安全型?', 'splash':r'防溅型?',
     }
     tokens={}
     while value:
@@ -59,20 +62,27 @@ def socket_role(row):
                 break
         else:
             return
-    purpose=tokens.get('purpose','普通')
+    purpose=tokens.get('purpose','普通').removesuffix('专用')
     kind={'普通':'ordinary','厨房':'kitchen','厨用':'kitchen','床头':'bedside','床头柜':'bedside',
-          '抽油烟机':'hood','油烟机':'hood','冰箱':'fridge','洗衣机':'washer'}[purpose]
+          '电冰箱':'fridge','空调':'aircon','阳台':'balcony','卫浴':'bathroom','卫生间':'bathroom',
+          '厨房用':'kitchen','抽油烟机':'hood','油烟机':'hood','冰箱':'fridge','洗衣机':'washer'}[purpose]
     shape=tokens.get('holes','')
-    poles=['2','3'] if '极' in shape else []
-    five=bool(poles or shape in ('五孔','5孔'))
-    if (kind in ('ordinary','bedside','kitchen'))!=five or not shape:
+    poles=(['3'] if shape in ('三极','3极') else ['2','3']) if '极' in shape else []
+    five=len(poles)==2 or shape in ('五孔','5孔')
+    if not shape or (kind not in ('balcony','bathroom') and (kind in ('ordinary','bedside','kitchen'))!=five):
         return
     ratings=set()
     for cell in row.get('ratings',[]):
-        m=re.fullmatch(r'(?:AC)?(220|250)V([1-9]\d*)A(配(?:开关及)?防溅面板)?',_text(cell['text']))
-        if not m:
-            return
-        ratings.add((m[1],m[2]))
+        literal=_text(cell['text']).replace('伏','V').replace('安培','A').replace('安','A')
+        literal=re.sub(r'配(?:开关及)?防溅(?:面板|盖)?$', '', literal)
+        m=re.fullmatch(r'(?:AC)?(220|230|250)V[/,]?([1-9]\d?)A',literal)
+        if m:
+            ratings.add((m[1],m[2]))
+        else:
+            m=re.fullmatch(r'([1-9]\d?)A[/,]?(?:AC)?(220|230|250)V',literal)
+            if not m:
+                return
+            ratings.add((m[2],m[1]))
     if len(ratings)!=1:
         return
     voltage,current=ratings.pop()
@@ -83,5 +93,5 @@ def socket_role(row):
                 bottom_m=bottom,datum='图示地面至底边' if bottom else None,
                 applicable='普通插座' if kind in ('ordinary','bedside') else
                            '厨房插座' if kind in ('hood','kitchen','fridge') else None,
-                exceptions=row['exceptions'],accessory_review='safety' in tokens or
+                exceptions=row['exceptions'],accessory_review='splash' in tokens or 'safety' in tokens or
                            len(row['ratings'])>1 or '防溅' in row['ratings'][0]['text'])

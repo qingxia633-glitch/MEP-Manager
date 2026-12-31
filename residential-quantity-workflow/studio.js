@@ -377,7 +377,7 @@ function setPanelMini(){
  movePanel(dock)
 }
 document.addEventListener('keydown',e=>{
- if(!$('desk')||!$('busy').hidden||e.repeat||e.isComposing)return
+ if(!$('desk')||document.querySelector('dialog[open]:not(#edit)')||!$('busy').hidden||e.repeat||e.isComposing)return
  if(/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)||e.target.isContentEditable)return
  if(e.key==='Escape'&&$('edit').open){e.preventDefault();closePrompt();return}
  if((e.ctrlKey||e.metaKey)&&['KeyZ','KeyY','KeyS'].includes(e.code)){
@@ -394,7 +394,7 @@ function needsCheck(h,r){
 }
 function progressLabel(h,c){
  const rows=h.routes.filter(t=>t.circuit===c.code)
- return rows.length?rows.filter(t=>h.materials.some(m=>m.route===t.id)).length+' / '+rows.length:'待归属'
+ return progress161(h,c)
 }
 function equipmentOn(h,rows){
  const matched=h.equipment.map((d,i)=>[d,i]).filter(([d])=>parts(d).some(([s,id])=>rows.some(r=>r.sheet===s&&r.contacts.includes(id))))
@@ -402,7 +402,7 @@ function equipmentOn(h,rows){
 }
 function circuitReview(h,c){
  const rows=h.routes.filter(r=>r.circuit===c.code)
- return reviewCircuit(h,c)+equipmentOn(h,rows)+ (rows.length?rows.map(lineBtn).join(''):'<p>还没有唯一回指此空开的线路，未将图面近邻当作出线。</p>')+
+ return '<p>待核水平、竖向、预留及供电关系。已计分量不证明整回路完整。</p>'+reviewCircuit(h,c)+equipmentOn(h,rows)+ (rows.length?rows.map(lineBtn).join(''):'<p>还没有唯一回指此空开的线路，未将图面近邻当作出线。</p>')+
  '<p class=sub>核量顺序仅供浏览。以下关系按本户人工记录列示。</p>'+
  (rows.flatMap(r=>(r.links||[]).map(x=>E(r.name+' · '+x.relation)+' → '+lineBtn(h.routes.find(t=>t.id===x.target)))).join('')||'尚未确认支路关系')
 }
@@ -417,6 +417,6 @@ function linkHint(h,r,to){
 function summaryBar(){
  const hs=list(), keys=new Set(hs.flatMap(h=>Object.keys(h.totals)))
  return '<b>'+E(who?cur().instance:hs.length+' 原户')+' · 隔离小计</b>'+
- [...keys].map(k=>'<span>'+E(k)+'<strong>'+n(hs.reduce((a,h)=>a+Number(h.totals[k]||0),0))+'</strong>'+(hs.flatMap(h=>h.materials).find(m=>m.spec===k)?.unit||'')+'</span>').join('')+
+ [...keys].map(k=>'<span>'+E(k)+'<strong>'+mat161(hs.reduce((a,h)=>a+Number(h.totals[k]||0),0))+'</strong>'+(hs.flatMap(h=>h.materials).find(m=>m.spec===k)?.unit||'')+'</span>').join('')+
  '<span>已核图示 '+hs.reduce((v,h)=>v+h.count,0)+' 件</span>'
 }

@@ -89,3 +89,10 @@ small,.muted,#desk .sub,#desk small{color:var(--muted)}
 #desk progress{height:6px}
 @media(max-width:1200px){#desk #top{min-height:42px;gap:4px;padding:4px 8px}#desk #top b{font-size:14px}#desk #top b:before{width:22px;height:23px}#desk .vbar{gap:3px}#desk .vbar button{padding:4px}#desk footer span{display:none}#desk #tools{gap:2px}#desk #tools button{padding:4px}}
 @media(max-width:1000px){#desk #top .push{display:none}#desk #side{padding:6px}#desk:not(.left):not(.right){grid-template-columns:158px minmax(0,1fr) 246px}#desk .vbar select{max-width:110px}#desk .vbar{overflow:auto;flex-wrap:nowrap}#desk .vbar>*{flex-shrink:0}}
+
+#desk #side .circuit{flex-wrap:wrap;gap:3px 8px}
+#desk #side .circuit span{width:100%;font:11px/1.5 "Microsoft YaHei";white-space:normal}
+#desk .popover{max-height:36vh;overflow:auto}
+#desk #top,#desk #tools,#desk #foot{flex-wrap:nowrap;white-space:nowrap;overflow:auto;scrollbar-width:thin}
+#desk #top button,#desk #tools button,#desk #foot button{flex:none}
+@media(max-width:1500px){#desk #top button,#desk #tools button,#desk #foot button{font-size:12px;padding:5px}#desk #tools input{width:60px}}

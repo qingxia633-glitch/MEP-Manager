@@ -7,6 +7,7 @@ from math import dist
 from pathlib import Path
 import re
 from time import perf_counter
+from intake_index import index as survey_index, stage
 
 from auto_requests import _cells
 from cad_capture import schedule
@@ -92,6 +93,26 @@ def _vertical(levels, height, incoming, method='FC/WC'):
                 '上层结构板依据不完整或低于底边')
         slab=D(upper)
     return (slab,bottom) if incoming else (bottom,slab)
+
+
+def _read_levels(root,draft):
+    with localcontext() as ctx:
+        ctx.prec=220
+        start=perf_counter()
+        levels=_levels(root,draft)
+        return levels,perf_counter()-start
+
+
+def _level_key(root,d):
+    return ('levels',root,d['selection']['floor'],key_of([d['project']['sources'],d['tables']]))
+
+
+def prefetch_levels(root,d):
+    from intake_index import pool
+    cache=survey_index()
+    if cache is not None and 'workers' in cache:
+        subset=dict(selection=d['selection'],project=dict(sources=d['project']['sources']),tables=d['tables'])
+        cache[_level_key(root,d)]=pool().submit(_read_levels,root,subset)
 
 
 def _levels(root, draft):
@@ -290,7 +311,8 @@ def _ledger(db,obs,choice,proof,issues):
     first_edge=_id(feed['line'])
     row=one((r for r in proof['rows'] if r['label']==feed['row']['label']),'系统行')
     selected=obs['sheets']['动力']
-    lines,hits,leaders,owners,index=_topology(db,obs,choice)
+    with stage('geometry'):
+        lines,hits,leaders,owners,index=_topology(db,obs,choice)
     known={_id(v['aliases']['动力']):v for v in choice['devices'] if '动力' in v['aliases']}
     power=proof['power']={}
     events={}
@@ -551,7 +573,19 @@ def _investigate(root,d,obs,db,instance_id):
                 group={k:group[k] for k in ('id','name','devices','marker')},
                 formal_quantity=None,purchase_quantity=None,actual_panel_allowance=None,complete=None)
     try:
-        proof['levels']=_levels(root,d)
+        cache=survey_index()
+        key=_level_key(root,d)
+        if cache is not None and key in cache and not isinstance(cache[key],dict):
+            with stage('level_wait','正在复核原生标高表'):
+                cache[key],seconds=cache[key].result()
+                cache['workers']['schedule_validation']={'levels':seconds}
+        if cache is None or key not in cache:
+            with stage('levels','正在复核剖面及结构原生标高表'):
+                proof['levels']=_levels(root,d)
+            if cache is not None:
+                cache[key]=proof['levels']
+        else:
+            proof['levels']=cache[key]
     except ERRORS as exc:
         issues.append('三表标高待核 · '+str(exc))
     if not group.get('feed'):
@@ -562,7 +596,8 @@ def _investigate(root,d,obs,db,instance_id):
     result['group']['devices']=[t for t in group['devices'] if t['native_reference']!=feed['socket']]
     proof['observations']=obs['issues']
     try:
-        sheet,proof['rows']=_system(db,d,feed)
+        with stage('system'):
+            sheet,proof['rows']=_system(db,d,feed)
         proof['system']=sheet
         for name,label,read in [
                 ('profile','户箱安装',lambda:_profile(db,sheet,feed['row'])),
@@ -612,7 +647,8 @@ def _gap(paths,h,i,hits):
             continue
         for j in (0,1):
             q=_point(line,j)
-            if hits[k,j] or dist(p,q)<=EPS:
+            if (hits[k,j] or dist(p,q)<=EPS or dist(_point(paths[h],1-i),q)<=EPS
+                    or dist(p,_point(line,1-j))<=EPS):
                 continue
             if residual(p,[_point(paths[h],1-i),q])[0]>EPS or residual(q,[p,_point(line,1-j)])[0]>EPS:
                 continue
@@ -643,19 +679,26 @@ def _later(proof,lines,hits,leaders,owners,index,validate,add,issues,panel,known
             route=list(reversed(left[1:]))+right
             require(len({k for k,_ in route})==len(route),'重复路径')
             batch=[]
+            role=system_role(r['purpose'])
+            dedicated=role not in ('kitchen','outdoor')
+            terminals=[]
             for k,i in route:
                 m=validate(k,a if k==h else None)
                 for n in (0,1):
                     if not hits[k,n]:
                         continue
                     dev=one(hits[k,n],'独立出线端部')
+                    terminals.append(dev)
                     if dev==panel:
                         continue
-                    require(system_role(r['purpose'])=='kitchen' and dev in known and
-                            (socket_role(one(known[dev]['legend_candidates'],'末端用途')) or {}).get(
-                                'purpose') in ('kitchen','fridge','hood'),
-                            '出线设备用途待核')
+                    device=known.get(dev) or proof.get('washer_candidates',{}).get(dev)
+                    accepted=('kitchen','fridge','hood') if role=='kitchen' else (role,) if dedicated else ()
+                    require(device and (socket_role(one(device['legend_candidates'],'末端用途')) or {}).get(
+                                'purpose') in accepted,'出线设备用途待核')
                 batch.append((k,m))
+            if dedicated:
+                require(len(set(terminals))==len(terminals)==2 and panel in terminals
+                        and laying_pair(r['laying']),'专用回路需核对独立户箱、末端及敷设')
             for k,m in batch:
                 add('horizontal',k,m,BASE,r=r)
                 power[k]['leader']=a['native_reference']

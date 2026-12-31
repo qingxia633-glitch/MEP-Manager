@@ -750,7 +750,7 @@ def _build(homes,decimals):
     except ImportError as exc:
         raise ValueError("缺少 Excel 导出组件 openpyxl，请恢复随程序提供的运行环境") from exc
     first = homes[0]["scope"]
-    title = f'{first["project"]}  {first["building"]}  {first["floor"]}层  住宅强电条件分量 · 选取 {len(homes)} 户，非全层签量'
+    title = f'{first["project"]}  {first["building"]}  {first["floor"]}层  住宅强电条件分量 · {first["layout"] if len(homes)==1 else "原户合表"} · 选取 {len(homes)} 户，非全层签量'
     book = Workbook()
     book.remove(book.active)
     standalone = _material_summary(book,homes,title)
