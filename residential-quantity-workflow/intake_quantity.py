@@ -2,6 +2,7 @@
 from collections import defaultdict
 from decimal import Decimal as D, localcontext
 import json
+import os
 import secrets
 import threading
 import time
@@ -13,7 +14,7 @@ from socket_budget import require, key_of
 
 def _labels():
     from circuit_takeoff import DECISIONS
-    return DECISIONS
+    return dict(DECISIONS)
 
 
 def _read(root,selection,instance):
@@ -175,8 +176,66 @@ def _digest(data):
     return key_of(json.loads(json.dumps(data,ensure_ascii=False,default=str,allow_nan=False)))
 
 
-def _history(store,pin):
+def _observation_key(root,spec,kind):
+    """Version, current file hashes + file identity. Decisions are always replayed separately."""
+    actors=[os.environ.get(k) for k in ('CAD4_FROZEN','CAD4_ACTOR','CAD4_MODE')]
+    files=[]
+    for name in sorted(spec['sources']):
+        st=(root/'inputs'/name).stat()
+        files.append([name,st.st_ino,st.st_mtime_ns,st.st_size])
+    return _digest(['native-survey/1.6A.1',str(root.resolve()),spec,kind,_labels(),actors,files])
+
+
+def _observe(cache,key,spec,scan):
+    """Retain immutable observations only, never user decisions or billable amounts."""
+    from circuit_takeoff import _meters, _reserve, CORES
+    from copy import deepcopy
+    # Only a native, supported DXF scan can be remeasured from primitive observations.
+    if not any(name.lower().endswith('.dxf') for name in spec['sources']):
+        return deepcopy(scan())
+    with localcontext() as ctx:
+        ctx.prec=220
+        frozen=cache.get(key)
+        cold=frozen is None
+        if cold:
+            data=scan()
+            raw=deepcopy(data)
+            for report in raw[0]:
+                for e in report['events']:
+                    for field in ('m','wire_m','pipe_m','status'):
+                        e.pop(field,None)
+                laundry=report['proof'].get('laundry')
+                if laundry:
+                    laundry['parts']=[part[:2] for part in laundry['parts']]
+            frozen=json.dumps(raw,ensure_ascii=False,allow_nan=False,default=str).encode('utf8')
+        rows=json.loads(frozen)
+        for report in rows[0]:
+            proof=report['proof']
+            if proof.get('laundry'):
+                for part in proof['laundry']['parts']:
+                    part.append(str(_meters(proof['power'][part[0]])))
+            for e in report['events']:
+                core=e['core']
+                if e['kind']=='allowance':
+                    row,=[r for r in proof['rows'] if (r['panel'],r['label'])==(e['panel'],e['circuit'])]
+                    amount=_reserve(row,proof['profile'])[core]
+                elif e['kind']=='vertical':
+                    amount=abs(D(e['from_m'])-D(e['to_m']))
+                else:
+                    amount=_meters(proof['power'][e['edge']])
+                m=str(amount)
+                e.update(m=m,pipe_m=None if core else m,
+                         wire_m=dict.fromkeys([core] if core else CORES,m),status='suggested')
+        if cold:
+            require(_digest(rows)==_digest(data),'原始观测重算不一致，请重新调查')
+            cache.clear()
+            cache[key]=frozen
+        return rows
+
+
+def _history(store,pin,initial=None,*,inherited=None):
     actions=[]
+    witnessed=False
     cursor=0
     last=None
     for i,path in enumerate(sorted(store.iterdir()) if store.exists() else []):
@@ -186,17 +245,40 @@ def _history(store,pin):
         digest=record.pop('digest')
         require(record['origin']==pin and record['prior']==last and _digest(record)==digest,
                 '图版、证据、户位或审核历史已变动，请保留旧项目并重新调查')
+        expected={'op','prior','origin','choice','at'}
+        if i==0 and initial is not None:
+            expected.add('initial')
+            require(record['initial']==initial,'初始审核记录已变化')
+        require(set(record)==expected,'审核记录含未知字段或缺少来源')
         op=record['op']
         if op=='save':
+            state=record['choice']
+            if initial is not None:
+                previous=actions[cursor-1] if cursor else initial
+                names=state.get('choices')
+                reviewer=state.get('reviewer')
+                require(set(state)=={'choices','reviewer'} and type(reviewer) is str
+                        and 0<len(reviewer.strip())<=80 and type(names) is dict and
+                        names.keys()==initial['choices'].keys(),'整层核对记录或核对人无效')
+                for instance,choice in names.items():
+                    if choice!=previous['choices'][instance]:
+                        require(choice['reviewer']==reviewer and type(choice['rules']) is list,
+                                '审核人或逐项范围无效')
+                        _identity({k:v for k,v in choice.items() if k!='sections'},_labels())
+            else:
+                _identity(state,_labels())
+                if state==inherited:
+                    witnessed=True
             actions=actions[:cursor]+[record['choice']]
             cursor+=1
         else:
             require(op in ('undo','redo'),'无法重放此操作')
             cursor+=1 if op=='redo' else -1
             require(0<=cursor<=len(actions),'核对历史次序不完整')
-            require(record['choice']==(actions[cursor-1] if cursor else _empty()),
+            require(record['choice']==(actions[cursor-1] if cursor else (_empty() if initial is None else initial)),
                     '撤销或恢复与原记录不一致')
         last=digest
+    require(inherited is None or witnessed,'初始审核选择缺少逐户记录')
     return actions,cursor,last,(i+1 if last else 0)
 
 
@@ -240,6 +322,8 @@ def _totals(data,choice):
                      outside=outside)
     desk['budget_paths']=paths(result['events'],data['proof'])
     result['workbench']=desk
+    # Always compare against unedited CAD and zero decisions, even after review.
+    result['automatic_events']=summarize(data['events'],[],[],[],data['invalid'],data['ports'])['events']
     result['scenario_only']=bool(choice['edits'])
     drawing=result
     if choice['edits']:
@@ -253,6 +337,13 @@ def _totals(data,choice):
     return result
 
 
+def _scope(root,proof,instance):
+    page=proof.get('sheets',{}).get('动力',{})
+    fields={k:page.get(k) for k in ('revision','sheet')}
+    return dict(proof['selection'],**fields,project=root.name,project_number=page.get('project_number'),
+                dxf=page.get('sha256'),dwelling=instance)
+
+
 _lock=threading.Lock()
 _cache={}
 
@@ -261,6 +352,9 @@ def dispatch(root,spec,d,progress,cancel):
     """Only a preview may reuse a same-process observation keyed by every source digest."""
     from trial_app import inputs, changes
     require(not spec['ready'],'新项目试算不能修改原审核账')
+    if d['action'].startswith('estimate_floor_'):
+        from intake_floor import dispatch as floor
+        return floor(root,spec,d,progress,cancel)
     instance=d['instance']
     require(type(instance) is str and instance.strip(),'请先选图中住户')
     op=d['action'].removeprefix('estimate_')
@@ -274,18 +368,20 @@ def dispatch(root,spec,d,progress,cancel):
     bucket=root/'分量审核'/key_of(instance)
     require(bucket.resolve()==bucket.absolute(),'项目位置不正确')
     labels=_labels()
-    cache_key=_digest([str(root),spec,instance])
     def stable():
         require(not cancel.is_set(),'已取消')
         require(load(root/'project-card.json')==spec and inputs(root/'inputs')==spec['sources'],'原件已变动，请重新调查')
     progress('正在核对本户图框、线路、箱端与楼层证据')
     stable()
-    data=_cache.get(cache_key) if op in ('preview','undo','redo') else None
-    if data is None:
-        data=_read(root/'inputs',spec['selection'],instance)
+    cache_key=_observation_key(root,spec,instance)
+    def scan():
+        observed=_read(root/'inputs',spec['selection'],instance)
         stable()
+        return [observed],[],[]
+    cache=_cache if op in ('preview','undo','redo','open') else {}
+    if op=='open':
         _cache.clear()
-        _cache[cache_key]=data
+    data=_observe(cache,cache_key,spec,scan)[0][0]
     data=dict(data,invalid=validate_report(data,spec,instance),ports=invalid_ports(data['events'],data['proof']))
     pin=_digest(['intake-workspace/1.5.1',root.name,spec,instance,labels,data['proof'],data['events'],data.get('group')])
     data['basis']=pin
@@ -315,9 +411,9 @@ def dispatch(root,spec,d,progress,cancel):
             record=dict(op=op,prior=last,origin=pin,choice=choice,at=time.time())
             _save(bucket,n,record)
             token=key_of([pin,_digest(record)])
-        result.update(version='intake-quantity/1.5',instance=instance,selection=spec['selection'],
+        result.update(version='intake-quantity/1.5',instance=instance,selection=spec['selection'],scope=_scope(root,data['proof'],instance),
                       revisions=actions,cursor=cursor,project=root.name,delta=changes(result['counted'],old['counted']),
-                      sources=spec['sources'],basis=pin,labels=labels,choice=choice,previous=old['counted'],previous_units=old['units'],
+                      sources=spec['sources'],basis=pin,labels=labels,choice=choice,previous_choice=current,previous=old['counted'],previous_units=old['units'],
                       group=data['group'],proof=data['proof'],issues=data['issues'],timings=data.get('timings'),
                       token=token,confirmation=confirmation,undo=cursor>0,redo=cursor<len(actions))
         if op=='export':

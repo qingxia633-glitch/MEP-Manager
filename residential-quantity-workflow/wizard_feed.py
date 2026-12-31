@@ -122,6 +122,11 @@ def _arrows(db,s):
 
 
 def _paths(db,s,view):
+    from intake_index import native_rows
+    yield from native_rows('paths',db,s,view,_read_paths)
+
+
+def _read_paths(db,s,view):
     inv=_inverse(_matrix(view['frame']))
     for h in db.entities:
         r=db.raw[h]

@@ -102,6 +102,11 @@ def _frame(db,atlas,sheet,selection):
 
 
 def _symbols(db,sheet,view):
+    from intake_index import native_rows
+    yield from native_rows('symbols',db,sheet,view,_read_symbols)
+
+
+def _read_symbols(db,sheet,view):
     matrix=_inverse(_matrix(view['frame']))
     inserts=[h for h in db.entities if first(db.raw[h],0)=='INSERT' and
              _contains(sheet['frame']['boundary'],point(db.raw[h]))]
@@ -314,7 +319,16 @@ def observe_instances(root,d,*,walk=False,_capture=None):
             and selection['floor'].isdecimal() and int(selection['floor'])>0
             and len({v['sha256'] for v in d['files']})==len(d['files']),'来源、单位或选层未核')
     wall_identities(root,p['sources'])
-    db=drawing(root/e['name'],src['sha256'])
+    from intake_index import index, stage
+    cache = index()
+    key = ('drawing', root/e['name'], src['sha256'])
+    if cache is not None and key in cache:
+        db = cache[key]
+    else:
+        with stage('dxf_geometry','正在核实电气原生对象与布局'):
+            db=drawing(root/e['name'],src['sha256'])
+        if cache is not None:
+            cache[key] = db
     pages=[s for s in a['sheets'] if s['source']==e['name']]
     require(len({s['sheet'] for s in pages})==len(pages) and not db.omitted,'电气目录重复或隐藏对象')
     sheets={}

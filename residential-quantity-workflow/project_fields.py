@@ -9,6 +9,8 @@ from decimal import Decimal as D, InvalidOperation
 from itertools import combinations
 import math
 import re
+from io import BytesIO
+from intake_index import stage, index as survey_index
 
 from auto_requests import _local_lines
 from dwelling_input import load
@@ -43,7 +45,7 @@ def _observations(path):
     """Retain DXF pair alignment. Recognize only unambiguous visible Model-tagged records."""
     keys = {b"5",b"330",b"1",b"8",b"10",b"20",b"60",b"67",b"410"}
     kinds = {b"TEXT",b"INSERT",b"LINE",b"LWPOLYLINE"}
-    with path.open("rb") as f:
+    with BytesIO(path.read_bytes()) as f:
         kind, row = None, {}
         for code, raw in zip(f, f, strict=True):
             code = code.strip()
@@ -223,7 +225,13 @@ def _discover(paths,atlas,floor):
                         if re.search(pat,name,re.I):
                             options[role].append(p.name)
             elif p.suffix.lower()==".dxf":
-                data=level_rows(p,floor)
+                cache=survey_index()
+                key=('layers',p,floor)
+                if cache is not None and key in cache:
+                    data=cache[key]
+                else:
+                    with stage("layer_candidates","正在读取图层与标高候选 · "+p.name):
+                        data=level_rows(p,floor)
                 evidence_by_file[p.name]=data
                 layers=data["layers"]
                 if any(s["source"]==p.name and s.get("role") in

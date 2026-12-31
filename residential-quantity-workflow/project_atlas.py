@@ -4,6 +4,7 @@ import hashlib
 import math
 from pathlib import Path
 import re
+from intake_index import stage, check
 
 import contacts as ct
 from cad_capture import _polygon_markers
@@ -100,12 +101,19 @@ def _records(data,encoding):
     lines=iter(data.split(b"\n"))
     row={}
     depth=0
+    codes = {}
     for key in lines:
-        if not key.strip():
-            continue
-        k=str(int(key))
+        code = codes.get(key)
+        if code is None:
+            if not key.strip():
+                continue
+            code = str(int(key))
+            if len(codes)<1024:
+                codes[key] = code
+        k=code
         value=next(lines,None)
-        require(value is not None,"truncated DXF")
+        if value is None:
+            raise ValueError("truncated DXF")
         if k=="0":
             require(depth==0,"unbalanced DXF control group")
             if "0" in row:
@@ -116,7 +124,8 @@ def _records(data,encoding):
             depth+=int(v.startswith(b"{"))-int(v.endswith(b"}"))
             require(depth>=0,"invalid DXF control group")
         if not depth and not (k=="330" and "100" in row and first(row,0)!="LAYOUT"):
-            row.setdefault(k,[]).append(value.strip().decode(encoding,"replace"))
+            value = value.strip()
+            row.setdefault(code,[]).append(value.decode() if value.isascii() else value.decode(encoding,"replace"))
     require(row=={"0":["EOF"]} and not depth,"incomplete DXF")
 
 
@@ -131,7 +140,8 @@ class _Index(Drawing):
         seen=set()
         section=None
         for r in _records(data,encoding):
-            kind=first(r,0)
+            check()
+            kind = first(r,0)
             if kind=="SECTION":
                 require(section is None,"nested DXF section")
                 section=first(r,2)
@@ -339,6 +349,7 @@ def _index_file(db,record,atlas,selection):
         roots=db.entities if owner==db.model else [h for h in db.ch[owner] if not num(db.raw[h],60)]
         sheets,directory,cells=_titles(db,name,owner,roots,atlas["conflicts"])
         atlas["directory"].extend(directory)
+        inserts=None
         for s in sheets:
             s["sha256"]=record["sha256"]
             atlas["sheets"].append(s)
@@ -349,9 +360,14 @@ def _index_file(db,record,atlas,selection):
             if owner!=db.model:
                 continue
             boundary=s["frame"]["boundary"]
-            s["cells"]=[c for c in cells if _contains(boundary,c["location"])]
-            s["inserts"]=[h for h in roots if first(db.raw[h],0)=="INSERT"
-                          and _contains(boundary,point(db.raw[h]))]
+            if inserts is None:
+                inserts=[(h,point(db.raw[h])) for h in roots if first(db.raw[h],0)=="INSERT"]
+            xs,ys,*_=zip(*boundary)
+            x0,x1,y0,y1=min(xs),max(xs),min(ys),max(ys)
+            def inside(p):
+                return x0<=p[0]<=x1 and y0<=p[1]<=y1 and _contains(boundary,p)
+            s["cells"]=[c for c in cells if inside(c["location"])]
+            s["inserts"]=[h for h,pt in inserts if inside(pt)]
         if owner==db.model:
             _observations(db,atlas,sheets,selection)
     record["issues"]=dict(Counter(reason for _,reason in sorted(db.issues)))
@@ -440,7 +456,8 @@ def _observations(db,atlas,sheets,selection):
 
 
 def _inventory(path,atlas,selection,normalize_cm=None):
-    data=path.read_bytes()
+    with stage("read"):
+        data=path.read_bytes()
     suffix=path.suffix.lower()
     record=dict(name=path.name,sha256=hashlib.sha256(data).hexdigest(),kind="unsupported",
                 status="unsupported",version=None,layouts=None,model_space=None,units=None,
@@ -469,11 +486,13 @@ def _inventory(path,atlas,selection,normalize_cm=None):
         codepage=var(b"DWGCODEPAGE",b"3")
         record.update(kind="dxf",version=version,units=var(b"INSUNITS",b"70"),codepage=codepage)
         if version=="AC1021" or (version=="AC1018" and codepage=="ANSI_936"):
-            db=_Index(data,version,"utf8" if version=="AC1021" else "gb18030")
+            with stage("dxf_atlas","正在解析图册 · "+path.name):
+                db=_Index(data,version,"utf8" if version=="AC1021" else "gb18030")
             if normalize_cm and record["units"]=="5":
                 normalize_cm(db)
                 record["geometry_unit"]="mm"
-            _index_file(db,record,atlas,selection)
+            with stage("layers"):
+                _index_file(db,record,atlas,selection)
             record.update(status="partial")
     return record
 
@@ -526,6 +545,58 @@ def _summarize(atlas,selection):
     return atlas
 
 
+def _read_inventory(path,selection):
+    from intake_index import survey
+    from decimal import localcontext
+    part = defaultdict(list)
+    with survey(lambda text: None, None) as stages, localcontext() as ctx:
+        ctx.prec=220
+        part["files"].append(_inventory(path,part,selection))
+    return dict(part),dict(stages)
+
+
+def _read_levels(path,floor):
+    from project_fields import level_rows
+    from decimal import localcontext
+    from time import perf_counter
+    from dwelling_input import digest_file
+    start=perf_counter()
+    digest=digest_file(path)
+    with localcontext() as ctx:
+        ctx.prec=220
+        try:
+            rows=level_rows(path,floor)
+        except (KeyError,TypeError,ValueError,IndexError,ArithmeticError):
+            # Serial discovery records the precise failure under the original policy.
+            rows=None
+    require(digest_file(path)==digest,"layer input changed")
+    return rows,perf_counter()-start,digest
+
+
+def _parallel(paths,selection,atlas,cache):
+    """Only approved single files. Combine independent fragments in original scan order."""
+    import intake_index
+    timings=cache["workers"]={}
+    with stage("parallel_scan","正在并行解析已核原件、图层及标高表"):
+        pool=intake_index.pool()
+        large=sorted(paths,key=lambda p:-p.stat().st_size)
+        tasks={p:pool.submit(_read_inventory,p,selection) for p in large}
+        levels={p:pool.submit(_read_levels,p,selection["floor"]) for p in large
+                if p.suffix.lower()==".dxf"}
+        for p in paths:
+            check()
+            part,timings[p.name]=tasks[p].result()
+            for field,rows in part.items():
+                atlas[field].extend(rows)
+            if p in levels:
+                rows,timings[p.name]['layer_candidates'],digest=levels[p].result()
+                require(digest==part['files'][0]['sha256'],'图层与图册原件不一致')
+                if rows is not None:
+                    cache['layers',p,selection['floor']]=rows
+            with stage('merged','已完成图册及图层核查 · '+p.name):
+                pass
+
+
 def scan(input_path,building,floor,layout,*,normalize_cm=None):
     """Only explicit local files. No recursive lookup, dependencies or Xref opens."""
     require(isinstance(input_path,(list,tuple)) and input_path and
@@ -537,6 +608,12 @@ def scan(input_path,building,floor,layout,*,normalize_cm=None):
     atlas={key:[] for key in ("files sheets directory references markers room_markers registration legend "
                                "symbols materials rules spatial_notes missing conflicts").split()}
     atlas.update(version=1,fields={},selection=selection)
-    for p in paths:
-        atlas["files"].append(_inventory(p,atlas,selection,normalize_cm))
+    import intake_index
+    cache=intake_index.index()
+    if (cache is not None and intake_index.parallel and normalize_cm is None
+            and sum(p.stat().st_size for p in paths)>16*1024**2):
+        _parallel(paths,selection,atlas,cache)
+    else:
+        for p in paths:
+            atlas["files"].append(_inventory(p,atlas,selection,normalize_cm))
     return _summarize(atlas,selection)

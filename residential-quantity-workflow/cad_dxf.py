@@ -9,6 +9,7 @@ import hashlib
 import math
 from pathlib import Path
 import re
+from intake_index import stage, check
 import struct
 
 import contacts as ct
@@ -102,16 +103,23 @@ def _records(data):
     """Group by entity after retaining header variables. Never open referenced paths."""
     row = {}
     it = iter(data.split(b"\n"))
+    codes = {}
     for key in it:
-        if not key.strip():
-            continue
+        code = codes.get(key)
+        if code is None:
+            if not key.strip():
+                continue
+            code = str(int(key))
+            if len(codes)<1024:
+                codes[key] = code
         value = next(it,None)
-        require(value is not None,"incomplete group pair")
-        code = str(int(key))
+        if value is None:
+            raise ValueError("incomplete group pair")
         if code=="0" and row:
             yield row
             row = {}
-        row.setdefault(code,[]).append(value.strip().decode("gb18030","replace"))
+        value = value.strip()
+        row.setdefault(code,[]).append(value.decode() if value.isascii() else value.decode("gb18030","replace"))
     require(row=={"0":["EOF"]}, "incomplete DXF")
 
 
@@ -131,6 +139,7 @@ class Drawing:
         section = None
         header = {}
         for r in _records(data):
+            check()
             kind = first(r,0)
             if kind=="SECTION":
                 require(section is None,"nested DXF section")

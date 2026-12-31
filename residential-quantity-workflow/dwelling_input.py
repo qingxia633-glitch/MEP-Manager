@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+from io import BytesIO
 from decimal import Decimal as D
 from pathlib import Path
 
@@ -67,7 +68,7 @@ def _cells(path, spec):
                 return x.decode("ascii")
             found[h] = dict(h=h, owner=spec["owner"], x=one(b"10"), y=one(b"20"), text=one(b"1"))
 
-    with path.open("rb") as f:
+    with BytesIO(path.read_bytes()) as f:
         for code, value in zip(f, f, strict=True):
             code = code.strip()
             if code == b"0":

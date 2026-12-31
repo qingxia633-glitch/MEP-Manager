@@ -1,6 +1,7 @@
 """Suggestions only. Two discretisations must agree. See WIZARD-V4.md."""
 from collections import deque
 from math import hypot
+from intake_index import index as survey_index, stage, check
 
 
 def partition(markers,walls,targets,*,margin=.10):
@@ -12,6 +13,7 @@ def partition(markers,walls,targets,*,margin=.10):
     unknown=[None]*len(targets)
     if not walls or not 2<=len(markers)<=16:
         return unknown
+    cache = survey_index()
     def solve(step):
         def grid(p):
             return tuple(round(v/step) for v in p[:2])
@@ -48,15 +50,13 @@ def partition(markers,walls,targets,*,margin=.10):
             seed=index(x,y)
             if wall[seed]:
                 return unknown
-            dist=[0]*len(wall)
-            dist[seed]=1
-            q=deque([seed])
-            while q:
-                i=q.popleft()
-                for j in (i-1,i+1,i-width,i+width):
-                    if not wall[j] and not dist[j]:
-                        dist[j]=dist[i]+1
-                        q.append(j)
+            key = ('walk',step,width,height,seed,bytes(wall))
+            if cache is not None and key in cache:
+                dist = cache[key]
+            else:
+                dist = distances(wall, width, seed)
+                if cache is not None and len(cache)<40:
+                    cache[key] = dist
             for pts,s in zip(options,scores):
                 best=min((dist[k] for k in pts if dist[k]),default=0)
                 if best:
@@ -66,4 +66,18 @@ def partition(markers,walls,targets,*,margin=.10):
             s.sort()
             out.append(s[0][1] if s and (len(s)==1 or s[0][0]*(1+margin)<s[1][0]) else None)
         return out
-    return [a if a==b else None for a,b in zip(solve(40),solve(50))]
+
+    def distances(wall,width,seed):
+        check()
+        dist=[0]*len(wall)
+        dist[seed]=1
+        q=deque([seed])
+        while q:
+            i=q.popleft()
+            for j in (i-1,i+1,i-width,i+width):
+                if not wall[j] and not dist[j]:
+                    dist[j]=dist[i]+1
+                    q.append(j)
+        return tuple(dist)
+    with stage('dwelling'):
+        return [a if a==b else None for a,b in zip(solve(40),solve(50))]
