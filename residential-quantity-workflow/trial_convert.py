@@ -62,7 +62,7 @@ def convert(root,name,pin,consent,progress,cancel):
         shutil.copyfile(source,copy)
         require(hashlib.sha256(copy.read_bytes()).hexdigest()==pin,'图版已变化')
         script=work/'to-dxf.scr'
-        script.write_bytes(b'_.DXFOUT\r\nresult.dxf\r\n_Version\r\n2004\r\n16\r\n_.QUIT\r\n_N\r\n')
+        script.write_bytes(b'_.DXFOUT\r\nresult.dxf\r\n_Version\r\n2004\r\n16\r\n_.QUIT\r\n_Y\r\n')
         progress('正在本机转换独立副本，尚未导入。最长等待三分钟')
         with subprocess.Popen([str(exe),'/isolate','CAD4'+secrets.token_hex(6),str(work/'profile'),
                               '/i',str(copy),'/s',str(script)],cwd=work,stdin=subprocess.DEVNULL,
@@ -84,7 +84,7 @@ def convert(root,name,pin,consent,progress,cancel):
         out=dest/'分析副本.dxf'
         shutil.copyfile(result,out)
         require(hashlib.sha256(out.read_bytes()).hexdigest()==check['sha256'],'副本不一致')
-        receipt=dict(source=name,original=pin,version=ver.decode(),created=time.time(),
+        receipt=dict(shadow_unchanged=copy.exists() and hashlib.sha256(copy.read_bytes()).hexdigest()==pin,source=name,original=pin,version=ver.decode(),created=time.time(),
                      converter=exe.parent.name,copy=out.name,inspect=check)
         (dest/'来源对照.txt').write_text(json.dumps(receipt,ensure_ascii=False,indent=2),'utf-8-sig')
         return dict(path=str(dest),**check)
